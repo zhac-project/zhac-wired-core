@@ -18,13 +18,15 @@ ZC=$(cd "$H/../../../../zhac-components/components/zap_common/include" && pwd)  
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-groups.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 
-cp "$R/groups_store.h" "$R/dgm_store.h" "$R/json_buf.h" "$H/harness.cpp" "$DC/include/device_cmd.h" "$DC/include/device_cmd_json.h" \
+cp "$R/groups_store.h" "$R/dgm_store.h" "$R/json_buf.h" "$R/transition_arg.h" "$H/harness.cpp" "$DC/include/device_cmd.h" "$DC/include/device_cmd_json.h" \
    "$DC/device_cmd_json.cpp" "$ZC/zap_common.h" "$W/"
 echo '#pragma once' > "$W/nvs.h"
 { echo '#include "groups_store.h"'; echo '#include "json_buf.h"'; echo '#include "device_cmd_json.h"'
   echo '#include "dgm_store.h"'
   echo '#include <cstdio>'; echo '#include <cstring>'; echo '#include <memory>'; echo '#include <new>'; echo 'bool grp_find(uint16_t id, GrpRecord& out);'
   echo 'bool esp_zb_groupcast_onoff(uint16_t group_id, uint8_t cmd); bool esp_zb_is_sleepy(uint64_t ieee);'
+  echo 'uint16_t device_shadow_get_transition_ds(uint64_t ieee); const char* device_cmd_result_str(DevCmdResult r);'
+  echo '#include "transition_arg.h"'
   echo '#include "zap_common.h"'
   echo 'bool zigbee_pool_with_device(uint64_t ieee, void (*fn)(ZapDevice* dev, void* ctx), void* ctx);'
   sed -n '/^size_t grp_to_json/,/^}/p' "$R/groups_store.cpp"

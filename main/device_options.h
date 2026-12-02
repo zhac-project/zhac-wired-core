@@ -15,9 +15,15 @@
 #include <cstdint>
 
 // Parse an options JSON object (occupancy_timeout? / debounce_ms? /
-// flood_protection? / throttle_ms?; any other keys ignored), apply the
-// present fields to device_shadow, and persist the blob to NVS. Returns true
-// if all present fields applied. `json`/`len` is the raw object body.
+// flood_protection? / throttle_ms? / no_occupancy_since? / transition?; any
+// other keys ignored), apply the present fields to device_shadow, and persist
+// the blob to NVS. Returns true if all present fields applied. `json`/`len` is
+// the raw object body.
+//
+// `transition` is a light's default fade in seconds, 0..6553.4 (one decimal;
+// the shadow keeps tenths); null takes it back to none. The stored blob is
+// plain JSON, so a record written before an option existed restores with that
+// option unset -- nothing is versioned, nothing is rewritten on boot.
 bool device_options_set(uint64_t ieee, const char* json, size_t len);
 
 // Copy the stored options JSON for `ieee` into `out` (NUL-terminated).

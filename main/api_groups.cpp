@@ -16,10 +16,12 @@
 #include "esp_log.h"
 #include "device_cmd.h"
 #include "device_cmd_json.h"
+#include "device_shadow.h"   // device_shadow_get_transition_ds
 #include "dgm_store.h"
 #include "esp_zigbee_backend.h"   // esp_zb_groupcast_onoff, esp_zb_is_sleepy
 #include "groups_store.h"
 #include "json_buf.h"
+#include "transition_arg.h"
 #include "zhc_adapter.h"
 #include "zigbee_pool.h"
 
@@ -189,12 +191,21 @@ size_t group_cmd(const char* body, size_t len, char* out, size_t cap) {
         if (strcmp(key, "state") == 0 && val.kind == DEVCMD_STR)
             onoff = strcmp(val.s, "OFF") == 0 ? 0 : strcmp(val.s, "ON") == 0 ? 1 : strcmp(val.s, "TOGGLE") == 0 ? 2 : -1;
     }
-    if (onoff >= 0 && groupcast_collection(r, static_cast<uint8_t>(onoff)))
+    // The command's own fade (seconds, 0..6553.4), the same for every member; absent or null: each member's option.
+    int32_t transition_ds;
+    if (!transition_arg(doc["transition"], &transition_ds))
+        return snprintf(out, cap, "{\"ok\":false,\"err\":\"%s\"}", device_cmd_result_str(DEVCMD_BAD_VALUE));
+    // A groupcast carries no fade: a command with a transition, or a member whose own option fades, goes to the
+    // members one by one.
+    bool fades = transition_ds >= 0;
+    for (uint8_t i = 0; i < r.member_count && !fades; i++)
+        fades = device_shadow_get_transition_ds(r.members[i].ieee) != ZHAC_TRANSITION_UNSET;
+    if (onoff >= 0 && !fades && groupcast_collection(r, static_cast<uint8_t>(onoff)))
         return snprintf(out, cap, "{\"ok\":true,\"sent\":%u,\"failed\":0}", r.member_count);
 
     uint8_t sent = 0, failed = 0;
     for (uint8_t i = 0; i < r.member_count; i++) {
-        if (device_cmd_set_attr(r.members[i].ieee, r.members[i].ep, key, &val) == DEVCMD_OK)
+        if (device_cmd_set_attr_ex(r.members[i].ieee, r.members[i].ep, key, &val, transition_ds) == DEVCMD_OK)
             sent++;
         else
             failed++;

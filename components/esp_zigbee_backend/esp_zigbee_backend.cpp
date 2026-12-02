@@ -1764,7 +1764,8 @@ static bool zb_write_attr(uint64_t ieee, uint8_t ep, const char* key, int32_t va
                                   dev.model_id[0] ? dev.model_id : nullptr,
                                   dev.manufacturer_name[0] ? dev.manufacturer_name : nullptr,
                                   dev.nwk_addr, dst_ep, key,
-                                  static_cast<uint64_t>(val));
+                                  static_cast<uint64_t>(val),
+                                  ZHAC_TRANSITION_UNSET);   // a raw write: no fade
 }
 
 static DeviceBackend s_backend = {

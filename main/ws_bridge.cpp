@@ -47,6 +47,7 @@
 #include "ArduinoJson.h"
 #include "sdkconfig.h"
 #include "device_options.h"
+#include "transition_arg.h"
 #include "api_system.h"
 #include "api_groups.h"
 #include "groups_store.h"
@@ -767,6 +768,8 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     // "No motion since" (z2m option no_occupancy_since), any motion sensor;
     // 0 = off. The web UI shows it for devices that report occupancy.
     D["no_occupancy_since"] = device_shadow_get_no_occupancy_since(ieee_cp);
+    // A light's default fade (z2m option transition): seconds, null = none.
+    transition_to_json(D, device_shadow_get_transition_ds(ieee_cp));
 
     char exposes_json[2048];
     size_t exp_n = zhac_adapter_build_exposes_json(
@@ -824,6 +827,8 @@ static void cmd_device_delete(int fd, uint32_t id, JsonDocument& doc) {
 //   bool   → zhac_adapter_send_bool
 //   uint   → zhac_adapter_send_uint
 //   string → zhac_adapter_send_string
+// An optional args.transition (seconds, 0..6553.4) is the command's fade (z2m
+// `transition`); without it the device's own `transition` option applies.
 //
 // Mirrors net-core's `api_device_attr_set`. Keys live in the
 // PreparedDefinition's `to_zigbee[]` table; unknown keys return
@@ -832,7 +837,7 @@ static void cmd_device_delete(int fd, uint32_t id, JsonDocument& doc) {
 // command below and Home Assistant commands arriving over MQTT (ha_glue.cpp).
 // On failure `*err` names the reason in the same words the WS reply uses.
 bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v,
-                        const char** err) {
+                        const char** err, int32_t transition_ds) {
     const char* e = nullptr;
     const char** err_out = err ? err : &e;
     DevCmdValue val;
@@ -840,7 +845,7 @@ bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v,
         *err_out = device_cmd_result_str(DEVCMD_BAD_VALUE);
         return false;
     }
-    const DevCmdResult r = device_cmd_set_attr(ieee, 0, key, &val);
+    const DevCmdResult r = device_cmd_set_attr_ex(ieee, 0, key, &val, transition_ds);
     if (r != DEVCMD_OK) *err_out = device_cmd_result_str(r);
     return r == DEVCMD_OK;
 }
@@ -851,8 +856,13 @@ static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
     if (!ieee_s || !key) { send_err(fd, id, "missing ieee or key"); return; }
     uint64_t ieee = parse_ieee(ieee_s);
     if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    int32_t transition_ds;   // args.transition, seconds 0..6553.4; absent or null: the device's option
+    if (!transition_arg(doc["args"]["transition"], &transition_ds)) {
+        send_err(fd, id, device_cmd_result_str(DEVCMD_BAD_VALUE));
+        return;
+    }
     const char* err = nullptr;
-    if (ws_bridge_attr_set(ieee, key, doc["args"]["value"], &err)) {
+    if (ws_bridge_attr_set(ieee, key, doc["args"]["value"], &err, transition_ds)) {
         reply_ok_or_err(fd, id, true, nullptr);
     } else {
         send_err(fd, id, err ? err : "failed");
@@ -861,7 +871,7 @@ static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
 // ── device.options.set ────────────────────────────────────────────────
 //
 // args {ieee, occupancy_timeout?, debounce_ms?, flood_protection?,
-// throttle_ms?, no_occupancy_since?}. Applied directly to device_shadow +
+// throttle_ms?, no_occupancy_since?, transition?}. Applied directly to device_shadow +
 // merged into the device's stored options (NVS).
 // Mirrors net-core's `api_device_options_set` minus the HAP hop.
 static void cmd_device_options_set(int fd, uint32_t id, JsonDocument& doc) {

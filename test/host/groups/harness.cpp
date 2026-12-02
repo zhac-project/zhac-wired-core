@@ -33,14 +33,23 @@ bool grp_find(uint16_t id, GrpRecord& out) {
 // The device layer: remember what each member was sent.
 DevCmdValue device_cmd_number(double d) { DevCmdValue v{}; v.kind = DEVCMD_FLOAT; v.f = d; return v; }
 static std::string g_sent;
-DevCmdResult device_cmd_set_attr(uint64_t, uint8_t, const char* key, const DevCmdValue* v) {
-    char one[64];
-    if (v->kind == DEVCMD_STR) std::snprintf(one, sizeof(one), "%s=%s;", key, v->s);
-    else if (v->kind == DEVCMD_BOOL) std::snprintf(one, sizeof(one), "%s=%s;", key, v->b ? "true" : "false");
-    else std::snprintf(one, sizeof(one), "%s=%lld;", key, (long long)v->i);
+// A command's transition (tenths) is written "@25" after the value; -1 (the device's option) leaves nothing.
+DevCmdResult device_cmd_set_attr_ex(uint64_t, uint8_t, const char* key, const DevCmdValue* v, int32_t transition_ds) {
+    char one[64], tr[16] = "";
+    if (transition_ds != -1) std::snprintf(tr, sizeof(tr), "@%d", (int)transition_ds);
+    if (v->kind == DEVCMD_STR) std::snprintf(one, sizeof(one), "%s=%s%s;", key, v->s, tr);
+    else if (v->kind == DEVCMD_BOOL) std::snprintf(one, sizeof(one), "%s=%s%s;", key, v->b ? "true" : "false", tr);
+    else std::snprintf(one, sizeof(one), "%s=%lld%s;", key, (long long)v->i, tr);
     g_sent += one;
     return DEVCMD_OK;
 }
+DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v) {
+    return device_cmd_set_attr_ex(ieee, ep, key, v, -1);
+}
+const char* device_cmd_result_str(DevCmdResult) { return "value must be bool / number / string"; }
+// The members' own fade option (device_shadow_set_transition_ds): 0xFFFF = none.
+static uint64_t g_fading = 0;   // the member that has one
+uint16_t device_shadow_get_transition_ds(uint64_t ieee) { return ieee == g_fading ? 20 : 0xFFFF; }
 // Native ZCL groups (research 2026-11-18 B5): the group the mirror matches, who sleeps, what went out as a
 // groupcast ("gid/cmd;"), and whether the radio took it.
 static uint16_t    g_native = 0;
@@ -213,6 +222,33 @@ int main() {
     g_store[g_count++] = group(8, "lamp", 1);
     cmd("{\"id\":8,\"cluster\":6,\"cmd\":1}");
     expect("a collection of one: its command, no broadcast", g_asked.empty() && g_gc.empty() && g_sent == "state=ON;");
+
+    // Per-command transition (spec 2026-12-02 §5): the same one goes to every member, as tenths; a bad one is
+    // refused before anything is sent. A groupcast cannot fade, so a command with a transition -- or to a
+    // member whose own option fades -- goes member by member even to a collection that is a native group.
+    g_native = 0;
+    cmd("{\"id\":7,\"cluster\":6,\"cmd\":1,\"transition\":2.5}");
+    expect("On with a transition: every member gets it, in tenths", g_sent == "state=ON@25;state=ON@25;");
+    cmd("{\"id\":7,\"key\":\"brightness\",\"val\":128,\"transition\":0}");
+    expect("a key/val set carries it too; 0 is an instant change, not 'none'", g_sent == "brightness=128@0;brightness=128@0;");
+    cmd("{\"id\":7,\"key\":\"brightness\",\"val\":128,\"transition\":null}");
+    expect("null: the device option decides", g_sent == "brightness=128;brightness=128;");
+    for (const char* bad : {"\"transition\":6553.5", "\"transition\":-1", "\"transition\":\"2\"", "\"transition\":true"}) {
+        const std::string body = std::string("{\"id\":7,\"cluster\":6,\"cmd\":1,") + bad + "}";
+        const std::string r = cmd(body.c_str());
+        expect(body.c_str(), g_sent.empty() && g_gc.empty() && r.find("\"ok\":false") != std::string::npos);
+    }
+    g_native = 101;
+    res = cmd("{\"id\":7,\"cluster\":6,\"cmd\":1,\"transition\":1}");
+    expect("a native group with a transition: a command per member, no groupcast",
+           g_gc.empty() && g_sent == "state=ON@10;state=ON@10;" && res == "{\"ok\":true,\"sent\":2,\"failed\":0}");
+    cmd("{\"id\":7,\"cluster\":6,\"cmd\":1}");
+    expect("  without one it is the groupcast again", g_gc == "101/1;" && g_sent.empty());
+    g_fading = 0xA4C1380000000001ull;
+    cmd("{\"id\":7,\"cluster\":6,\"cmd\":0}");
+    expect("a member whose option fades: a command per member (each applies its own option)",
+           g_gc.empty() && g_sent == "state=OFF;state=OFF;");
+    g_fading = 0;
 
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\ngroup JSON and commands OK\n", g_fail);
     return g_fail;

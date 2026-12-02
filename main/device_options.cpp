@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "transition_arg.h"
 #include "zap_store.h"
 #include "zigbee_pool.h"
 
@@ -64,10 +65,17 @@ static bool in_range(const JsonDocument& doc, const char* key, int max) {
     return v >= 0 && v <= max;
 }
 
+// `transition` (light fade, seconds, one decimal): null is "none", absent is not part of the call.
+static bool transition_valid(const JsonDocument& doc) {
+    uint16_t ds;
+    return doc["transition"].isNull() || transition_ds_from_json(doc["transition"], &ds);
+}
+
 // Every option present must be valid before any is applied: a request with
 // one bad field must not half-change the device.
 static bool opts_valid(const JsonDocument& doc) {
-    return in_range(doc, "occupancy_timeout", kMaxSeconds) &&
+    return transition_valid(doc) &&
+           in_range(doc, "occupancy_timeout", kMaxSeconds) &&
            in_range(doc, "no_occupancy_since", kMaxSeconds) &&
            in_range(doc, "flood_protection", kMaxMs) &&
            in_range(doc, "debounce_ms", kMaxMs) &&
@@ -105,6 +113,11 @@ static bool apply_opts(uint64_t ieee, const JsonDocument& doc) {
         ok = s >= 0 && s <= 65535 &&
              device_shadow_set_no_occupancy_since(ieee, static_cast<uint16_t>(s)) && ok;
     }
+    if (doc["transition"].is<JsonVariantConst>()) {   // present, null included: null takes it back to none
+        uint16_t ds = ZHAC_TRANSITION_UNSET;
+        ok = (doc["transition"].isNull() || transition_ds_from_json(doc["transition"], &ds)) &&
+             device_shadow_set_transition_ds(ieee, ds) && ok;
+    }
     return ok;
 }
 
@@ -131,7 +144,7 @@ bool device_options_set(uint64_t ieee, const char* json, size_t len) {
     if (h) {
         char key[16];
         key_for(ieee, key);
-        char blob[192];
+        char blob[192];   // the longest record, all six options at their top, is 145 bytes
         // Merge into what is stored: the web UI sends one option per call,
         // and the stored object is what device_options_restore_all() applies
         // at boot -- replacing it would forget every other option.
@@ -143,6 +156,11 @@ bool device_options_set(uint64_t ieee, const char* json, size_t len) {
         }
         for (JsonPairConst kv : doc.as<JsonObjectConst>()) stored[kv.key()] = kv.value();
         stored.remove("ieee");   // the NVS key names the device
+        if (doc["transition"].is<JsonVariantConst>()) {   // stored as the tenth it is used as; null = none = no key
+            uint16_t ds;
+            if (transition_ds_from_json(doc["transition"], &ds)) stored["transition"] = ds / 10.0;
+            else stored.remove("transition");
+        }
         const size_t n = serializeJson(stored, blob, sizeof(blob));
         if (n > 0 && n < sizeof(blob)) {
             persisted = nvs_set_str(h, key, blob) == ESP_OK && nvs_commit(h) == ESP_OK;
