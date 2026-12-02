@@ -52,6 +52,15 @@ contents become the release-tag annotation at `just release`.
 
 ### Changed
 
+- **Device support: fingerprint gating and light parity** (embedded-zhc `29453f3`, zhac-components `bf5470c`; embedded-zhc's CHANGELOG lists every case). Some devices now resolve to another definition, and one rule needs editing:
+  - **Moes BHT-002: `state` is now `system_mode` (`off` / `heat`)**, as in z2m. Rules and automations that used `state` on these thermostats must switch to `system_mode`. After the update press **Re-interview** once on the thermostat's page: the old `state` row stays in the cache until then (a rule on it keeps reading the frozen value).
+  - **Devices resolve by the exact (model, manufacturer) pair, as z2m does** (170 definitions). A model that z2m lists only together with a manufacturer no longer resolves for another manufacturer (about 380 pairs, e.g. AduroSmart, Candeo, Heatit, Paulmann): such a device is unknown now, where the first definition listing the model took it before. The DOMRAEM DOM-Z-105P controllers are no longer taken for Paulmann or CTM lights, and a Tuya `TS011F` plug from the five Lidl manufacturers is a Lidl HG06337.
+  - **Tuya `TS0219` ("panic button v2") is removed**: no upstream definition matches it and every z2m `TS0219` is a siren. A `TS0219` unit from a manufacturer no definition lists resolves to Immax 07504L, z2m's only plain `TS0219`; Cleverio SA100 and Woox R7051 keep their manufacturer gates.
+  - **Eight Tuya soil sensors** (`_TZE200_myd45weu` and seven more) share one `TS0601_soil` definition, as in z2m. The model reads `TS0601_soil` (was `TS0601__TZE200_myd45weu` etc.), and pairing sends the Tuya configure handshake; for a unit already paired, press Configure on its page and wake it. Datapoints and exposes are unchanged.
+  - **Hourly time push for the Tuya devices z2m flags** (`forceTimeUpdates`, 65 definitions, among them the BHT-002): the hub pushes the time to the 41 of them that have a clock, at most once an hour, along with any frame the device sends. It waits for the hub's own clock (NTP); without it nothing goes out.
+  - **The Aqara smoke detector's self-test no longer repeats on every wake.** A held write ends when the device answers it; the detector answers its self-test but never reports the key, so the hub sent it again at each check-in.
+  - **New light keys on the DOMRAEM DOM-Z-105P:** `effect`, `power_on_behavior`, `color_temp_startup` (settable; shown when the light reports it) and the brightness, colour temperature, hue and saturation move / step commands.
+
 - **`LICENSE` is the plain AGPL-3.0 text**, so GitHub shows the license. The copyright, the contribution terms and the web UI note moved to the new `NOTICE`, and `CLA.md`, which those terms cite, is added (the same text as in the other ZHAC repos).
 - **A keypad PIN no longer reaches the cloud**: `attr.changed` for `action_code` and `pin_code` goes to the hub page only.
 - **Device support follows zigbee-herdsman-converters v26.133.0** (embedded-zhc cad6000, was v26.125.0;

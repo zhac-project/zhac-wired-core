@@ -18,7 +18,7 @@ trap 'rm -rf "$W"' EXIT
 
 cd "$W"
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-g++ -std=c++17 -g -fsanitize=address,undefined -Wall -Wextra \
+g++ -std=c++17 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
     -I"$H/include" -I"$F/include" -I"$R" -I"$C/arduinojson/src" -I"$C/zap_common/include" \
     -I"$C/device_shadow/include" -I"$C/zigbee_mgr/include" -I"$C/zap_store/include" \
     "$R/device_options.cpp" "$F/nvs_fake.cpp" "$H/harness.cpp" -o harness

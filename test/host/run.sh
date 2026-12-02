@@ -13,12 +13,14 @@
 #   alarm_glue/ the Safety panel's glue (alarm.cpp): its task, outputs, records and boot, with no NVS, shadow, pool
 #             or device-command call under its lock (spec 2026-11-24)
 #   alarm_ws/ the alarm.* commands (ws_bridge.cpp): which ids name a profile, alarm.get out of memory
+#   options_transition/ a light's `transition`: the shared parser (transition_arg.h) and the device option through the
+#             real device_options.cpp over the fake NVS (spec 2026-12-02 section 5)
 # Each runs the REAL code, cut out of main/ by sed or copied, against stubs of its neighbours, under ASan/UBSan,
 # and each takes MUTANT=<name> to show it can fail (see its run.sh). Needs the sibling checkouts next to this repo
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
 #   sh test/host/run.sh        exit code = the suites that failed
 fails=0
-for s in switch rules scripts radio_jobs alarm_glue alarm_ws; do
+for s in switch rules scripts radio_jobs alarm_glue alarm_ws options_transition; do
     if sh "$(dirname "$0")/$s/run.sh" > /dev/null 2>&1; then echo "$s: ok"; else echo "$s: FAILED (sh test/host/$s/run.sh shows why)"; fails=$((fails + 1)); fi
 done
 exit $fails
