@@ -811,15 +811,18 @@ static bool from_self(const ezb_address_t& src) {
 // the one before for a resend of it. Number them from the shared counter.
 // Replies built in this file (genTime, default responses) must keep the
 // request's TSN and call esp_zb_af_send directly.
-static bool esp_zb_adapter_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                                const uint8_t* zcl_data, size_t zcl_len) {
+// Returns the TSN it put on the air (zcl_seq_next(): 1..255), or 0 when the frame did not go out. The
+// adapter keeps it with a held write: the device's Write Attributes Response echoes it (zhac_af_send_fn_t).
+static uint8_t esp_zb_adapter_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
+                                   const uint8_t* zcl_data, size_t zcl_len) {
     uint8_t f[128];
-    if (!zcl_data || zcl_len > sizeof(f)) return false;
+    if (!zcl_data || zcl_len > sizeof(f)) return 0;
     const size_t tsn_at = (zcl_data[0] & 0x04) ? 3 : 1;   // manufacturer code sits before it
-    if (zcl_len < tsn_at + 2) return false;                // TSN and command id
+    if (zcl_len < tsn_at + 2) return 0;                    // TSN and command id
     std::memcpy(f, zcl_data, zcl_len);
-    f[tsn_at] = zcl_seq_next();
-    return esp_zb_af_send(nwk_addr, dst_ep, cluster_id, f, zcl_len);
+    const uint8_t tsn = zcl_seq_next();
+    f[tsn_at] = tsn;
+    return esp_zb_af_send(nwk_addr, dst_ep, cluster_id, f, zcl_len) ? tsn : 0;
 }
 
 // ── Coordinator address pin ──────────────────────────────────────────────
