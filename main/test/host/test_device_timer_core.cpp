@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <random>
 
 using namespace dtimer;
 
@@ -221,6 +222,20 @@ static void other_write_on_starts_grace() {
     CHECK(pending(c, G, Act::Off), "other_write_on_starts_grace: a stale OFF after another client's ON keeps the off");
 }
 
+// I2: on_for's ON goes out after set() returns, so another client's OFF in that gap may reach the radio first and
+// leave the device on. Inside the grace that OFF keeps the off; a missed cancel only costs a redundant OFF.
+static void other_write_off_in_grace_keeps_off() {
+    Core c;
+    c.set(G, Kind::OnFor, 30, at(100), false);
+    c.on_other_write(G, false, at(100));
+    CHECK(pending(c, G, Act::Off), "other_write_off_in_grace_keeps_off: the off stays");
+    CHECK(one(c, at(1900), G, Act::Off), "other_write_off_in_grace_keeps_off: and fires");
+    Core d;
+    d.set(G, Kind::OnFor, 30, at(100), false);
+    d.on_other_write(G, false, at(110));
+    CHECK(!pending(d, G, Act::Off), "other_write_off_in_grace_keeps_off: past the grace it cancels");
+}
+
 static void manual_on_before_start_keeps_on() {
     Core c;
     c.set(G, Kind::OnIn, 5, at(0), false);
@@ -252,6 +267,15 @@ static void resend_schedule() {
     CHECK(!empty(c), "resend_schedule: the slot stays until the last repeat");
     CHECK(one(c, at(360), G, Act::Off), "resend_schedule: +300");
     CHECK(none(c, at(1000)) && empty(c) && c.take_dirty(), "resend_schedule: then nothing, slot freed");
+}
+
+static void last_resend_flagged() {   // M5.6: the glue logs that it gives up
+    Core c; c.set(G, Kind::OffIn, 1, at(0, W), false);
+    Out o[4];
+    bool ok = true;
+    const uint32_t ts[] = {60, 75, 120};   // the fire, +15, +60
+    for (uint32_t t : ts) ok = ok && c.tick(at(t), o, 4) == 1 && !o[0].last;
+    CHECK(ok && c.tick(at(360), o, 4) == 1 && o[0].last, "last_resend_flagged: only the +300 resend is the last");
 }
 
 static void opposite_report_keeps_resending() {   // R15: the ON may be stale, or the OFF frame lost
@@ -532,6 +556,62 @@ static void leave_keeps_confirming_off() {
     CHECK(one(c, at(75), G, Act::Off) && one(c, at(120), G, Act::Off), "leave_keeps_confirming_off: resends go on");
 }
 
+// ---- the anti-goal, fuzzed (N6) ----
+
+// Seeded runs on two gangs: sets (0 included), reports, other-client writes, permanent send failures, reboots through
+// save / load with a late restore and a lost clock, ticks before the restore too. After an off event (an Off fired
+// from a pending off, or a pending off cancelled) no On may go out until a new on is set.
+static void fuzz_no_on_outlives_its_off() {
+    const Gang gs[2] = {gang(1, "state"), gang(2, "state")};
+    int bad = -1;
+    for (int run = 0; run < 2000 && bad < 0; ++run) {
+        std::mt19937 rng(run * 7919u + 13);
+        auto r = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+        Core c;
+        long off_ev[2] = {-1, -1}, on_set[2] = {-1, -1}, seq = 0;
+        uint32_t boot = 0, learn = r(100), restore_at = 0;
+        bool waiting = false;
+        const size_t max = size_t{1} << r(3);   // 1, 2 or 4 actions per tick
+        for (uint32_t t = 0; t < 1500 && bad < 0; ++t) {
+            if (r(400) == 0) {
+                uint8_t buf[2048];
+                const size_t n = c.save(buf, sizeof(buf));
+                c = Core{};
+                c.load(buf, n);
+                boot = t; waiting = true; restore_at = t + r(25);
+                if (r(3) == 0) learn = t + r(40);
+                continue;
+            }
+            const Clock now{t - boot + (boot ? 0 : 1000), t >= learn ? W + t : 0};
+            if (waiting && t >= restore_at) { c.restore(now); waiting = false; }
+            uint32_t w;
+            for (int i = 0; i < 2; ++i) {
+                const uint32_t e = r(60);
+                const bool had_off = c.when(gs[i], Act::Off, &w);
+                if (e == 0) {
+                    const Kind k = static_cast<Kind>(r(3));
+                    const uint32_t m = r(8) == 0 ? 0 : 1 + r(6);
+                    if (c.set(gs[i], k, m, now, r(2)) == Err::Ok && m && k != Kind::OffIn) on_set[i] = ++seq;
+                } else if (e <= 4) c.on_report(gs[i], r(2), now);
+                else if (e == 5) c.on_other_write(gs[i], r(2), now);
+                else if (e == 6) c.on_send_failed_permanent(gs[i], r(2) ? Act::On : Act::Off);
+                if (e >= 1 && e <= 5 && had_off && !c.when(gs[i], Act::Off, &w)) off_ev[i] = ++seq;
+            }
+            if (waiting && r(2)) continue;
+            bool had_off[2] = {c.when(gs[0], Act::Off, &w), c.when(gs[1], Act::Off, &w)};
+            Out o[4];
+            const size_t n = c.tick(now, o, max);
+            for (size_t j = 0; j < n; ++j) {
+                const int i = o[j].gang.ieee == 1 ? 0 : 1;
+                if (o[j].act == Act::Off) { if (had_off[i]) { off_ev[i] = ++seq; had_off[i] = false; } }
+                else if (on_set[i] <= off_ev[i]) bad = run;
+            }
+        }
+    }
+    if (bad >= 0) std::printf("  run %d emitted an On after its Off\n", bad);
+    CHECK(bad < 0, "fuzz_no_on_outlives_its_off: 2000 seeded runs");
+}
+
 int main() {
     parsing();
     on_for_sets_off();
@@ -548,9 +628,11 @@ int main() {
     off_report_while_waiting_start_keeps_off();
     other_write_off_cancels_off();
     other_write_on_starts_grace();
+    other_write_off_in_grace_keeps_off();
     manual_on_before_start_keeps_on();
     confirm_on_matching_report();
     resend_schedule();
+    last_resend_flagged();
     opposite_report_keeps_resending();
     manual_off_after_grace_ends_on_confirm();
     off_report_within_grace_keeps_on_confirm();
@@ -580,6 +662,7 @@ int main() {
     leave_keeps_pending_off();
     leave_drops_pending_and_confirming_on();
     leave_keeps_confirming_off();
+    fuzz_no_on_outlives_its_off();
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "ALL PASSED", g_fail);
     return g_fail ? 1 : 0;
 }

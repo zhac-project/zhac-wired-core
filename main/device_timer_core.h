@@ -8,7 +8,8 @@
 //
 // A slot is pending until its deadline, then "confirming": tick() resends the same action at +15 s,
 // +60 s and +5 min from the fire, until a report of its target state or another client's write for
-// the gang ends it.
+// the gang ends it. A confirming On also ends on an OFF report past the 10 s grace (R16: the hub never
+// fights a user to keep a device on). After the +5 min resend (Out::last) the slot gives up.
 // The rules all lean one way: a late off is better than a device stuck on, and a missed start is
 // better than an unexpected one.
 #pragma once
@@ -25,7 +26,7 @@ enum class Act : uint8_t { Off = 0, On = 1 };
 enum class Err : uint8_t { Ok, Range, Order, Full };
 enum class Kind : uint8_t { OnFor, OnIn, OffIn };
 struct Gang { uint64_t ieee; char key[ATTR_KEY_MAX]; };   // key = "state" or "state_<label>"
-struct Out  { Gang gang; Act act; };
+struct Out  { Gang gang; Act act; bool last; };   // last: the +5 min resend, after which the slot gives up
 
 // "off_in_l1" -> OffIn, "state_l1"; "on_for" -> OnFor, "state". False for any other key.
 bool parse_write_key(const char* key, Kind* kind, char gang_key[ATTR_KEY_MAX]);
@@ -55,6 +56,7 @@ class Core {
     // lists their gangs (on_at goes); its Offs stay and fire -- no ON outlives its OFF.
     void forget_ons(uint64_t ieee);
     bool when(const Gang& g, Act a, uint32_t* wall_s) const; // false = none pending; *wall_s 0 = unknown
+    void touch(const Gang& g) { mark_changed(g); }           // list it for take_changed (a rejoin re-shows it)
     size_t take_changed(Gang* out, size_t max);              // gangs whose on_at/off_at must be republished
     bool   take_dirty();                                     // true once after any change that must reach NVS
     size_t save(uint8_t* buf, size_t cap) const;             // versioned blob; 0 when cap is too small

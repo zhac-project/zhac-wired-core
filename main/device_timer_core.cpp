@@ -108,15 +108,16 @@ void Core::end_confirming(const Gang& g) {
     for (Slot& s : slots_) if (s.used && s.confirming && same(s.gang, g)) drop(s);
 }
 
-// The device was turned off while running: its pending off goes, and so does an ON still being
-// resent, which would turn the device back on with no off left. While a start is still to come the
+// The device was turned off while running: its pending off goes. While a start is still to come the
 // off belongs to that run and stays.
 void Core::cancel_running_off(const Gang& g) {
     Slot* off = pending(g, Act::Off);
     if (!off || pending(g, Act::On)) return;
     drop(*off);
     mark_changed(g);
-    if (Slot* on = find(g, Act::On)) drop(*on);   // confirming: a pending one returned above
+    // An ON still being resent would turn the device back on with no off left. Dead since R16 (M1.9): both
+    // callers have ended the gang's confirming On already (end_confirming, on_report). Kept as the guard.
+    if (Slot* on = find(g, Act::On)) drop(*on);
 }
 
 void Core::mark_changed(const Gang& g) {
@@ -180,8 +181,12 @@ void Core::on_report(const Gang& g, bool on, Clock now) {
 
 void Core::on_other_write(const Gang& g, bool on, Clock now) {
     end_confirming(g);
-    if (!on) cancel_running_off(g);   // relays that never report still cancel when switched off through the hub
+    // Relays that never report still cancel when switched off through the hub; but not inside the grace after a
+    // hub ON (I2): on_for sends its ON after set() returns, so this OFF may reach the radio first and leave the
+    // device on. Keeping the off costs at most a redundant OFF.
     const Slot* o = first(g);
+    if (!on && !(o && now.mono_s < o->grace_until)) cancel_running_off(g);
+    o = first(g);
     // Any hub ON, not only the timer's own, opens the grace: a stale OFF after it must not cancel the off.
     if (o) set_gang(g, on, on ? now.mono_s + kGraceS : o->grace_until);
 }
@@ -206,8 +211,10 @@ size_t Core::tick(Clock now, Out* out, size_t max) {
                 const Slot* off = pending(s.gang, Act::Off);
                 if (off && !off->from_flash && now.mono_s >= off->due_mono) { drop(s); mark_changed(s.gang); continue; }
             }
-            out[n++] = Out{s.gang, s.act};
+            out[n++] = Out{s.gang, s.act, s.confirming == 3};
             if (pass == 2) {
+                // ++confirming is not dirty on purpose (M1.8): a stale count after a reboot only repeats a few
+                // resends (still bounded by the schedule), against an NVS write per resend.
                 if (s.confirming == 3) drop(s); else ++s.confirming;
                 continue;
             }

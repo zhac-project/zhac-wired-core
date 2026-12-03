@@ -38,7 +38,9 @@ constexpr char kNs[] = "dev_timer", kKey[] = "slots";
 dtimer::Core      s_core;                                     // ~3.3 KB: static, never on a stack
 uint8_t           s_blob[2 + dtimer::Core::kSlots * 42];      // the NVS image (core blob: 2 + 42 B per slot)
 SemaphoreHandle_t s_mu = nullptr;
-bool              s_save_failed = false;                      // the task's: try the NVS write again next pass
+bool              s_save_failed = false;                      // the task's: the last NVS write failed
+uint32_t          s_save_wait = 0;                            // the task's: passes since that failure
+bool              s_force_idle = false;                       // the task's: the next sync is the first after restore()
 thread_local bool t_own = false;                              // this task is sending the glue's own command
 
 struct Lock {
@@ -107,9 +109,15 @@ bool pre_hook(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v, 
         s_core.on_other_write(g, on, now());
         return false;
     }
-    uint32_t minutes;
-    if (!eligible(ieee, g.key)) { *out = DEVCMD_NO_CONVERTER; return true; }
-    if (!dtimer::minutes_from(*v, &minutes)) { *out = DEVCMD_BAD_VALUE; return true; }
+    uint32_t minutes, w;
+    const bool valid = dtimer::minutes_from(*v, &minutes);
+    bool cancel = false;   // M5.2: a cancel of a pending timer skips the gang check, which can fail on a heap miss
+    if (valid && minutes == 0) {
+        Lock l;
+        cancel = s_core.when(g, dtimer::Act::On, &w) || s_core.when(g, dtimer::Act::Off, &w);
+    }
+    if (!cancel && !eligible(ieee, g.key)) { *out = DEVCMD_NO_CONVERTER; return true; }
+    if (!valid) { *out = DEVCMD_BAD_VALUE; return true; }
     ShadowAttr a;
     const bool cur_on = device_shadow_get_attr(ieee, g.key, &a) && on_off(a.val_type, a.int_val, a.str_val) == 1;
     dtimer::Err e;
@@ -179,6 +187,7 @@ void fire(const dtimer::Out& o) {
         r = device_cmd_set_attr(o.gang.ieee, 0, o.gang.key, &v);
     }
     ESP_LOGI(TAG, "0x%016" PRIX64 " %s %s: %s", o.gang.ieee, o.gang.key, on ? "ON" : "OFF", device_cmd_result_str(r));
+    if (o.last) ESP_LOGW(TAG, "0x%016" PRIX64 " %s: no confirming report after 5 min, giving up", o.gang.ieee, o.gang.key);
     // A device gone from the pool is the only failure that lasts. NO_CONVERTER also means the radio refused the
     // frame (zhc_adapter dispatch_and_send), so that one keeps its resends.
     if (r == DEVCMD_NOT_FOUND) {
@@ -188,7 +197,9 @@ void fire(const dtimer::Out& o) {
 }
 
 // on_at* / off_at*: the clock time while pending ("unknown" before the clock is set); "" then removed when idle.
-void publish(const dtimer::Gang& g) {
+// force_idle: also "" for a key the shadow lacks -- the first sync after the boot restore (N1): the shadow starts
+// empty, but MQTT (retained), Home Assistant and the cloud still show the last boot's value.
+void publish(const dtimer::Gang& g, bool force_idle) {
     for (const dtimer::Act a : {dtimer::Act::On, dtimer::Act::Off}) {
         char key[ATTR_KEY_MAX];
         dtimer::read_key(a == dtimer::Act::On ? "on_at" : "off_at", g.key, key);
@@ -203,7 +214,7 @@ void publish(const dtimer::Gang& g) {
             char iso[21] = "unknown";
             if (wall) dtimer::fmt_iso_utc(wall, iso);
             device_shadow_update_optimistic_str(g.ieee, key, iso);
-        } else if (device_shadow_get_attr(g.ieee, key, &cur)) {
+        } else if (force_idle || device_shadow_get_attr(g.ieee, key, &cur)) {
             // The removal emits nothing: "" first, so every client (web page, MQTT, Home Assistant) sees it end.
             device_shadow_update_optimistic_str(g.ieee, key, "");
             device_shadow_remove_attr(g.ieee, key);
@@ -211,23 +222,61 @@ void publish(const dtimer::Gang& g) {
     }
 }
 
-// Back after a leave: nothing was written while it was removed (M1.3), so its on_at* / off_at* are stale. Show them
-// again (a dropped On: "" then removed).
+// Back after a leave: nothing was written while it was removed (M1.3), so its on_at* / off_at* are stale. The task
+// shows them again (a dropped On: "" then removed); it stays the one writer (N5.1).
 void on_join(const Event& e) {
     uint64_t ieee;
     std::memcpy(&ieee, e.data, sizeof(ieee));
     auto* gangs = static_cast<char(*)[ATTR_KEY_MAX]>(heap_caps_malloc(kDeviceTimerMaxGangs * ATTR_KEY_MAX, MALLOC_CAP_SPIRAM));
     if (!gangs) return;
     const size_t n = device_timer_gangs(ieee, gangs, kDeviceTimerMaxGangs);
-    for (size_t i = 0; i < n; i++) {
-        dtimer::Gang g{ieee, {}};
-        std::memcpy(g.key, gangs[i], ATTR_KEY_MAX);
-        publish(g);
+    {
+        Lock l;
+        for (size_t i = 0; i < n; i++) {
+            dtimer::Gang g{ieee, {}};
+            std::memcpy(g.key, gangs[i], ATTR_KEY_MAX);
+            s_core.touch(g);
+        }
     }
     heap_caps_free(gangs);
 }
 
-// One second of the task: due fires, then what changed, then NVS.
+// What changed, then NVS. It fires nothing, so it also runs while the boot restore waits (I1): restore()'s order
+// pass needs nothing to have fired before it.
+void sync() {
+    dtimer::Gang changed[8];
+    size_t n;
+    do {
+        {
+            Lock l;
+            n = s_core.take_changed(changed, 8);
+        }
+        for (size_t i = 0; i < n; i++) {
+            const dtimer::Gang& g = changed[i];
+            if (!present(g.ieee)) continue;   // M1.3: never write into a removed device's shadow
+            publish(g, s_force_idle);
+        }
+    } while (n == 8);
+    s_force_idle = false;
+
+    // M5.4: a failed write -- or an image too small, save() 0 -- is logged once and tried again every 60 passes:
+    // with NVS full each try can write and erase blob chunks.
+    size_t len = 0;
+    bool due;
+    {
+        Lock l;
+        const bool dirty = s_core.take_dirty();
+        due = s_save_failed ? ++s_save_wait >= 60 : dirty;
+        if (due) len = s_core.save(s_blob, sizeof(s_blob));
+    }
+    if (!due) return;
+    const bool ok = len && nvs_put(s_blob, len);
+    if (!ok && !s_save_failed) ESP_LOGW(TAG, "NVS write failed: trying again every minute");
+    s_save_failed = !ok;
+    s_save_wait = 0;
+}
+
+// One second of the task: due fires, then sync().
 void pass() {
     dtimer::Out out[8];
     size_t n;
@@ -238,40 +287,19 @@ void pass() {
         }
         for (size_t i = 0; i < n; i++) fire(out[i]);
     } while (n == 8);
-
-    dtimer::Gang changed[8];
-    do {
-        {
-            Lock l;
-            n = s_core.take_changed(changed, 8);
-        }
-        for (size_t i = 0; i < n; i++) {
-            const dtimer::Gang& g = changed[i];
-            if (!present(g.ieee)) continue;   // M1.3: never write into a removed device's shadow
-            publish(g);
-        }
-    } while (n == 8);
-
-    size_t len = 0;
-    {
-        Lock l;
-        if (s_core.take_dirty() || s_save_failed) len = s_core.save(s_blob, sizeof(s_blob));
-    }
-    if (len) {
-        s_save_failed = !nvs_put(s_blob, len);
-        if (s_save_failed) ESP_LOGW(TAG, "NVS write failed: retrying");
-    }
+    sync();
 }
 
 // The stack first (the sends need it), then SNTP, 2 minutes in all; then the boot table with what is known.
 void restore_when_ready() {
     uint32_t waited = 0;
-    while (!esp_zigbee_backend_network_up() && waited < 60) { vTaskDelay(pdMS_TO_TICKS(1000)); waited++; }
-    while (!esp_zigbee_backend_wall_clock_s() && waited < 120) { vTaskDelay(pdMS_TO_TICKS(1000)); waited++; }
+    while (!esp_zigbee_backend_network_up() && waited < 60) { vTaskDelay(pdMS_TO_TICKS(1000)); waited++; sync(); }
+    while (!esp_zigbee_backend_wall_clock_s() && waited < 120) { vTaskDelay(pdMS_TO_TICKS(1000)); waited++; sync(); }
     const dtimer::Clock c = now();
     if (!c.wall_s) ESP_LOGW(TAG, "clock not set: stored offs go now, stored ons are dropped");
     Lock l;
     s_core.restore(c);
+    s_force_idle = true;
 }
 
 void task(void*) {
@@ -292,12 +320,16 @@ void device_timer_init() {
 }
 
 void device_timer_start() {
+    // ZCL_ATTR keeps the default depth: a lost state report costs a cancel or a confirm. Leaves are rare (M5.8).
     if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID ||
-        event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave) == EVENT_SUB_INVALID ||
+        event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave, nullptr, 4) == EVENT_SUB_INVALID ||
         event_bus_subscribe(EventType::DEVICE_JOIN, on_join, nullptr, 4) == EVENT_SUB_INVALID)
         ESP_LOGE(TAG, "not subscribed: reports, leaves and rejoins are not watched");
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
-    if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, nullptr) != pdPASS) ESP_LOGE(TAG, "task not started: no timers fire");
+    if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, nullptr) != pdPASS) {
+        device_cmd_set_pre_hook(nullptr);   // N2: nothing would fire; the timer keys now answer "no zhc converter"
+        ESP_LOGE(TAG, "task not started: timers off");
+    }
 }
 
 void device_timer_forget(uint64_t ieee) {

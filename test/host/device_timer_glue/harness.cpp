@@ -21,9 +21,13 @@ uint64_t    g_now_us = 1000000;
 bool        g_log = false;
 std::map<std::string, std::string> g_nvs;
 bool        g_nvs_fail = false;
+int         g_nvs_tries = 0, g_warns = 0;
 const char* g_task_name = nullptr;
 unsigned    g_task_stack = 0, g_task_prio = 0;
+bool        g_task_fail = false;
+std::function<void()> g_on_delay;
 void host_log(const char* level, const char* tag, const char* fmt, ...) {
+    g_warns += level[0] == 'W';
     if (!g_log) return;
     va_list ap;
     va_start(ap, fmt);
@@ -46,6 +50,7 @@ EventFilter  attr_filter;
 uint32_t wall_base = 1764770000;     // wall = wall_base + monotonic seconds, from clock_at on
 uint32_t clock_at = 0, net_at = 0;   // monotonic second from which the clock is set / the stack is up
 DevCmdResult radio = DEVCMD_OK;      // what a send to a known device answers (NO_CONVERTER: the radio refused it)
+std::function<void()> race;          // runs once, between the next write's hook and its send (another task's turn)
 int fails = 0, checks = 0;
 
 uint32_t mono() { return static_cast<uint32_t>(g_now_us / 1000000); }
@@ -198,6 +203,7 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, con
         DevCmdResult r = DEVCMD_OK;
         if (h::pre(ieee, ep, key, v, &r)) return r;
     }
+    if (auto r = std::exchange(h::race, nullptr)) r();
     if (!h::pool.count(ieee)) return DEVCMD_NOT_FOUND;
     h::trace.push_back("send " + h::name(ieee) + ":" + key + "=" + h::text(*v));
     if (h::radio != DEVCMD_OK) return h::radio;
@@ -319,6 +325,15 @@ static void glue_unknown_gang_no_converter() {
     CHECK(h::trace.empty(), "nothing sent");
     CHECK(device_timer_gangs(TWO, g, kDeviceTimerMaxGangs) == 2, "the 2-gang's two gangs");
     CHECK(write(h::LONG, "off_in_short_override", device_cmd_int(5)) == DEVCMD_OK, "a long label that fits");
+    // M5.2: cancelling a pending timer needs no gangs; a changed definition (or a failed allocation) must not keep
+    // an on waiting.
+    h::fresh();
+    write(PLUG, "on_in", device_cmd_int(5));
+    std::snprintf(h::pool[PLUG].model_id, sizeof(h::pool[PLUG].model_id), "%s", "nogangs");
+    CHECK(write(PLUG, "on_in", device_cmd_int(0)) == DEVCMD_OK, "a cancel needs no gangs");
+    step(300);
+    CHECK(h::starts("send") == 0, "and the on never comes");
+    CHECK(write(PLUG, "off_in", device_cmd_int(0)) == DEVCMD_NO_CONVERTER, "nothing pending: no converter, as before");
 }
 
 static void glue_other_client_off_cancels() {
@@ -327,7 +342,7 @@ static void glue_other_client_off_cancels() {
     for (const DevCmdValue& off : offs) {
         h::fresh();
         write(PLUG, "on_for", device_cmd_int(30));
-        step();
+        step(10);   // past on_for's 10 s grace (I2)
         h::trace.clear();
         CHECK(write(PLUG, "state", off) == DEVCMD_OK, "the client's OFF goes out");
         CHECK(h::trace.size() == 1 && h::trace[0].rfind("send plug:state=", 0) == 0, "as sent by the client");
@@ -354,15 +369,31 @@ static void glue_other_client_off_cancels() {
     CHECK(h::cnt("send plug:state=false") == 0, "and nothing is sent");
 }
 
+// I2: another task's OFF passes the hook after on_for's set() and reaches the radio before on_for's ON, so the
+// device ends on. Inside the grace that OFF cancels nothing: the off stays and turns it off.
+static void glue_off_racing_on_for_keeps_off() {
+    cur = __func__;
+    h::fresh();
+    const uint32_t w0 = h::wall();
+    h::race = [] { t_own = false; write(PLUG, "state", device_cmd_bool(false)); t_own = true; };
+    CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_OK, "on_for 30");
+    CHECK((h::trace == std::vector<std::string>{"send plug:state=false", "send plug:state=true"}),
+          "the other OFF lands first: the device is on");
+    step();
+    CHECK(h::cnt("pub plug:off_at=" + h::iso(w0 + 1800)) == 1 && h::cnt("rm plug:off_at") == 0, "off_at stays");
+    step(1799);
+    CHECK(h::cnt("send plug:state=false") == 2, "and the off turns it off at 30 min");
+}
+
 static void glue_explicit_ep_write_ignored() {
     cur = __func__;
     h::fresh();
     write(PLUG, "on_for", device_cmd_int(30));
-    step();
+    step(10);   // past on_for's 10 s grace (I2), where an auto-endpoint OFF would cancel
     CHECK(write(PLUG, "state", device_cmd_bool(false), 1) == DEVCMD_OK, "a group's fan-out names the endpoint");
     step();
     CHECK(h::cnt("pub plug:off_at=") == 0, "it cancels nothing");
-    step(1798);
+    step(1789);
     CHECK(h::cnt("send plug:state=false") == 2, "the timer's OFF still comes, on time");
 }
 
@@ -438,11 +469,13 @@ static void glue_nvs_roundtrip_restart() {
     write(PLUG, "on_for", device_cmd_int(30));
     write(TWO, "on_in_l2", device_cmd_int(10));
     g_nvs_fail = true;
-    step();
+    const int tries = g_nvs_tries, warns = g_warns;
+    step(121);
     CHECK(h::records() == 0, "a failed write");
+    CHECK(g_nvs_tries - tries == 3 && g_warns - warns == 1, "M5.4: tried again every minute, not every second, logged once");
     g_nvs_fail = false;
-    step();
-    CHECK(h::records() == 2, "is tried again");
+    step(60);
+    CHECK(h::records() == 2, "and stored once it works");
     // A power cut of 5 minutes; the stack comes up 10 s into the boot, the clock is set.
     h::reboot(300, 11, 0);
     h::trace.clear();
@@ -467,8 +500,34 @@ static void glue_nvs_roundtrip_restart() {
     CHECK(h::mono() == 121, "restore waits 2 minutes for the clock");
     step();
     CHECK(h::cnt("send plug:state=false") == 1, "the off goes at once");
+    // N1: the new boot's shadow has no on_at / off_at, but MQTT, Home Assistant and the cloud kept the old value.
+    CHECK(h::cnt("pub plug:off_at=") == 1 && h::cnt("pub 2gang:on_at_l1=") == 1, "N1: \"\" for both ends all the same");
     step(900);
     CHECK(h::starts("send 2gang") == 0, "the on is dropped");
+}
+
+// I1: a timer set while the boot restore still waits (no SNTP: 2 minutes) is saved and shown at once. A second
+// restart in that window would otherwise leave the device on with no timer.
+static void glue_set_while_restore_waits() {
+    cur = __func__;
+    h::fresh();
+    h::reboot(0, 0, 0xFFFFFFFF);   // the clock never comes
+    h::trace.clear();
+    int delays = 0, shown = 0;
+    size_t stored = 0;
+    g_on_delay = [&] {
+        if (++delays == 5) write(PLUG, "on_for", device_cmd_int(30));
+        if (delays == 7) { stored = h::records(); shown = h::cnt("pub plug:off_at=unknown"); }
+    };
+    restore_when_ready();
+    g_on_delay = nullptr;
+    CHECK(h::cnt("send plug:state=true") == 1, "on_for's ON goes out while the restore waits");
+    CHECK(stored == 1, "the timer is in NVS before the restore");
+    CHECK(shown == 1, "off_at is shown before the restore");
+    h::reboot(0, 0, 0xFFFFFFFF);   // the second restart
+    restore_when_ready();
+    step();
+    CHECK(h::cnt("send plug:state=false") == 1, "after a second restart the off goes");
 }
 
 // R19: a leave -- also a leave with rejoin -- drops the device's Ons only; its Offs stay and fire.
@@ -487,6 +546,8 @@ static void glue_device_leave_keeps_off() {
     CHECK(h::trace.empty(), "M1.3: nothing is written into a removed device's shadow");
     CHECK(h::records() == 1, "NVS keeps the off, the on goes");
     h::rejoin(TWO);
+    CHECK(h::trace.empty(), "N5.1: the rejoin writes nothing itself, the task is the one writer");
+    step();
     CHECK(h::cnt("pub 2gang:off_at_l1=" + h::iso(w + 1200)) == 1, "back: off_at_l1 shown again");
     CHECK(h::idx("pub 2gang:on_at_l2=") >= 0 && h::idx("rm 2gang:on_at_l2") > h::idx("pub 2gang:on_at_l2="),
           "back: on_at_l2 \"\" first, then removed");
@@ -501,8 +562,11 @@ static void glue_device_leave_keeps_off() {
     step();
     h::leave(PLUG);
     h::trace.clear();
-    step(1800);
-    CHECK(h::cnt("send plug:state=false") >= 1 && h::starts("pub") == 0, "left for good: the off goes, no shadow write");
+    const int warns = g_warns;
+    step(2100);
+    CHECK(h::cnt("send plug:state=false") == 4 && h::starts("pub") == 0,
+          "left for good: the off and its 3 resends (N5.2), no shadow write");
+    CHECK(h::records() == 0 && g_warns - warns == 1, "then nothing is kept, and the give-up is logged (M5.6)");
     // A hard remove: the removed hook.
     h::fresh();
     write(TWO, "on_in_l1", device_cmd_int(5));
@@ -512,6 +576,15 @@ static void glue_device_leave_keeps_off() {
     h::trace.clear();
     step(400);
     CHECK(h::starts("send") == 0 && h::records() == 0, "hard remove: the on and the off both go");
+}
+
+// N2: without the task nothing would ever fire, so the hook goes: an on_for must not switch a device on for good.
+static void glue_no_task_no_hook() {
+    cur = __func__;
+    g_task_fail = true;
+    device_timer_start();
+    g_task_fail = false;
+    CHECK(!h::pre, "the task did not start: the hook is cleared");
 }
 
 int main(int argc, char**) {
@@ -527,11 +600,14 @@ int main(int argc, char**) {
     glue_battery_no_converter();
     glue_unknown_gang_no_converter();
     glue_other_client_off_cancels();
+    glue_off_racing_on_for_keeps_off();
     glue_explicit_ep_write_ignored();
     glue_own_fire_does_not_cancel();
     glue_idle_publishes_empty_then_removes();
     glue_nvs_roundtrip_restart();
+    glue_set_while_restore_waits();
     glue_device_leave_keeps_off();
+    glue_no_task_no_hook();   // last: it leaves the hook cleared
     std::printf("%s: %d of %d checks failed\n", h::fails ? "FAILED" : "OK", h::fails, h::checks);
     return h::fails ? 1 : 0;
 }
