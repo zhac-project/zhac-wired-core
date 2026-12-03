@@ -1,0 +1,447 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Device timers (spec extra/docs/superpowers/specs/2026-12-03-device-timers-design.md): the
+// key parsing, the set / cancel / order / range / full rules, the cancel rules, confirming
+// and resends, every row of the boot table, the clock conversion, storage and removal.
+#include "device_timer_core.h"
+
+#include <cstdio>
+#include <cstring>
+
+using namespace dtimer;
+
+static int g_fail = 0;
+#define CHECK(c, m) do { if (c) std::printf("PASS: %s\n", m); else { std::printf("FAIL: %s\n", m); g_fail++; } } while (0)
+
+constexpr uint32_t W = 1796308320;   // 2026-12-03T14:32:00Z
+constexpr uint64_t kDev = 0x00158D0000000001ULL, kDev2 = 0x00158D0000000002ULL;
+
+static Gang gang(uint64_t ieee, const char* key) {
+    Gang g{}; g.ieee = ieee; std::snprintf(g.key, sizeof(g.key), "%s", key); return g;
+}
+static const Gang G = gang(kDev, "state");
+static Clock at(uint32_t mono, uint32_t wall = 0) { return Clock{mono, wall}; }
+static bool same(const Gang& a, const Gang& b) { return a.ieee == b.ieee && std::strcmp(a.key, b.key) == 0; }
+
+// tick() gives exactly one action, this one.
+static bool one(Core& c, Clock now, const Gang& g, Act a) {
+    Out o[4]; return c.tick(now, o, 4) == 1 && same(o[0].gang, g) && o[0].act == a;
+}
+static bool none(Core& c, Clock now) { Out o[4]; return c.tick(now, o, 4) == 0; }
+static bool pending(const Core& c, const Gang& g, Act a) { uint32_t w; return c.when(g, a, &w); }
+static uint32_t wall_of(const Core& c, const Gang& g, Act a) { uint32_t w = 1; return c.when(g, a, &w) ? w : 1; }
+static bool lists(Core& c, const Gang& g) {
+    Gang out[Core::kSlots]; size_t n = c.take_changed(out, Core::kSlots);
+    for (size_t i = 0; i < n; ++i) if (same(out[i], g)) return true;
+    return false;
+}
+static void drain(Core& c) { Gang out[Core::kSlots]; c.take_changed(out, Core::kSlots); c.take_dirty(); }
+// Saves `c` and loads it into `after` (a reboot).
+static void reboot(const Core& c, Core& after) {
+    uint8_t buf[2048]; size_t n = c.save(buf, sizeof(buf)); after.load(buf, n);
+}
+
+// ---- parsing ----
+
+static void parsing() {
+    Kind k{}; char gk[ATTR_KEY_MAX] = {};
+    CHECK(parse_write_key("on_for", &k, gk) && k == Kind::OnFor && !std::strcmp(gk, "state"), "parse on_for");
+    CHECK(parse_write_key("off_in_l1", &k, gk) && k == Kind::OffIn && !std::strcmp(gk, "state_l1"), "parse off_in_l1");
+    CHECK(parse_write_key("on_in_short_override", &k, gk) && k == Kind::OnIn && !std::strcmp(gk, "state_short_override"),
+          "parse on_in_short_override");
+    CHECK(!parse_write_key("on_at", &k, gk), "parse on_at: not a write key");
+    CHECK(!parse_write_key("on_forx", &k, gk), "parse on_forx: not a write key");
+
+    char rk[ATTR_KEY_MAX];
+    read_key("off_at", "state_l2", rk); CHECK(!std::strcmp(rk, "off_at_l2"), "read_key off_at state_l2");
+    read_key("on_at", "state", rk);     CHECK(!std::strcmp(rk, "on_at"), "read_key on_at state");
+
+    uint32_t m = 99;
+    auto i = [](int64_t v) { DevCmdValue d{}; d.kind = DEVCMD_INT; d.i = v; return d; };
+    auto f = [](double v) { DevCmdValue d{}; d.kind = DEVCMD_FLOAT; d.f = v; return d; };
+    auto s = [](const char* v) { DevCmdValue d{}; d.kind = DEVCMD_STR; d.s = v; return d; };
+    DevCmdValue b{}; b.kind = DEVCMD_BOOL; b.b = true;
+    CHECK(minutes_from(i(30), &m) && m == 30, "minutes INT 30");
+    CHECK(minutes_from(f(30.0), &m) && m == 30, "minutes FLOAT 30.0");
+    CHECK(minutes_from(s("30"), &m) && m == 30, "minutes STR 30");
+    CHECK(minutes_from(s(" 30"), &m) && m == 30, "minutes STR ' 30'");
+    CHECK(minutes_from(i(0), &m) && m == 0, "minutes INT 0");
+    CHECK(minutes_from(i(1440), &m) && m == 1440, "minutes INT 1440");
+    CHECK(!minutes_from(f(30.5), &m), "minutes FLOAT 30.5 refused");
+    CHECK(!minutes_from(s("abc"), &m), "minutes STR abc refused");
+    CHECK(!minutes_from(i(-1), &m), "minutes INT -1 refused");
+    CHECK(!minutes_from(i(1441), &m), "minutes INT 1441 refused");
+    CHECK(!minutes_from(b, &m), "minutes BOOL refused");
+
+    char iso[21];
+    fmt_iso_utc(W, iso); CHECK(!std::strcmp(iso, "2026-12-03T14:32:00Z"), "fmt_iso_utc");
+}
+
+// ---- behaviour ----
+
+static void on_for_sets_off() {
+    Core c;
+    CHECK(c.set(G, Kind::OnFor, 30, at(100), false) == Err::Ok, "on_for_sets_off: Ok");
+    CHECK(pending(c, G, Act::Off) && !pending(c, G, Act::On), "on_for_sets_off: an off is pending, no on");
+    CHECK(none(c, at(100 + 1799)), "on_for_sets_off: nothing a second early");
+    CHECK(one(c, at(100 + 1800), G, Act::Off), "on_for_sets_off: Off at +30 min");
+    CHECK(lists(c, G) && c.take_dirty(), "on_for_sets_off: gang changed, dirty");
+}
+
+static void on_for_zero_cancels_both() {
+    Core c;
+    c.set(G, Kind::OnIn, 5, at(0), false); c.set(G, Kind::OffIn, 10, at(0), false);
+    drain(c);
+    CHECK(c.set(G, Kind::OnFor, 0, at(10), false) == Err::Ok, "on_for_zero_cancels_both: Ok");
+    CHECK(!pending(c, G, Act::On) && !pending(c, G, Act::Off), "on_for_zero_cancels_both: none pending");
+    CHECK(none(c, at(10000)), "on_for_zero_cancels_both: nothing fires");
+    CHECK(lists(c, G) && c.take_dirty(), "on_for_zero_cancels_both: gang changed, dirty");
+}
+
+static void on_for_again_restarts() {
+    Core c;
+    c.set(G, Kind::OnIn, 5, at(0), false);
+    c.set(G, Kind::OnFor, 30, at(100), false);
+    CHECK(!pending(c, G, Act::On), "on_for_again_restarts: on_for clears the pending on");
+    c.set(G, Kind::OnFor, 10, at(200), false);
+    CHECK(none(c, at(799)), "on_for_again_restarts: nothing before the new end");
+    CHECK(one(c, at(800), G, Act::Off), "on_for_again_restarts: Off at the new end");
+    c.on_report(G, false, at(801));
+    CHECK(none(c, at(1900)), "on_for_again_restarts: the old end is gone");
+}
+
+static void on_in_then_off_in() {
+    Core c;
+    CHECK(c.set(G, Kind::OnIn, 5, at(0, W), false) == Err::Ok && c.set(G, Kind::OffIn, 10, at(0, W), false) == Err::Ok,
+          "on_in_then_off_in: both set");
+    CHECK(wall_of(c, G, Act::On) == W + 300 && wall_of(c, G, Act::Off) == W + 600, "on_in_then_off_in: when");
+    CHECK(none(c, at(299, W + 299)), "on_in_then_off_in: nothing before X");
+    CHECK(one(c, at(300, W + 300), G, Act::On), "on_in_then_off_in: On at X");
+    CHECK(!pending(c, G, Act::On), "on_in_then_off_in: the on is no longer pending");
+    c.on_report(G, true, at(301, W + 301));
+    CHECK(one(c, at(600, W + 600), G, Act::Off), "on_in_then_off_in: Off at Y");
+}
+
+static void order_rejected_and_unchanged() {
+    Core c;
+    c.set(G, Kind::OnIn, 20, at(0, W), false);
+    drain(c);
+    CHECK(c.set(G, Kind::OffIn, 10, at(0, W), false) == Err::Order, "order_rejected_and_unchanged: off before on");
+    CHECK(c.set(G, Kind::OffIn, 20, at(0, W), false) == Err::Order, "order_rejected_and_unchanged: off at the on");
+    CHECK(wall_of(c, G, Act::On) == W + 1200 && !pending(c, G, Act::Off), "order_rejected_and_unchanged: slots unchanged");
+    CHECK(!lists(c, G) && !c.take_dirty(), "order_rejected_and_unchanged: nothing changed");
+    c.set(G, Kind::OffIn, 30, at(0, W), false);
+    CHECK(c.set(G, Kind::OffIn, 15, at(0, W), false) == Err::Order && wall_of(c, G, Act::Off) == W + 1800,
+          "order_rejected_and_unchanged: a moved off keeps the old one");
+}
+
+static void order_rejected_on_after_off() {
+    Core c;
+    c.set(G, Kind::OffIn, 2, at(0, W), false);
+    CHECK(c.set(G, Kind::OnIn, 5, at(0, W), false) == Err::Order, "order_rejected_on_after_off: on after off");
+    CHECK(c.set(G, Kind::OnIn, 2, at(0, W), false) == Err::Order, "order_rejected_on_after_off: on at the off");
+    CHECK(!pending(c, G, Act::On) && wall_of(c, G, Act::Off) == W + 120, "order_rejected_on_after_off: unchanged");
+    CHECK(c.set(G, Kind::OnIn, 1, at(0, W), false) == Err::Ok, "order_rejected_on_after_off: on before off is fine");
+}
+
+static void full_rejects() {
+    Core c;
+    bool ok = true;
+    for (uint32_t i = 0; i < Core::kSlots; ++i) ok &= c.set(gang(kDev + i, "state"), Kind::OffIn, 10, at(0), false) == Err::Ok;
+    CHECK(ok, "full_rejects: 32 timers fit");
+    CHECK(c.set(gang(kDev + 99, "state"), Kind::OffIn, 10, at(0), false) == Err::Full, "full_rejects: the 33rd is Full");
+    CHECK(c.set(G, Kind::OnIn, 5, at(0), false) == Err::Full, "full_rejects: a second slot of a gang is Full");
+    CHECK(c.set(G, Kind::OffIn, 20, at(0), false) == Err::Ok, "full_rejects: moving an existing timer still works");
+    CHECK(c.set(G, Kind::OnFor, 20, at(0), false) == Err::Ok, "full_rejects: on_for reuses the gang's off");
+}
+
+static void range_rejected() {
+    Core c;
+    CHECK(c.set(G, Kind::OnIn, 1441, at(0), false) == Err::Range && !pending(c, G, Act::On), "range_rejected: 1441");
+    CHECK(c.set(G, Kind::OnFor, 1441, at(0), false) == Err::Range, "range_rejected: on_for 1441");
+    CHECK(c.set(G, Kind::OffIn, 1440, at(0), false) == Err::Ok, "range_rejected: 1440 is fine");
+}
+
+// ---- cancel rules ----
+
+static void report_on_to_off_cancels_off() {
+    Core c;
+    c.set(G, Kind::OnFor, 30, at(0), false);
+    c.on_report(G, true, at(20));
+    drain(c);
+    c.on_report(G, false, at(30));
+    CHECK(!pending(c, G, Act::Off), "report_on_to_off_cancels_off: off cancelled");
+    CHECK(lists(c, G) && c.take_dirty(), "report_on_to_off_cancels_off: gang changed, dirty");
+    CHECK(none(c, at(1800)), "report_on_to_off_cancels_off: nothing fires");
+}
+
+static void repeated_off_report_does_not_cancel() {
+    Core c;
+    c.set(G, Kind::OffIn, 10, at(0), false);
+    c.on_report(G, false, at(30));
+    c.on_report(G, false, at(60));
+    CHECK(pending(c, G, Act::Off), "repeated_off_report_does_not_cancel: off kept");
+    CHECK(one(c, at(600), G, Act::Off), "repeated_off_report_does_not_cancel: harmless Off at Y");
+}
+
+static void off_report_within_grace_ignored() {
+    Core c;
+    c.set(G, Kind::OnFor, 30, at(100), false);
+    c.on_report(G, false, at(105));
+    CHECK(pending(c, G, Act::Off), "off_report_within_grace_ignored: stale OFF 5 s after the hub's ON");
+    c.on_report(G, false, at(110));
+    CHECK(!pending(c, G, Act::Off), "off_report_within_grace_ignored: an OFF after the grace cancels");
+}
+
+static void off_report_while_waiting_start_keeps_off() {
+    Core c;
+    c.set(G, Kind::OnIn, 5, at(0), true); c.set(G, Kind::OffIn, 10, at(0), true);
+    c.on_report(G, false, at(30));
+    CHECK(pending(c, G, Act::Off) && pending(c, G, Act::On), "off_report_while_waiting_start_keeps_off");
+}
+
+static void other_write_off_cancels_off() {
+    Core c;
+    c.set(G, Kind::OffIn, 10, at(0), false);
+    drain(c);
+    c.on_other_write(G, false, at(30));
+    CHECK(!pending(c, G, Act::Off) && lists(c, G) && c.take_dirty(), "other_write_off_cancels_off");
+    Core w;   // waiting to start: the off belongs to the coming run
+    w.set(G, Kind::OnIn, 5, at(0), false); w.set(G, Kind::OffIn, 10, at(0), false);
+    w.on_other_write(G, false, at(30));
+    CHECK(pending(w, G, Act::Off), "other_write_off_cancels_off: not while waiting to start");
+}
+
+static void other_write_on_starts_grace() {
+    Core c;
+    c.set(G, Kind::OffIn, 30, at(0), false);
+    c.on_other_write(G, true, at(100));
+    c.on_report(G, false, at(103));
+    CHECK(pending(c, G, Act::Off), "other_write_on_starts_grace: a stale OFF after another client's ON keeps the off");
+}
+
+static void manual_on_before_start_keeps_on() {
+    Core c;
+    c.set(G, Kind::OnIn, 5, at(0), false);
+    c.on_report(G, true, at(30));
+    c.on_other_write(G, true, at(40));
+    CHECK(pending(c, G, Act::On), "manual_on_before_start_keeps_on: on kept");
+    CHECK(one(c, at(300), G, Act::On), "manual_on_before_start_keeps_on: On sent again at X");
+}
+
+// ---- confirming ----
+
+static void fire_off(Core& c) { c.set(G, Kind::OffIn, 1, at(0, W), false); one(c, at(60, W + 60), G, Act::Off); }
+static bool empty(const Core& c) { uint8_t b[64]; return c.save(b, sizeof(b)) == 2; }
+
+static void confirm_on_matching_report() {
+    Core c; fire_off(c);
+    c.on_report(G, false, at(61));
+    CHECK(none(c, at(75)) && none(c, at(120)) && none(c, at(360)) && empty(c), "confirm_on_matching_report");
+}
+
+static void resend_schedule() {
+    Core c; fire_off(c);
+    c.take_dirty();
+    CHECK(none(c, at(74)), "resend_schedule: nothing before +15");
+    CHECK(one(c, at(75), G, Act::Off), "resend_schedule: +15");
+    CHECK(none(c, at(119)), "resend_schedule: nothing before +60");
+    CHECK(one(c, at(120), G, Act::Off), "resend_schedule: +60");
+    CHECK(none(c, at(359)), "resend_schedule: nothing before +300");
+    CHECK(!empty(c), "resend_schedule: the slot stays until the last repeat");
+    CHECK(one(c, at(360), G, Act::Off), "resend_schedule: +300");
+    CHECK(none(c, at(1000)) && empty(c) && c.take_dirty(), "resend_schedule: then nothing, slot freed");
+}
+
+static void confirm_ends_on_opposite_report() {
+    Core c; fire_off(c);
+    c.on_report(G, true, at(61));
+    CHECK(none(c, at(75)) && none(c, at(360)) && empty(c), "confirm_ends_on_opposite_report");
+}
+
+static void confirm_ends_on_other_write() {
+    Core c; fire_off(c);
+    c.on_other_write(G, true, at(61));
+    CHECK(none(c, at(75)) && none(c, at(360)) && empty(c), "confirm_ends_on_other_write");
+}
+
+static void send_failure_drops_slot() {
+    Core c; fire_off(c);
+    c.take_dirty();
+    c.on_send_failed_permanent(G, Act::Off);
+    CHECK(none(c, at(75)) && empty(c) && c.take_dirty(), "send_failure_drops_slot");
+}
+
+static void off_fire_ends_confirming_on() {
+    Core c;
+    c.set(G, Kind::OnIn, 1, at(0), false); c.set(G, Kind::OffIn, 2, at(0), false);
+    CHECK(one(c, at(60), G, Act::On) && one(c, at(75), G, Act::On), "off_fire_ends_confirming_on: On fired, resent");
+    CHECK(one(c, at(120), G, Act::Off), "off_fire_ends_confirming_on: the Off alone, no On resend with it");
+    CHECK(one(c, at(135), G, Act::Off) && one(c, at(180), G, Act::Off) && none(c, at(360)),
+          "off_fire_ends_confirming_on: no On after the Off");
+}
+
+// ---- boot ----
+
+static void restore_off_ahead_rearms() {
+    Core c; c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b);
+    CHECK(none(b, at(1, W + 59)), "restore_off_ahead_rearms: nothing before restore");
+    b.restore(at(5, W + 60));
+    CHECK(wall_of(b, G, Act::Off) == W + 600 && lists(b, G), "restore_off_ahead_rearms: pending, republished");
+    CHECK(none(b, at(5 + 539, W + 599)), "restore_off_ahead_rearms: nothing early");
+    CHECK(one(b, at(5 + 540, W + 600), G, Act::Off), "restore_off_ahead_rearms: Off on time");
+}
+
+static void restore_off_passed_fires() {
+    Core c; c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, W + 700));
+    CHECK(one(b, at(5, W + 700), G, Act::Off), "restore_off_passed_fires");
+}
+
+static void restore_on_passed_off_ahead_fires_on() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000, W), false); c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, W + 400));
+    CHECK(one(b, at(5, W + 400), G, Act::On), "restore_on_passed_off_ahead_fires_on: late On");
+    b.on_report(G, true, at(6, W + 401));
+    CHECK(one(b, at(5 + 200, W + 600), G, Act::Off), "restore_on_passed_off_ahead_fires_on: Off on time");
+}
+
+static void restore_on_passed_no_off_dropped() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, W + 400));
+    CHECK(!pending(b, G, Act::On) && none(b, at(5, W + 400)) && lists(b, G) && b.take_dirty(),
+          "restore_on_passed_no_off_dropped");
+    Core c2; c2.set(G, Kind::OnIn, 5, at(1000, W), false); c2.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b2; reboot(c2, b2); b2.restore(at(5, W + 700));
+    CHECK(one(b2, at(5, W + 700), G, Act::Off), "restore_on_passed_no_off_dropped: the off passed too -> Off only");
+}
+
+static void restore_on_ahead_rearms() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, W + 60));
+    CHECK(none(b, at(5 + 239, W + 299)), "restore_on_ahead_rearms: nothing early");
+    CHECK(one(b, at(5 + 240, W + 300), G, Act::On), "restore_on_ahead_rearms: On on time");
+}
+
+static void restore_clock_unknown_drops_on_fires_off() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000, W), false); c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, 0));
+    CHECK(!pending(b, G, Act::On) && one(b, at(5), G, Act::Off), "restore_clock_unknown_drops_on_fires_off: no SNTP");
+    Core c2; c2.set(G, Kind::OnIn, 5, at(1000), false); c2.set(G, Kind::OffIn, 10, at(1000), false);
+    Core b2; reboot(c2, b2); b2.restore(at(5, W));
+    CHECK(!pending(b2, G, Act::On) && one(b2, at(5, W), G, Act::Off),
+          "restore_clock_unknown_drops_on_fires_off: set before the clock was known");
+}
+
+static void restore_resends_confirming_slot() {
+    Core c; fire_off(c);
+    Core b; reboot(c, b); b.restore(at(5, W + 70));
+    CHECK(one(b, at(5, W + 70), G, Act::Off), "restore_resends_confirming_slot: Off resent at once");
+    Core c2; c2.set(G, Kind::OnIn, 1, at(0, W), false); one(c2, at(60, W + 60), G, Act::On);
+    Core b2; reboot(c2, b2); b2.restore(at(5, W + 90));
+    CHECK(one(b2, at(5, W + 90), G, Act::On), "restore_resends_confirming_slot: On resent inside its window");
+    Core b3; reboot(c2, b3); b3.restore(at(5, W + 3600));
+    CHECK(none(b3, at(5, W + 3600)), "restore_resends_confirming_slot: no late On after the window");
+}
+
+static void restore_keeps_order_with_new_timer() {
+    Core c; c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b);
+    CHECK(b.set(G, Kind::OnIn, 20, at(2), false) == Err::Ok, "restore_keeps_order_with_new_timer: set while waiting");
+    b.restore(at(5, W + 60));
+    CHECK(!pending(b, G, Act::On) && pending(b, G, Act::Off),
+          "restore_keeps_order_with_new_timer: an on after the restored off is dropped");
+    Core b2; reboot(c, b2);
+    b2.set(G, Kind::OnIn, 2, at(2), false); b2.restore(at(5, W + 60));
+    CHECK(pending(b2, G, Act::On) && one(b2, at(122), G, Act::On),
+          "restore_keeps_order_with_new_timer: a new on before it stays on its own clock");
+}
+
+// ---- clock ----
+
+static void clock_learned_converts() {
+    Core c; c.set(G, Kind::OffIn, 10, at(100), false);
+    drain(c);
+    CHECK(pending(c, G, Act::Off) && wall_of(c, G, Act::Off) == 0, "clock_learned_converts: unknown at first");
+    none(c, at(105));
+    CHECK(!lists(c, G) && !c.take_dirty(), "clock_learned_converts: no change while the clock is unknown");
+    none(c, at(110, W));
+    CHECK(wall_of(c, G, Act::Off) == W + 590, "clock_learned_converts: wall deadline");
+    CHECK(lists(c, G) && c.take_dirty(), "clock_learned_converts: republished, dirty");
+}
+
+// ---- storage and removal ----
+
+static void save_load_roundtrip() {
+    Core c; const Gang l2 = gang(kDev2, "state_l2");
+    c.set(G, Kind::OnIn, 5, at(0, W), false); c.set(G, Kind::OffIn, 10, at(0, W), false);
+    c.set(l2, Kind::OffIn, 30, at(0), false);
+    uint8_t a[2048], b2[2048]; size_t na = c.save(a, sizeof(a));
+    Core b;
+    CHECK(b.load(a, na), "save_load_roundtrip: load");
+    CHECK(wall_of(b, G, Act::On) == W + 300 && wall_of(b, G, Act::Off) == W + 600 && wall_of(b, l2, Act::Off) == 0,
+          "save_load_roundtrip: when");
+    size_t nb = b.save(b2, sizeof(b2));
+    CHECK(na == nb && std::memcmp(a, b2, na) == 0, "save_load_roundtrip: same bytes");
+    CHECK(c.save(a, 10) == 0, "save_load_roundtrip: too small a buffer saves nothing");
+}
+
+static void load_rejects_bad_blob() {
+    Core c; c.set(G, Kind::OffIn, 10, at(0, W), false);
+    uint8_t a[2048]; size_t n = c.save(a, sizeof(a));
+    Core b; b.load(a, n);
+    a[0] = 2;
+    CHECK(!b.load(a, n) && !pending(b, G, Act::Off), "load_rejects_bad_blob: wrong version, empty");
+    a[0] = 1; b.load(a, n);
+    CHECK(!b.load(a, n - 1) && !pending(b, G, Act::Off), "load_rejects_bad_blob: short, empty");
+    CHECK(!b.load(a, 1), "load_rejects_bad_blob: no header");
+}
+
+static void forget_drops_device() {
+    Core c; const Gang o = gang(kDev2, "state");
+    c.set(G, Kind::OffIn, 10, at(0), false); c.set(o, Kind::OffIn, 10, at(0), false);
+    c.take_dirty();
+    c.forget(kDev);
+    CHECK(!pending(c, G, Act::Off) && pending(c, o, Act::Off) && c.take_dirty(), "forget_drops_device");
+}
+
+int main() {
+    parsing();
+    on_for_sets_off();
+    on_for_zero_cancels_both();
+    on_for_again_restarts();
+    on_in_then_off_in();
+    order_rejected_and_unchanged();
+    order_rejected_on_after_off();
+    full_rejects();
+    range_rejected();
+    report_on_to_off_cancels_off();
+    repeated_off_report_does_not_cancel();
+    off_report_within_grace_ignored();
+    off_report_while_waiting_start_keeps_off();
+    other_write_off_cancels_off();
+    other_write_on_starts_grace();
+    manual_on_before_start_keeps_on();
+    confirm_on_matching_report();
+    resend_schedule();
+    confirm_ends_on_opposite_report();
+    confirm_ends_on_other_write();
+    send_failure_drops_slot();
+    off_fire_ends_confirming_on();
+    restore_off_ahead_rearms();
+    restore_off_passed_fires();
+    restore_on_passed_off_ahead_fires_on();
+    restore_on_passed_no_off_dropped();
+    restore_on_ahead_rearms();
+    restore_clock_unknown_drops_on_fires_off();
+    restore_resends_confirming_slot();
+    restore_keeps_order_with_new_timer();
+    clock_learned_converts();
+    save_load_roundtrip();
+    load_rejects_bad_blob();
+    forget_drops_device();
+    std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "ALL PASSED", g_fail);
+    return g_fail ? 1 : 0;
+}

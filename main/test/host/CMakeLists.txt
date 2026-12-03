@@ -60,6 +60,15 @@ target_include_directories(alarm_core_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/ws_server/include")
 add_test(NAME alarm_core COMMAND alarm_core_tests)
 
+# Device timers: the slot table, the cancel rules, confirming and the boot table
+# (spec 2026-12-03 device timers).
+add_executable(device_timer_core_tests test_device_timer_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../device_timer_core.cpp)
+target_include_directories(device_timer_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/device_cmd/include"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME device_timer_core COMMAND device_timer_core_tests)
+
 # Hub sounds: the built-in sound table and the synthesizer (spec 2026-11-25 hub sounds).
 add_executable(sound_synth_tests test_sound_synth.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../sound_synth.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../alarm_core.cpp)   # alarm_output_misfit: the Hub Sound must fit a warning output
