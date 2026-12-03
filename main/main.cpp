@@ -51,6 +51,7 @@
 #include "api_io.h"
 #include "api_sound.h"
 #include "alarm.h"
+#include "device_timer.h"
 #include "sound.h"
 #include "user_io.h"
 #include "api_scripts.h"
@@ -295,6 +296,7 @@ extern "C" void app_main() {
     user_io_attach_device();   // the Hub I/O device: after the pool restore, before its shadow
     alarm_attach_device();     // the Alarm device, likewise
     sound_attach_device();     // the Hub Sound device (a speaker's codec answered), likewise
+    device_timer_init();       // the stored device timers and their device_cmd hook
     zigbee_pool_lock();
     const uint16_t shadow_n =
         device_shadow_restore_from_pool(pool_all(), pool_count());
@@ -346,6 +348,7 @@ extern "C" void app_main() {
     device_cmd_set_removed_hook([](uint64_t ieee) {
         device_options_forget(ieee);
         dgm_forget(ieee);
+        device_timer_forget(ieee);
     });
     tg_gw_init();   // Lua's telegram_*: bot token + default chat from NVS
     const bool lua_ok = !safe_mode && lua_engine_init();
@@ -457,6 +460,7 @@ extern "C" void app_main() {
     user_io_start();   // pin values onto the Hub I/O device, then input/ADC polling
     sound_start();     // I2S, the codec, the amplifier pin (low) and the render task
     alarm_start();     // watch sensors and keypads, publish the panel state, start its task
+    device_timer_start();   // watch on/off reports and leaves; its task restores the timers once the stack is up
 
     // Start the pump LAST: every service its subscribers reach (ws_server,
     // remote_client, mqtt) is initialised, so a drained event cannot call into

@@ -17,6 +17,7 @@
 #include "eth.h"
 #include "event_bus.h"
 #include "device_shadow.h"
+#include "device_timer.h"
 #include "ha_bridge.h"
 #include "mqtt_gw.h"
 #include "mqtt_gw_cfg.h"
@@ -88,10 +89,17 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     add_attrs(a.to<JsonObject>(), sa, nsa, false);
     if (serializeJson(a, attrs, kAttrs) >= kAttrs) snprintf(attrs, kAttrs, "{}");
 
+    // The gangs that get the timer entities. Out of memory: none this time, the device itself still goes out.
+    auto* gangs = static_cast<char(*)[ATTR_KEY_MAX]>(
+        heap_caps_malloc(kDeviceTimerMaxGangs * ATTR_KEY_MAX, MALLOC_CAP_SPIRAM));
+    const size_t ng = gangs ? device_timer_gangs(ieee, gangs, kDeviceTimerMaxGangs) : 0;
+
     const HaDeviceSnapshot snap{ieee, dev.friendly_name, vendor[0] ? vendor : dev.manufacturer_name,
                                 model[0] ? model : dev.model_id, exposes, attrs,
-                                ha_battery_powered(dev.power_source), zhac_adapter_device_offline(ieee)};
+                                ha_battery_powered(dev.power_source), zhac_adapter_device_offline(ieee),
+                                gangs, ng};
     cb(snap, ctx);
+    heap_caps_free(gangs);
     heap_caps_free(exposes);
     heap_caps_free(attrs);
     return true;

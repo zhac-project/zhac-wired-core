@@ -18,6 +18,7 @@
 // so SPA code that targets net-core sees identical wire formats.
 
 #include "alarm.h"
+#include "device_timer.h"
 #include "local_dev.h"
 #include "ws_bridge.h"
 #include "edit_lock.h"
@@ -770,6 +771,16 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     D["no_occupancy_since"] = device_shadow_get_no_occupancy_since(ieee_cp);
     // A light's default fade (z2m option transition): seconds, null = none.
     transition_to_json(D, device_shadow_get_transition_ds(ieee_cp));
+    // The on/off gangs that take the hub's timers (on_for / on_in / off_in), for the Timer card.
+    if (auto* gangs = static_cast<char(*)[ATTR_KEY_MAX]>(
+            heap_caps_malloc(kDeviceTimerMaxGangs * ATTR_KEY_MAX, MALLOC_CAP_SPIRAM))) {
+        const size_t ng = device_timer_gangs(ieee_cp, gangs, kDeviceTimerMaxGangs);
+        if (ng) {
+            JsonArray t = D["timers"].to<JsonArray>();
+            for (size_t i = 0; i < ng; i++) t.add(gangs[i]);   // a non-const char[]: copied
+        }
+        heap_caps_free(gangs);
+    }
 
     char exposes_json[2048];
     size_t exp_n = zhac_adapter_build_exposes_json(

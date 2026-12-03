@@ -68,6 +68,8 @@ idf_component_register(
         "local_dev.cpp"
         "alarm_core.cpp"
         "alarm.cpp"
+        "device_timer_core.cpp"
+        "device_timer.cpp"
         "sound_synth.cpp"
         "es8311.cpp"
         "sound.cpp"
