@@ -12,8 +12,8 @@
 #
 #   signal       dir       S31 GPIO  J2 pin (label)  C5 GPIO  C5-DevKitC-1
 #   MISO         C5->S31   20        26 (D0)         9        J1-10
-#   Handshake    C5->S31   21        27 (D1)         23       J3-5
-#   Data Ready   C5->S31   22        28 (D2)         24       J3-4
+#   Handshake    C5->S31   21        27 (D1)         0        J1-5
+#   Data Ready   C5->S31   22        28 (D2)         1        J1-6
 #   CS           S31->C5   23        29 (D3)         10       J1-11
 #   CLK          S31->C5   24        30 (CLK)        6        J1-7
 #   MOSI         S31->C5   25        31 (CMD)        8        J1-9

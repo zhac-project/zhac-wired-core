@@ -59,6 +59,7 @@ contents become the release-tag annotation at `just release`.
 
 ### Changed
 
+- **Wi-Fi co-processor (ESP32-C5, test variant): Handshake and Data Ready move to C5 GPIO 0 and 1** (were 23 and 24), so the 2x9-pin ESP32-C5 Mini works as well as the C5-DevKitC-1. Reflash the C5 image and move those two wires. The P4 and S31 pins are unchanged. The wiring tables now give the P4-NANO header pins.
 - **Device support: fingerprint gating and light parity** (embedded-zhc `29453f3`, zhac-components `bf5470c`; embedded-zhc's CHANGELOG lists every case). Some devices now resolve to another definition, and one rule needs editing:
   - **Moes BHT-002: `state` is now `system_mode` (`off` / `heat`)**, as in z2m. Rules and automations that used `state` on these thermostats must switch to `system_mode`. A thermostat that reported `state` before the update keeps that old row (a rule on it keeps reading the frozen value) until you press **Re-interview** once on its page, which now clears the device's cached rows; they come back as it reports.
   - **Devices resolve by the exact (model, manufacturer) pair, as z2m does** (170 definitions). A model that z2m lists only together with a manufacturer no longer resolves for another manufacturer (about 380 pairs, e.g. AduroSmart, Candeo, Heatit, Paulmann): such a device is unknown now, where the first definition listing the model took it before. The DOMRAEM DOM-Z-105P controllers are no longer taken for Paulmann or CTM lights, and a Tuya `TS011F` plug from the five Lidl manufacturers is a Lidl HG06337.
