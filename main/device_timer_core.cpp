@@ -11,6 +11,8 @@
 #include <cstring>
 #include <ctime>
 
+#include "zap_clock.h"
+
 namespace dtimer {
 namespace {
 
@@ -106,11 +108,15 @@ void Core::end_confirming(const Gang& g) {
     for (Slot& s : slots_) if (s.used && s.confirming && same(s.gang, g)) drop(s);
 }
 
-// The device was turned off while running: its pending off goes. While a start is still to come the
+// The device was turned off while running: its pending off goes, and so does an ON still being
+// resent, which would turn the device back on with no off left. While a start is still to come the
 // off belongs to that run and stays.
 void Core::cancel_running_off(const Gang& g) {
     Slot* off = pending(g, Act::Off);
-    if (off && !pending(g, Act::On)) { drop(*off); mark_changed(g); }
+    if (!off || pending(g, Act::On)) return;
+    drop(*off);
+    mark_changed(g);
+    if (Slot* on = find(g, Act::On)) drop(*on);   // confirming: a pending one returned above
 }
 
 void Core::mark_changed(const Gang& g) {
@@ -158,7 +164,9 @@ Err Core::set(const Gang& g, Kind k, uint32_t minutes, Clock now, bool cur_on) {
 }
 
 void Core::on_report(const Gang& g, bool on, Clock now) {
-    end_confirming(g);   // any news of the gang ends a confirm, matching or not
+    // Only the state a confirm asked for ends it (ruling R15): an opposite report may be stale or
+    // periodic, sent before the hub's frame landed or after it was lost.
+    if (Slot* c = find(g, on ? Act::On : Act::Off); c && c->confirming) drop(*c);
     const Slot* o = first(g);
     if (!o) return;
     const bool was_on = o->last_on;
@@ -221,8 +229,14 @@ void Core::on_send_failed_permanent(const Gang& g, Act a) {
 // The boot table (spec "After a reboot or OTA", amended): a late off is always better than a device
 // stuck on, and an unexpected late start is worse than a missed one.
 void Core::restore(Clock now) {
-    auto ahead = [&](const Slot& s) { return now.wall_s && s.due_wall > now.wall_s; };
-    auto rearm = [&](const Slot& s) { return now.mono_s + (s.due_wall - now.wall_s); };
+    const uint32_t wall = zap_clock_is_set(now.wall_s) ? now.wall_s : 0;   // before 2020: never set
+    // A deadline further ahead than the longest timer (plus the resends) proves a clock wrong: the
+    // slot counts as set with the clock unknown, so its off goes at once and its on is dropped.
+    auto known = [&](const Slot& s) {
+        return wall && s.due_wall && (s.due_wall <= wall || s.due_wall - wall <= kMaxMin * 60 + kResendS[2]);
+    };
+    auto ahead = [&](const Slot& s) { return known(s) && s.due_wall > wall; };
+    auto rearm = [&](const Slot& s) { return now.mono_s + (s.due_wall - wall); };
     // next(s) == now (mod 2^32), and the later resends keep their spacing.
     auto resend_now = [&](Slot& s) { s.due_mono = now.mono_s - kResendS[s.confirming - 1]; };
     auto touched = [&](const Gang& g) {
@@ -242,11 +256,11 @@ void Core::restore(Clock now) {
         if (!s.used || s.act != Act::On || !touched(s.gang)) continue;
         uint32_t due = next(s);
         bool alone_ok = true;
-        if (s.from_flash && s.confirming) { due = now.mono_s; alone_ok = now.wall_s < s.due_wall + kResendS[2]; }
+        if (s.from_flash && s.confirming) { due = now.mono_s; alone_ok = wall < s.due_wall + kResendS[2]; }
         else if (s.from_flash) { due = ahead(s) ? rearm(s) : now.mono_s; alone_ok = ahead(s); }
-        const bool known = !s.from_flash || (now.wall_s && s.due_wall);
+        const bool clock_ok = !s.from_flash || known(s);
         const Slot* off = pending(s.gang, Act::Off);
-        if (!known || !(off ? due < off->due_mono : alone_ok)) { drop(s); mark_changed(s.gang); continue; }
+        if (!clock_ok || !(off ? due < off->due_mono : alone_ok)) { drop(s); mark_changed(s.gang); continue; }
         if (s.from_flash) { if (s.confirming) resend_now(s); else s.due_mono = due; }
     }
     for (Slot& s : slots_)

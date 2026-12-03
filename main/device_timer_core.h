@@ -7,7 +7,8 @@
 // Spec: extra/docs/superpowers/specs/2026-12-03-device-timers-design.md (its plan-time amendments win).
 //
 // A slot is pending until its deadline, then "confirming": tick() resends the same action at +15 s,
-// +60 s and +5 min from the fire, until a state report or another client's write for the gang ends it.
+// +60 s and +5 min from the fire, until a report of its target state or another client's write for
+// the gang ends it.
 // The rules all lean one way: a late off is better than a device stuck on, and a missed start is
 // better than an unexpected one.
 #pragma once

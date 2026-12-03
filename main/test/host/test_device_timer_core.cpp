@@ -254,10 +254,10 @@ static void resend_schedule() {
     CHECK(none(c, at(1000)) && empty(c) && c.take_dirty(), "resend_schedule: then nothing, slot freed");
 }
 
-static void confirm_ends_on_opposite_report() {
+static void opposite_report_keeps_resending() {   // R15: the ON may be stale, or the OFF frame lost
     Core c; fire_off(c);
     c.on_report(G, true, at(61));
-    CHECK(none(c, at(75)) && none(c, at(360)) && empty(c), "confirm_ends_on_opposite_report");
+    CHECK(one(c, at(75), G, Act::Off), "opposite_report_keeps_resending: +15 still comes");
 }
 
 static void confirm_ends_on_other_write() {
@@ -280,6 +280,37 @@ static void off_fire_ends_confirming_on() {
     CHECK(one(c, at(120), G, Act::Off), "off_fire_ends_confirming_on: the Off alone, no On resend with it");
     CHECK(one(c, at(135), G, Act::Off) && one(c, at(180), G, Act::Off) && none(c, at(360)),
           "off_fire_ends_confirming_on: no On after the Off");
+}
+
+static void on_fire_ends_confirming_off() {
+    Core c; fire_off(c);
+    CHECK(c.set(G, Kind::OnIn, 1, at(61), false) == Err::Ok, "on_fire_ends_confirming_off: on_in after the fired off");
+    CHECK(one(c, at(121), G, Act::On), "on_fire_ends_confirming_off: the On alone, no Off resend with it");
+    c.on_report(G, true, at(122));
+    CHECK(none(c, at(400)), "on_fire_ends_confirming_off: no Off resend after the On");
+}
+
+static void on_due_with_its_off_dropped() {
+    Core c;
+    c.set(G, Kind::OnIn, 1, at(0), false); c.set(G, Kind::OffIn, 2, at(0), false);
+    CHECK(one(c, at(120), G, Act::Off) && !pending(c, G, Act::On), "on_due_with_its_off_dropped: first tick at 120 -> Off only");
+}
+
+static void cancel_keeps_confirming_resends() {
+    Core c; fire_off(c);
+    CHECK(c.set(G, Kind::OnFor, 0, at(61), false) == Err::Ok, "cancel_keeps_confirming_resends: on_for 0");
+    CHECK(one(c, at(75), G, Act::Off), "cancel_keeps_confirming_resends: the +15 resend still comes");
+}
+
+static void fired_on_opens_grace() {
+    Core c;
+    c.set(G, Kind::OnIn, 1, at(0), false); c.set(G, Kind::OffIn, 10, at(0), false);
+    CHECK(one(c, at(60), G, Act::On), "fired_on_opens_grace: On at 60");
+    c.on_report(G, false, at(62));
+    CHECK(pending(c, G, Act::Off), "fired_on_opens_grace: a stale OFF 2 s after the fired ON keeps the off");
+    c.on_report(G, false, at(71));
+    CHECK(!pending(c, G, Act::Off), "fired_on_opens_grace: an OFF after the grace cancels it");
+    CHECK(none(c, at(75)) && none(c, at(360)), "fired_on_opens_grace: and no ON resend turns it back on");
 }
 
 // ---- boot ----
@@ -344,6 +375,46 @@ static void restore_resends_confirming_slot() {
     CHECK(one(b2, at(5, W + 90), G, Act::On), "restore_resends_confirming_slot: On resent inside its window");
     Core b3; reboot(c2, b3); b3.restore(at(5, W + 3600));
     CHECK(none(b3, at(5, W + 3600)), "restore_resends_confirming_slot: no late On after the window");
+}
+
+static void restore_confirming_on_kept_with_off_ahead() {
+    Core c; c.set(G, Kind::OnIn, 1, at(0, W), false); c.set(G, Kind::OffIn, 60, at(0, W), false);
+    one(c, at(60, W + 60), G, Act::On);
+    Core b; reboot(c, b); b.restore(at(5, W + 1000));
+    CHECK(one(b, at(5, W + 1000), G, Act::On), "restore_confirming_on_kept_with_off_ahead: outside its window, resent");
+    b.on_report(G, true, at(6, W + 1001));
+    CHECK(one(b, at(5 + 2600, W + 3600), G, Act::Off), "restore_confirming_on_kept_with_off_ahead: Off on time");
+}
+
+static void flash_slot_not_converted_before_restore() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000), false); c.set(G, Kind::OffIn, 10, at(1001, W), false);
+    Core b; reboot(c, b);
+    none(b, at(3, W + 100));
+    b.restore(at(3, W + 100));
+    CHECK(!pending(b, G, Act::On) && wall_of(b, G, Act::Off) == W + 600,
+          "flash_slot_not_converted_before_restore: an on set before the clock is dropped, its off kept");
+}
+
+static void restore_rejects_pre_2020_clock() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000, W), false); c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, 5));   // raw time() before SNTP
+    CHECK(!pending(b, G, Act::On) && one(b, at(5, 5), G, Act::Off), "restore_rejects_pre_2020_clock: on dropped, Off at once");
+    Core c2; c2.set(G, Kind::OffIn, 10, at(0, 1000), false);   // set and restored on 1970 time, 100 s apart
+    Core b2; reboot(c2, b2); b2.restore(at(5, 1100));
+    CHECK(one(b2, at(5, 1100), G, Act::Off), "restore_rejects_pre_2020_clock: a 1970 deadline is not re-armed");
+}
+
+static void restore_far_future_deadline_treated_unknown() {
+    Core c; c.set(G, Kind::OnIn, 5, at(1000, W), false); c.set(G, Kind::OffIn, 10, at(1000, W), false);
+    Core b; reboot(c, b); b.restore(at(5, W - 864000));   // the deadlines sit 10 days ahead
+    CHECK(!pending(b, G, Act::On) && one(b, at(5, W - 864000), G, Act::Off),
+          "restore_far_future_deadline_treated_unknown: on dropped, Off at once");
+    Core c2; c2.set(G, Kind::OffIn, 1440, at(0, W), false);
+    Core b2; reboot(c2, b2); b2.restore(at(5, W - 300));
+    CHECK(pending(b2, G, Act::Off) && none(b2, at(5, W - 300)),
+          "restore_far_future_deadline_treated_unknown: 1440 min + 300 s ahead is still re-armed");
+    Core b3; reboot(c2, b3); b3.restore(at(5, W - 301));
+    CHECK(one(b3, at(5, W - 301), G, Act::Off), "restore_far_future_deadline_treated_unknown: a second more fires at once");
 }
 
 static void restore_keeps_order_with_new_timer() {
@@ -426,10 +497,14 @@ int main() {
     manual_on_before_start_keeps_on();
     confirm_on_matching_report();
     resend_schedule();
-    confirm_ends_on_opposite_report();
+    opposite_report_keeps_resending();
     confirm_ends_on_other_write();
     send_failure_drops_slot();
     off_fire_ends_confirming_on();
+    on_fire_ends_confirming_off();
+    on_due_with_its_off_dropped();
+    cancel_keeps_confirming_resends();
+    fired_on_opens_grace();
     restore_off_ahead_rearms();
     restore_off_passed_fires();
     restore_on_passed_off_ahead_fires_on();
@@ -437,6 +512,10 @@ int main() {
     restore_on_ahead_rearms();
     restore_clock_unknown_drops_on_fires_off();
     restore_resends_confirming_slot();
+    restore_confirming_on_kept_with_off_ahead();
+    flash_slot_not_converted_before_restore();
+    restore_rejects_pre_2020_clock();
+    restore_far_future_deadline_treated_unknown();
     restore_keeps_order_with_new_timer();
     clock_learned_converts();
     save_load_roundtrip();
