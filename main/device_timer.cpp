@@ -143,10 +143,13 @@ void on_attr(const Event& e) {
     Lock l;
     s_core.on_report(g, on, now());
 }
-void on_leave(const Event& e) {   // a soft remove
+// R19: a leave -- a user's soft remove, or a device leaving to rejoin at once -- drops its Ons only. Its Offs stay
+// and fire: an OFF to a device that left for good ends with NOT_FOUND or the resend cap.
+void on_leave(const Event& e) {
     uint64_t ieee;
     std::memcpy(&ieee, e.data, sizeof(ieee));
-    device_timer_forget(ieee);
+    Lock l;
+    s_core.forget_ons(ieee);
 }
 
 bool nvs_put(const void* data, size_t len) {
@@ -206,6 +209,22 @@ void publish(const dtimer::Gang& g) {
             device_shadow_remove_attr(g.ieee, key);
         }
     }
+}
+
+// Back after a leave: nothing was written while it was removed (M1.3), so its on_at* / off_at* are stale. Show them
+// again (a dropped On: "" then removed).
+void on_join(const Event& e) {
+    uint64_t ieee;
+    std::memcpy(&ieee, e.data, sizeof(ieee));
+    auto* gangs = static_cast<char(*)[ATTR_KEY_MAX]>(heap_caps_malloc(kDeviceTimerMaxGangs * ATTR_KEY_MAX, MALLOC_CAP_SPIRAM));
+    if (!gangs) return;
+    const size_t n = device_timer_gangs(ieee, gangs, kDeviceTimerMaxGangs);
+    for (size_t i = 0; i < n; i++) {
+        dtimer::Gang g{ieee, {}};
+        std::memcpy(g.key, gangs[i], ATTR_KEY_MAX);
+        publish(g);
+    }
+    heap_caps_free(gangs);
 }
 
 // One second of the task: due fires, then what changed, then NVS.
@@ -274,8 +293,9 @@ void device_timer_init() {
 
 void device_timer_start() {
     if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID ||
-        event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave) == EVENT_SUB_INVALID)
-        ESP_LOGE(TAG, "not subscribed: reports and leaves are not watched");
+        event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave) == EVENT_SUB_INVALID ||
+        event_bus_subscribe(EventType::DEVICE_JOIN, on_join, nullptr, 4) == EVENT_SUB_INVALID)
+        ESP_LOGE(TAG, "not subscribed: reports, leaves and rejoins are not watched");
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
     if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, nullptr) != pdPASS) ESP_LOGE(TAG, "task not started: no timers fire");
 }

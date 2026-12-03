@@ -491,6 +491,45 @@ static void forget_drops_device() {
     c.take_dirty();
     c.forget(kDev);
     CHECK(!pending(c, G, Act::Off) && pending(c, o, Act::Off) && c.take_dirty(), "forget_drops_device");
+    // The hard remove drops the Ons and the confirming slots too.
+    Core d; const Gang l1 = gang(kDev, "state_l1");
+    d.set(l1, Kind::OnIn, 5, at(0), false); fire_off(d);
+    d.forget(kDev);
+    CHECK(empty(d) && none(d, at(75)) && none(d, at(400)), "forget_drops_device: pending On and confirming Off too");
+}
+
+// R19: a leave (also leave-with-rejoin) drops only the device's Ons; its Offs stay and fire.
+static void leave_keeps_pending_off() {
+    Core c; c.set(G, Kind::OffIn, 10, at(0), false);
+    c.forget_ons(kDev);
+    CHECK(pending(c, G, Act::Off) && one(c, at(600), G, Act::Off), "leave_keeps_pending_off");
+}
+
+static void leave_drops_pending_and_confirming_on() {
+    Core c; const Gang l1 = gang(kDev, "state_l1"), l2 = gang(kDev, "state_l2"), o = gang(kDev2, "state");
+    c.set(l1, Kind::OnIn, 5, at(0), false); c.set(l1, Kind::OffIn, 10, at(0), false);
+    c.set(l2, Kind::OnIn, 1, at(0), false); c.set(o, Kind::OnIn, 5, at(0), false);
+    CHECK(one(c, at(60), l2, Act::On), "leave_drops_pending_and_confirming_on: l2 On fired, confirming");
+    drain(c);
+    c.forget_ons(kDev);
+    CHECK(!pending(c, l1, Act::On) && pending(c, l1, Act::Off) && pending(c, o, Act::On),
+          "leave_drops_pending_and_confirming_on: l1 On gone, its Off and the other device's On stay");
+    CHECK(c.take_dirty(), "leave_drops_pending_and_confirming_on: dirty");
+    Gang ch[Core::kSlots]; size_t n = c.take_changed(ch, Core::kSlots);
+    bool has_l1 = false;
+    for (size_t i = 0; i < n; ++i) has_l1 |= same(ch[i], l1);
+    CHECK(has_l1, "leave_drops_pending_and_confirming_on: l1 listed (on_at republished)");
+    CHECK(none(c, at(75)) && none(c, at(120)), "leave_drops_pending_and_confirming_on: no l2 On resend");
+    Out out[4]; size_t k = c.tick(at(300), out, 4);
+    CHECK(k == 1 && same(out[0].gang, o) && out[0].act == Act::On, "leave_drops_pending_and_confirming_on: only the other device's On");
+    c.on_report(o, true, at(301));
+    CHECK(one(c, at(600), l1, Act::Off), "leave_drops_pending_and_confirming_on: l1 Off still fires");
+}
+
+static void leave_keeps_confirming_off() {
+    Core c; fire_off(c);
+    c.forget_ons(kDev);
+    CHECK(one(c, at(75), G, Act::Off) && one(c, at(120), G, Act::Off), "leave_keeps_confirming_off: resends go on");
 }
 
 int main() {
@@ -538,6 +577,9 @@ int main() {
     save_load_roundtrip();
     load_rejects_bad_blob();
     forget_drops_device();
+    leave_keeps_pending_off();
+    leave_drops_pending_and_confirming_on();
+    leave_keeps_confirming_off();
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "ALL PASSED", g_fail);
     return g_fail ? 1 : 0;
 }

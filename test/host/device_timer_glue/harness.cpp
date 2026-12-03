@@ -41,7 +41,7 @@ std::vector<std::string> trace;   // sends, shadow writes and removals, in order
 std::map<uint64_t, ZapDevice> pool;
 std::map<std::pair<uint64_t, std::string>, ShadowAttr> shadow;
 device_cmd_pre_fn pre = nullptr;
-EventHandler on_attr, on_leave;
+EventHandler on_attr, on_leave, on_join;
 EventFilter  attr_filter;
 uint32_t wall_base = 1764770000;     // wall = wall_base + monotonic seconds, from clock_at on
 uint32_t clock_at = 0, net_at = 0;   // monotonic second from which the clock is set / the stack is up
@@ -123,6 +123,13 @@ void leave(uint64_t ieee) {   // a soft remove: tombstoned in the pool, DEVICE_L
     e.type = EventType::DEVICE_LEAVE;
     std::memcpy(e.data, &ieee, sizeof(ieee));
     on_leave(e);
+}
+void rejoin(uint64_t ieee) {   // back on its announce: the flag cleared, DEVICE_JOIN published
+    pool[ieee].flags = static_cast<uint8_t>(pool[ieee].flags & ~ZAP_DEV_REMOVED);
+    Event e{};
+    e.type = EventType::DEVICE_JOIN;
+    std::memcpy(e.data, &ieee, sizeof(ieee));
+    if (on_join) on_join(e);
 }
 size_t records() {   // timers in the stored blob
     const auto it = g_nvs.find("slots");
@@ -224,6 +231,7 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key) {
 EventSubHandle event_bus_subscribe(EventType t, EventHandler cb, EventFilter f, uint8_t) {
     if (t == EventType::ZCL_ATTR) { h::on_attr = cb; h::attr_filter = f; }
     else if (t == EventType::DEVICE_LEAVE) h::on_leave = cb;
+    else if (t == EventType::DEVICE_JOIN) h::on_join = cb;
     else return EVENT_SUB_INVALID;
     return 1;
 }
@@ -463,27 +471,47 @@ static void glue_nvs_roundtrip_restart() {
     CHECK(h::starts("send 2gang") == 0, "the on is dropped");
 }
 
-static void glue_device_leave_forgets() {
+// R19: a leave -- also a leave with rejoin -- drops the device's Ons only; its Offs stay and fire.
+// A hard remove (the removed hook) drops everything.
+static void glue_device_leave_keeps_off() {
     cur = __func__;
     h::fresh();
-    write(PLUG, "on_for", device_cmd_int(30));
+    write(TWO, "on_for_l1", device_cmd_int(30));   // l1 on now, off later
+    write(TWO, "on_in_l2", device_cmd_int(5));     // l2 on in 5 min
     step();
-    write(PLUG, "on_for", device_cmd_int(20));   // a change the task has not published yet
-    h::leave(PLUG);
+    const uint32_t w = h::wall();
+    write(TWO, "on_for_l1", device_cmd_int(20));   // a change the task has not published yet
+    h::leave(TWO);
     h::trace.clear();
     step();
     CHECK(h::trace.empty(), "M1.3: nothing is written into a removed device's shadow");
-    CHECK(g_nvs.count("slots") && h::records() == 0, "the timer leaves NVS");
+    CHECK(h::records() == 1, "NVS keeps the off, the on goes");
+    h::rejoin(TWO);
+    CHECK(h::cnt("pub 2gang:off_at_l1=" + h::iso(w + 1200)) == 1, "back: off_at_l1 shown again");
+    CHECK(h::idx("pub 2gang:on_at_l2=") >= 0 && h::idx("rm 2gang:on_at_l2") > h::idx("pub 2gang:on_at_l2="),
+          "back: on_at_l2 \"\" first, then removed");
+    h::trace.clear();
+    step(300);
+    CHECK(h::starts("send 2gang:state_l2") == 0, "the dropped on never comes");
+    step(900);
+    CHECK(h::cnt("send 2gang:state_l1=false") == 1, "the off still comes");
+    // A device that left for good: the off still goes out, nothing is written into its shadow.
+    h::fresh();
+    write(PLUG, "on_for", device_cmd_int(30));
+    step();
+    h::leave(PLUG);
+    h::trace.clear();
     step(1800);
-    CHECK(h::trace.empty(), "and never fires");
+    CHECK(h::cnt("send plug:state=false") >= 1 && h::starts("pub") == 0, "left for good: the off goes, no shadow write");
     // A hard remove: the removed hook.
     h::fresh();
     write(TWO, "on_in_l1", device_cmd_int(5));
+    write(TWO, "off_in_l2", device_cmd_int(5));
     step();
     device_timer_forget(TWO);
     h::trace.clear();
     step(400);
-    CHECK(h::starts("send") == 0, "forgotten: never fires");
+    CHECK(h::starts("send") == 0 && h::records() == 0, "hard remove: the on and the off both go");
 }
 
 int main(int argc, char**) {
@@ -491,7 +519,7 @@ int main(int argc, char**) {
     device_timer_init();
     device_timer_start();
     cur = "start";
-    CHECK(h::pre && h::on_attr && h::on_leave, "the hook and both subscriptions");
+    CHECK(h::pre && h::on_attr && h::on_leave && h::on_join, "the hook and the three subscriptions");
     CHECK(g_task_name && !std::strcmp(g_task_name, "dtimer") && g_task_stack == 8192 && g_task_prio == 3,
           "task dtimer, 8192 B, priority 3");
     glue_on_for_sends_on_and_publishes_off_at();
@@ -503,7 +531,7 @@ int main(int argc, char**) {
     glue_own_fire_does_not_cancel();
     glue_idle_publishes_empty_then_removes();
     glue_nvs_roundtrip_restart();
-    glue_device_leave_forgets();
+    glue_device_leave_keeps_off();
     std::printf("%s: %d of %d checks failed\n", h::fails ? "FAILED" : "OK", h::fails, h::checks);
     return h::fails ? 1 : 0;
 }

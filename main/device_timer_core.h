@@ -50,7 +50,10 @@ class Core {
     size_t tick(Clock now, Out* out, size_t max);            // due actions and resends
     void on_send_failed_permanent(const Gang& g, Act a);     // NOT_FOUND / NO_CONVERTER at fire time
     void restore(Clock now);                                 // boot table; acts only on slots loaded from flash
-    void forget(uint64_t ieee);
+    void forget(uint64_t ieee);                              // hard remove: every slot of the device
+    // R19: a leave (also leave-with-rejoin) drops only the device's Ons, pending and confirming, and
+    // lists their gangs (on_at goes); its Offs stay and fire -- no ON outlives its OFF.
+    void forget_ons(uint64_t ieee);
     bool when(const Gang& g, Act a, uint32_t* wall_s) const; // false = none pending; *wall_s 0 = unknown
     size_t take_changed(Gang* out, size_t max);              // gangs whose on_at/off_at must be republished
     bool   take_dirty();                                     // true once after any change that must reach NVS

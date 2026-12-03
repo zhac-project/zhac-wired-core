@@ -273,6 +273,11 @@ void Core::forget(uint64_t ieee) {
     for (Slot& s : slots_) if (s.used && s.gang.ieee == ieee) drop(s);
 }
 
+void Core::forget_ons(uint64_t ieee) {
+    for (Slot& s : slots_)
+        if (s.used && s.gang.ieee == ieee && s.act == Act::On) { drop(s); mark_changed(s.gang); }
+}
+
 bool Core::when(const Gang& g, Act a, uint32_t* wall_s) const {
     const Slot* s = find(g, a);
     if (!s || s->confirming) return false;

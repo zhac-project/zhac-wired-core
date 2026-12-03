@@ -8,7 +8,8 @@
 # fakes (stubs/, harness.cpp), and each of them aborts when it is called under the timer mutex.
 #   sh run.sh                  build and run; exit code 0 = every check passed (sh run.sh -v: the glue's log too)
 #   MUTANT=<name> sh run.sh    same, after breaking ONE line in the work copy of device_timer.cpp (never in the repo),
-#                              to show the harness can fail: own_not_marked | ep_cancels | gone_republished
+#                              to show the harness can fail: own_not_marked | ep_cancels | gone_republished |
+#                              leave_forgets_all
 # Needs the sibling zhac-components checkout next to this repo (ZHAC_COMPONENTS overrides) and g++.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
@@ -30,6 +31,7 @@ case "${MUTANT:-}" in
     own_not_marked)   mutate '/^void fire(/,/^}/s/Own own;/(void)0;/' ;;           # a fire counts as another client's write
     ep_cancels)       mutate 's/if (ep != 0) return false;/(void)ep;/' ;;                 # a group's fan-out cancels
     gone_republished) mutate 's/if (!present(g.ieee)) continue;/(void)present;/' ;;   # "" written into a removed device
+    leave_forgets_all) mutate 's/s_core.forget_ons(ieee);/s_core.forget(ieee);/' ;;      # a rejoin loses its OFF (I5.1)
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 
