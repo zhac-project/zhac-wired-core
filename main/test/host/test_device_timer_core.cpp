@@ -260,6 +260,21 @@ static void opposite_report_keeps_resending() {   // R15: the ON may be stale, o
     CHECK(one(c, at(75), G, Act::Off), "opposite_report_keeps_resending: +15 still comes");
 }
 
+static void manual_off_after_grace_ends_on_confirm() {   // R16: the hub never fights a user to keep it on
+    Core c; c.set(G, Kind::OnIn, 1, at(0), false);
+    CHECK(one(c, at(60), G, Act::On), "manual_off_after_grace_ends_on_confirm: On at 60");
+    c.on_report(G, false, at(75));
+    CHECK(none(c, at(75)) && none(c, at(120)) && none(c, at(360)) && empty(c),
+          "manual_off_after_grace_ends_on_confirm: no ON resend after the OFF");
+}
+
+static void off_report_within_grace_keeps_on_confirm() {
+    Core c; c.set(G, Kind::OnIn, 1, at(0), false);
+    one(c, at(60), G, Act::On);
+    c.on_report(G, false, at(65));
+    CHECK(one(c, at(75), G, Act::On), "off_report_within_grace_keeps_on_confirm: +15 still comes");
+}
+
 static void confirm_ends_on_other_write() {
     Core c; fire_off(c);
     c.on_other_write(G, true, at(61));
@@ -498,6 +513,8 @@ int main() {
     confirm_on_matching_report();
     resend_schedule();
     opposite_report_keeps_resending();
+    manual_off_after_grace_ends_on_confirm();
+    off_report_within_grace_keeps_on_confirm();
     confirm_ends_on_other_write();
     send_failure_drops_slot();
     off_fire_ends_confirming_on();

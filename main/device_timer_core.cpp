@@ -164,14 +164,16 @@ Err Core::set(const Gang& g, Kind k, uint32_t minutes, Clock now, bool cur_on) {
 }
 
 void Core::on_report(const Gang& g, bool on, Clock now) {
-    // Only the state a confirm asked for ends it (ruling R15): an opposite report may be stale or
-    // periodic, sent before the hub's frame landed or after it was lost.
+    // The state a confirm asked for ends it. An OFF confirm ignores an ON report (ruling R15): it may be
+    // stale or periodic, sent before the hub's frame landed or after it was lost.
     if (Slot* c = find(g, on ? Act::On : Act::Off); c && c->confirming) drop(*c);
     const Slot* o = first(g);
     if (!o) return;
     const bool was_on = o->last_on;
     const uint32_t grace = o->grace_until;
     if (!on && now.mono_s < grace) return;   // may be a frame sent before the hub's ON landed
+    // R16: past the grace an OFF report ends an ON confirm; the hub never fights a user to keep a device on.
+    if (Slot* c = find(g, Act::On); !on && c && c->confirming) drop(*c);
     if (!on && was_on) cancel_running_off(g);   // ON -> OFF; a repeated OFF cancels nothing
     set_gang(g, on, grace);
 }
