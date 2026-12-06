@@ -5,9 +5,48 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # ZHAC wired hub — one board, plug in Ethernet, done
 
+[![Latest release](https://img.shields.io/github/v/release/zhac-project/zhac-wired-core)](https://github.com/zhac-project/zhac-wired-core/releases/latest)
+[![Build](https://github.com/zhac-project/zhac-wired-core/actions/workflows/build.yml/badge.svg)](https://github.com/zhac-project/zhac-wired-core/actions/workflows/build.yml)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+
 ZHAC is a Zigbee hub that runs entirely on one ESP32 board: the coordinator, a device library
-of about 5,000 devices (generated from zigbee2mqtt's definitions), rules, Lua scripts, MQTT,
-Home Assistant discovery and the web UI. No Wi-Fi, no Linux box, no cloud account.
+of more than 5,200 device definitions (ported from zigbee2mqtt's converter library), rules, Lua
+scripts, MQTT, Home Assistant discovery and the web UI. No Linux box, no Docker, no cloud account.
+
+![The Devices page of the hub's own web UI](https://zhac.org/assets/hub-devices.webp)
+
+**[Flash a board from the browser](https://zhac.org/flash/)** ·
+[Is my device supported?](https://zhac.org/devices/) ·
+[First 20 minutes](https://github.com/zhac-project/zhac-docs/blob/master/FIRST_20_MINUTES.md) ·
+[Questions and answers](https://github.com/zhac-project/zhac-docs/blob/master/FAQ.md)
+
+## Why ZHAC
+
+- **One board is the whole hub.** A board for about $25, USB-C power and an Ethernet cable. No
+  Raspberry Pi, no Docker, no SD card, no operating system to keep patched.
+- **Running in about ten minutes.** Flash it from the browser, with nothing to install and no
+  configuration files to write. The web UI is part of the firmware.
+- **It keeps working when everything else is down.** Devices, rules, timers and scripts run on
+  the hub itself, so the lights still switch without the internet and without a server. There
+  is no account to create.
+- **More than 5,200 device definitions from over 430 manufacturers**, ported from zigbee2mqtt's
+  converter library. [Look up your exact model](https://zhac.org/devices/) before you buy.
+- **Automations at every level.** Rules from ready recipes, device timers that need no rule at
+  all, and Lua scripts written in the browser when a rule is not enough.
+- **More than a coordinator.** A built-in alarm for intrusion, water, fire and gas, a live map
+  of the Zigbee mesh, Telegram messages through your own bot, sounds through a speaker
+  connected to the board, and the board's own pins for relays, buttons and LED strips.
+- **Works with Home Assistant, and without it.** MQTT discovery adds your devices to Home
+  Assistant with the right controls and units; the hub's own rules keep running while Home
+  Assistant restarts. The REST, WebSocket and MQTT APIs are documented.
+- **Safe to update, and backed up.** New firmware goes to a spare slot, and an update that does
+  not come up healthy rolls back by itself. A full backup holds the whole hub, the Zigbee
+  network included, in one password-encrypted file.
+- **Open source.** The firmware and the web UI are AGPL-3.0-or-later, the device library is
+  Apache-2.0. Read the code, change it, build it yourself.
+
+What it cannot do yet is under [Limits, honestly](#limits-honestly), and what has run on real
+hardware is under [Status](#status--2026-12-06).
 
 ## Choose your board
 
@@ -16,11 +55,11 @@ you to get hold of.
 
 | | Espressif ESP32-S31 Function-CoreBoard | Guition JC-ESP32P4-M3-DEV |
 |---|---|---|
-| Price | ≈ $25 delivered, ≈ $14 bare (AliExpress) | ≈ $25 delivered, ≈ $14 bare (AliExpress, widely stocked) |
+| Price | ≈ $19 plus shipping (AliExpress, December 2026) | ≈ $25 delivered, ≈ $14 bare (AliExpress, widely stocked) |
 | Zigbee radio | the S31's own 802.15.4 (native) | on-module ESP32-C6 running `ot_rcp` over UART |
 | CPU / RAM | dual-core RISC-V, 320 MHz; 512 KB SRAM + up to 32 MB PSRAM | dual-core, 360–400 MHz; 32 MB PSRAM |
 | Setup | one flash | one-time radio install, then flash the hub (two steps) |
-| Status | verified on hardware, including device pairing | Ethernet + coordinator verified on hardware 2026-09-26; device pairing and a 48-hour soak are still pending |
+| Status | ran as the maintainer's own hub until 2026-10-13; releases since then are built by CI and not re-run on this board | Ethernet and the coordinator verified on hardware 2026-09-26 (v1.x silicon). The same firmware, built for v3.x silicon, has run the maintainer's own hub (a P4-NANO-style board, more than 20 Zigbee devices) since 2026-10-13; new features are tested there first |
 
 Ten-minute starts for each board are below; both need a USB-C cable, an Ethernet cable, and
 Chrome or Edge on a desktop computer.
@@ -31,12 +70,12 @@ Chrome or Edge on a desktop computer.
 
 1. Connect the board's **USB-to-UART** port (the USB-C next to the RJ45 jack) to the computer.
 2. Open **https://zhac.org/flash/**, press **Install** under
-   *ESP32-S31*, pick the serial port. About two minutes.
+   *ESP32-S31*, pick the serial port. About four minutes.
 3. Plug in Ethernet and open **http://zhac.local**. The first visit asks you to set a password.
-4. Devices → **Permit join**, put your Zigbee device in pairing mode. The LED blinks green while
-   the join window is open and flashes blue on every Zigbee frame.
+4. Devices → **+ Add a device**, put your Zigbee device in pairing mode. The LED blinks green
+   while the join window is open and flashes blue on every Zigbee frame.
 
-Updates come from the web UI (Settings → Update) and keep your devices, rules and settings.
+Updates come from the web UI (the **OTA** page) and keep your devices, rules and settings.
 Prefer a terminal? `pip install esptool`, then from the
 [releases page](https://github.com/zhac-project/zhac-wired-core/releases):
 
@@ -54,62 +93,87 @@ That keeps devices, rules and settings. The single merged `zhac-wired-s31-<versi
 1. Connect the board's **CH340 USB-to-UART** port to the computer.
 2. Open **https://zhac.org/flash/**, under *ESP32-P4*: press **1.
    Install the Zigbee radio** (fresh board only, about a minute), then **2. Install the hub**
-   (about two minutes). See [Zigbee radio (ESP32-C6)](#zigbee-radio-esp32-c6) below for what
+   (about four minutes). See [Zigbee radio (ESP32-C6)](#zigbee-radio-esp32-c6) below for what
    the radio step does and why it is only needed once.
 3. Plug in Ethernet and open **http://zhac.local**. The first visit asks you to set a password.
-4. Devices → **Permit join**, put your Zigbee device in pairing mode. The web UI shows when the
-   device joins (this board has no status LED wired by default).
+4. Devices → **+ Add a device**, put your Zigbee device in pairing mode. The web UI shows when
+   the device joins (this board has no status LED wired by default).
 
-Updates come from the web UI (Settings → Update) and keep your devices, rules and settings.
+Updates come from the web UI (the **OTA** page) and keep your devices, rules and settings.
 Building and flashing from source is in [Build from source](#build-from-source) below.
 
-## What works on the S31 today (all of it run on hardware)
+## What it does today
 
-- Pairing, interviews of sleepy battery devices, configure/bind, Tuya datapoint devices, native
-  ZCL group membership so zone remotes (MiBoxer FUT089Z and the like) are heard.
-- Rules (a small DSL) and Lua scripts; MQTT with a state topic per device; Home Assistant
-  discovery (Settings → MQTT); Telegram-free, cloud-free.
-- Web UI: devices, rules, scripts, groups, diagnostics (tasks, heap, unhandled frames), logs,
-  update. Status LED. A boot guard that keeps the UI up if the radio ever dies.
+Everything below is in the current release, on both boards unless a line says otherwise. The
+guides are in [zhac-docs](https://github.com/zhac-project/zhac-docs#documentation).
+
+- **Zigbee:** pairing, interviews of sleepy battery devices, configure and bind, Tuya datapoint
+  devices, groups, native ZCL group membership so zone remotes (MiBoxer FUT089Z and the like)
+  are heard, and a live map of the mesh.
+- **Automations:** rules (a small DSL, with recipes in the web UI), device timers ("on for 30
+  minutes", "off in an hour") that the hub keeps through a restart, and Lua scripts.
+- **Safety:** a built-in alarm with profiles for intrusion, water, fire and gas, with sirens,
+  keypads and Telegram messages.
+- **The board itself:** its own pins as relays, buttons, LEDs, voltage inputs and WS2812
+  strips; sounds through a speaker connected to the board; a status LED on the S31 board.
+- **Integrations:** MQTT with a state topic per device, Home Assistant discovery (Settings →
+  MQTT), REST and WebSocket APIs.
+- **Web UI:** devices, the mesh map, groups, the alarm, rules, scripts, logs, diagnostics
+  (tasks, heap, unhandled frames), updates and backups. A boot guard keeps the UI up if the
+  radio ever dies.
 
 ## Limits, honestly
 
-- Ethernet only. The chip has Wi-Fi 6, BLE and 802.15.4; this firmware uses the wire and the
-  802.15.4 radio, nothing else. That is the point of a hub, but say so before buying.
+- Ethernet only. The S31 has Wi-Fi 6, BLE and 802.15.4; this firmware uses the wire and the
+  802.15.4 radio, nothing else. That is the point of a hub, but say so before buying. Wi-Fi
+  through an extra ESP32-C5 board is in testing and off by default.
+- Zigbee only: no Matter, Thread or Bluetooth devices.
+- A new coordinator is a new Zigbee network. Devices you pair to ZHAC leave the network they
+  were on, and there is no import from zigbee2mqtt or ZHA. Start with a few spare devices.
+- A definition in the device library is not the same as a device tested on real hardware. If
+  yours misbehaves, [report it](https://github.com/zhac-project/zhac-docs/issues/new/choose).
 - Board only: no case yet (a printable one is welcome), no PoE; powered over USB-C.
 - The first over-the-air update from the web UI has been built and tested against a release
   feed, not yet through a full release cycle. The browser flasher always works.
-- Backup/restore of pairings is not there yet; a full erase means re-pairing.
+- A full backup (Settings → Backup) holds the whole hub, the Zigbee network included, in one
+  password-encrypted file. Download and restore have run on the maintainer's hub; a restore
+  onto a different board has not been confirmed on hardware yet.
 - ESP-IDF v6.1 is the first release with the S31. Releases ship prebuilt, so you do not need it
   unless you build yourself (below).
 
 Bugs, missing devices and reports about other boards go to the
 [ZHAC issue tracker](https://github.com/zhac-project/zhac-docs/issues/new/choose).
 
-## Status — 2026-09-26
+## Status — 2026-12-06
+
+What has run on real hardware, and what has only been built.
 
 | Target | Board | Zigbee radio | State |
 |---|---|---|---|
-| `esp32s31` | Espressif ESP32-S31 Function-CoreBoard | the S31's own 802.15.4 | Verified on hardware: pairing, rules, MQTT/HA, groups, LED, update page. |
-| `esp32p4` | Guition JC-ESP32P4-M3-DEV | the ESP32-C6 on the module, running `ot_rcp` | Builds and releases. Ethernet and the Zigbee coordinator run on hardware (verified 2026-09-26, radio installed via the [C6 RCP installer](#zigbee-radio-esp32-c6)); device pairing and a longer soak are still pending. |
+| `esp32p4`, `-p4-rev3x-` images | A Waveshare-style ESP32-P4 + C6 board with v3.2 silicon | the ESP32-C6 on the module, running `ot_rcp` | **The maintainer's own hub since 2026-10-13**, with more than 20 Zigbee devices and Home Assistant on MQTT discovery. Pairing, rules, Lua and MQTT are in daily use; device timers, the alarm, sounds and the full backup were each tested on it. |
+| `esp32p4`, `-p4-rev1x-` images | Guition JC-ESP32P4-M3-DEV, v1.x silicon | the ESP32-C6 on the module, running `ot_rcp` | Ethernet and the Zigbee coordinator verified on hardware 2026-09-26, with the radio installed through the [C6 RCP installer](#zigbee-radio-esp32-c6). Built by CI for every release from the same sources as the v3.x images. |
+| `esp32s31` | Espressif ESP32-S31 Function-CoreBoard | the S31's own 802.15.4 | Ran as the maintainer's own hub until 2026-10-13 with 22 devices: pairing, rules, MQTT and Home Assistant, groups, LED, update page. Releases since then are built by CI and have not been re-run on this board. |
+
+A report from your own board, working or not, is welcome: use the
+[board report form](https://github.com/zhac-project/zhac-docs/issues/new/choose).
 
 ## Boards
 
 | Board | SoC | Ethernet | Zigbee radio | Status |
 |---|---|---|---|---|
-| Espressif ESP32-S31 Function-CoreBoard (≈ $25 delivered, ≈ $14 bare) | ESP32-S31 | YT8531, 1 Gbit, RGMII | the S31's own 802.15.4 | verified on hardware, including pairing |
-| Guition JC-ESP32P4-M3-DEV (≈ $25 delivered, ≈ $14 bare) | ESP32-P4, silicon v1.x | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | Ethernet + coordinator run on hardware (2026-09-26); pairing and soak pending |
+| Espressif ESP32-S31 Function-CoreBoard (≈ $19 plus shipping) | ESP32-S31 | YT8531, 1 Gbit, RGMII | the S31's own 802.15.4 | the maintainer's hub until 2026-10-13; not re-run on hardware since |
+| Guition JC-ESP32P4-M3-DEV (≈ $25 delivered, ≈ $14 bare) | ESP32-P4, silicon v1.x | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | Ethernet + coordinator run on hardware (2026-09-26) |
+| Waveshare ESP32-P4-NANO and boards like it (same P4 ↔ C6 and Ethernet wiring) | ESP32-P4, silicon v3.x on the maintainer's board | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | the maintainer's hub since 2026-10-13 |
 | Any other ESP32-P4 board | check the revision first | set the `ZHAC_ETH_*` pins in menuconfig | an 802.15.4 ESP chip running `ot_rcp` | untested |
 
-The WT0132P4-A1 board used by the dual-chip flagship has **no Ethernet PHY** and cannot
-run this firmware past a boot smoke test. `extra/docs/esp32_p4_gpio_allocation.md`
-describes that other board and does not apply here.
+The WT0132P4-A1 board has **no Ethernet PHY** and cannot run this firmware past a boot
+smoke test.
 
 ### Check your P4's silicon revision before flashing
 
 ESP32-P4 silicon comes in two families that cannot run each other's binaries: v0.x–v1.x
 and v3.x. Each release carries both: `-p4-rev1x-` and `-p4-rev3x-` files. The browser
-flasher and the hub's Firmware page pick the right one themselves; with esptool, check yours:
+flasher and the hub's OTA page pick the right one themselves; with esptool, check yours:
 
 ```sh
 esptool --port /dev/ttyACM0 flash-id      # esptool v4: esptool.py --port /dev/ttyACM0 flash_id
@@ -248,7 +312,7 @@ log shows the name it got.
 
 ## Access
 
-Sign-in is on by default, as on the dual-chip build: every REST call needs the API token
+Sign-in is on by default: every REST call needs the API token
 (`X-Api-Key`), every WebSocket must send it in a first `auth` message, and the web UI trades
 the admin password for that token. Five wrong attempts in a minute lock that address out for
 the rest of the minute.
@@ -355,13 +419,11 @@ the project's own releases page; an image from anywhere else runs with the hub's
 ## Multi-target layout
 
 One tree serves two SoCs. On the **ESP32-S31** the chip's own 802.15.4 radio replaces the
-C6 and Ethernet is RGMII rather than RMII. Its only remaining catch is the toolchain:
-ESP-IDF has no `esp32s31` target before **v6.1-beta1**, which is why CI and releases build
-the P4 only. The library half is solved — `esp-zigbee-lib` **2.0.4** ships `esp32s31` libs including the `native`
-radio flavor (verified in the registry archive 2026-08-15; 2.0.1 had none, so `^2.0.4` is
-the floor), and a C6 RAM proxy (`../extra/s31-spike/`) already links the native coordinator
-stack at ≈ **18.6 KB static DIRAM**. See `../extra/docs/WIRED_CORE_MULTI_TARGET_DESIGN.md`
-for why S31 stays in this repo rather than becoming a fourth firmware fork.
+C6 and Ethernet is RGMII rather than RMII. The toolchain differs too: ESP-IDF has no
+`esp32s31` target before **v6.1**, so the S31 builds with v6.1 (v6.1-beta1 locally, see
+[Build from source](#build-from-source)) and the P4 with v6.0; CI and releases build both.
+`esp-zigbee-lib` **2.0.4** is the floor (`^2.0.4`): it is the first version with `esp32s31`
+libraries, including the `native` radio flavor.
 
 Three things differ per target; everything else is shared.
 
@@ -399,7 +461,7 @@ build-breaking rather than conventions nobody reads.
 |---|---|
 | **RainMaker** | not part of this SKU |
 | **Wi-Fi / `esp_wifi`** | Ethernet-only by design |
-| **`znp_driver`, `ezsp_driver`, `zigbee_mgr`** | the radio here is `esp_zigbee` + `ot_rcp`; the legacy backends belong to the flagship line |
+| **`znp_driver`, `ezsp_driver`, `zigbee_mgr`** | the radio here is `esp_zigbee` (the S31's own radio, or `ot_rcp` on the C6); the legacy backends belonged to the dropped two-chip design |
 | **BLE** | structurally impossible — the P4 has no radio of its own |
 
 ## Licence
