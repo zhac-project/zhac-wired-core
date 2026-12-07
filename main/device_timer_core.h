@@ -26,9 +26,14 @@ enum class Act : uint8_t { Off = 0, On = 1 };
 enum class Err : uint8_t { Ok, Range, Order, Full };
 enum class Kind : uint8_t { OnFor, OnIn, OffIn };
 struct Gang { uint64_t ieee; char key[ATTR_KEY_MAX]; };   // key = "state" or "state_<label>"
+// The longest gang key a timer takes, NUL included: the 28 bytes ATTR_KEY_MAX was before the z2m-parity
+// widening, so the saved slot (Rec, device_timer_core.cpp) keeps its layout and a hub's timer store keeps
+// loading. Gang keys are "state" / "state_<label>", far shorter.
+inline constexpr size_t kTimerKeyMax = 28;
 struct Out  { Gang gang; Act act; bool last; };   // last: the +5 min resend, after which the slot gives up
 
-// "off_in_l1" -> OffIn, "state_l1"; "on_for" -> OnFor, "state". False for any other key.
+// "off_in_l1" -> OffIn, "state_l1"; "on_for" -> OnFor, "state". False for any other key, and for a gang key
+// of kTimerKeyMax characters or more.
 bool parse_write_key(const char* key, Kind* kind, char gang_key[ATTR_KEY_MAX]);
 // ("off_at", "state_l2") -> "off_at_l2"; ("on_at", "state") -> "on_at".
 void read_key(const char* prefix /*"on_at"|"off_at"*/, const char* gang_key, char out[ATTR_KEY_MAX]);

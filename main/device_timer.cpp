@@ -12,6 +12,7 @@
 #include <cstring>
 #include <strings.h>
 
+#include "esp_attr.h"        // EXT_RAM_BSS_ATTR
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -35,7 +36,7 @@ namespace {
 constexpr char TAG[] = "dtimer";
 constexpr char kNs[] = "dev_timer", kKey[] = "slots";
 
-dtimer::Core      s_core;                                     // ~3.3 KB: static, never on a stack
+EXT_RAM_BSS_ATTR dtimer::Core s_core;                         // ~4.3 KB: static (PSRAM), never on a stack
 uint8_t           s_blob[2 + dtimer::Core::kSlots * 42];      // the NVS image (core blob: 2 + 42 B per slot)
 SemaphoreHandle_t s_mu = nullptr;
 bool              s_save_failed = false;                      // the task's: the last NVS write failed
@@ -349,9 +350,10 @@ size_t device_timer_gangs(uint64_t ieee, char (*out)[ATTR_KEY_MAX], size_t max) 
     zigbee_pool_unlock();
     if (!ok) return 0;
     const size_t n = zhac_adapter_onoff_gangs(ieee, model, manu, out, max);
-    // M1.4: a gang whose longest key (off_at_<label>, one longer than the gang) would not fit is none.
+    // M1.4: a gang whose longest key (off_at_<label>, one longer than the gang) would not fit the timer store's
+    // keys (dtimer::kTimerKeyMax, as before the z2m-parity widening) is none.
     size_t k = 0;
     for (size_t i = 0; i < n; i++)
-        if (std::strlen(out[i]) + 1 < ATTR_KEY_MAX) std::memmove(out[k++], out[i], ATTR_KEY_MAX);
+        if (std::strlen(out[i]) + 1 < dtimer::kTimerKeyMax) std::memmove(out[k++], out[i], ATTR_KEY_MAX);
     return k;
 }

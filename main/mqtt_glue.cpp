@@ -8,6 +8,7 @@
 
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "esp_event.h"
@@ -56,7 +57,7 @@ bool value_json(uint8_t type, int32_t int_val, const char* str_val, char* out, s
 // the momentary action (ha::state_retained).
 void add_attrs(JsonObject obj, const ShadowAttr* sa, uint8_t n, bool state_only) {
     for (uint8_t j = 0; j < n; j++) {
-        char v[64];
+        char v[2 * ATTR_STR_MAX + 8];                  // a text of up to 95 bytes as JSON, escapes doubling it
         char s[ATTR_STR_MAX + 1] = {};                 // str_val need not end in NUL
         if (sa[j].val_type == VAL_STR) memcpy(s, sa[j].str_val, ATTR_STR_MAX);
         if (sa[j].key[0] == '_' || (state_only && !ha::state_retained(sa[j].key)) ||
@@ -75,7 +76,7 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     char vendor[32] = {}, model[32] = {};
     zhac_adapter_resolve_labels(dev.model_id, dev.manufacturer_name,
                                 vendor, sizeof(vendor), model, sizeof(model));
-    constexpr size_t kExp = 2048, kAttrs = 1536;
+    constexpr size_t kExp = 2048, kAttrs = 8192;   // attrs: up to 255 keys
     char* exposes = static_cast<char*>(heap_caps_malloc(kExp, MALLOC_CAP_SPIRAM));
     char* attrs   = static_cast<char*>(heap_caps_malloc(kAttrs, MALLOC_CAP_SPIRAM));
     if (!exposes || !attrs) { heap_caps_free(exposes); heap_caps_free(attrs); return false; }
@@ -83,10 +84,11 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
                                         exposes, kExp) == 0) {
         snprintf(exposes, kExp, "[]");
     }
-    ShadowAttr sa[32];
-    const uint8_t nsa = device_shadow_get_attrs(ieee, sa, 32);
+    uint8_t nsa = 0;
+    ShadowAttr* sa = device_shadow_copy_attrs(ieee, &nsa);   // PSRAM: every key, not a stack array
     JsonDocument a;
     add_attrs(a.to<JsonObject>(), sa, nsa, false);
+    free(sa);
     if (serializeJson(a, attrs, kAttrs) >= kAttrs) snprintf(attrs, kAttrs, "{}");
 
     // The gangs that get the timer entities. Out of memory: none this time, the device itself still goes out.
@@ -158,21 +160,22 @@ size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint8_t n, const char* ke
 }
 
 // <root>/devices/<IEEE>/state, read back from the shadow (research 2026-11-18
-// A12). 4 KB: 32 attrs of at most ~95 B. PSRAM, so not on the bus pump's stack.
+// A12). 8 KB: ~100 keys with their values (a device holds up to 255; one that
+// does not fit is logged). PSRAM, so not on the bus pump's stack.
 void publish_state(uint64_t ieee, const char* key, const char* val, bool retain) {
     char suffix[48], topic[96];
     snprintf(suffix, sizeof(suffix), "devices/%016llX/state", (unsigned long long)ieee);
     if (mqtt_gw_format_topic(topic, sizeof(topic), suffix) <= 0) return;
-    constexpr size_t kCap = 4096;
-    auto* sa  = static_cast<ShadowAttr*>(heap_caps_malloc(sizeof(ShadowAttr) * 32, MALLOC_CAP_SPIRAM));
+    constexpr size_t kCap = 8192;
+    uint8_t n = 0;
+    auto* sa  = device_shadow_copy_attrs(ieee, &n);   // null with n 0: a state of the press alone
     auto* out = static_cast<char*>(heap_caps_malloc(kCap, MALLOC_CAP_SPIRAM));
-    if (sa && out) {
-        const uint8_t n   = device_shadow_get_attrs(ieee, sa, 32);
+    if (out) {
         const size_t  len = state_json(ieee, sa, n, key, val, out, kCap);
         if (len) mqtt_gw_publish(topic, out, len, 0, retain);
         else ESP_LOGW(TAG, "0x%016llX: state does not fit %u B", (unsigned long long)ieee, (unsigned)kCap);
     }
-    heap_caps_free(sa);
+    free(sa);
     heap_caps_free(out);
 }
 
@@ -183,7 +186,7 @@ void publish_state(uint64_t ieee, const char* key, const char* val, bool retain)
 // the broker never replays it.
 void on_attr(const Event& e) {
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
-    char v[64];
+    char v[2 * ATTR_STR_MAX + 8];   // a text of up to 95 bytes as JSON, escapes doubling it
     char s[ATTR_STR_MAX + 1] = {};
     if (z.val_type == VAL_STR) memcpy(s, z.str_val, ATTR_STR_MAX);
     const bool have = value_json(z.val_type, z.int_val, s, v, sizeof(v));

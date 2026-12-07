@@ -672,7 +672,9 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     uint64_t ieee = parse_ieee(ieee_s);
     if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
 
-    char* buf = (char*)heap_caps_malloc(8 * 1024, MALLOC_CAP_SPIRAM);
+    // 16 KB: a device may hold 255 keys (texts up to 95 bytes) besides its exposes.
+    constexpr size_t kReplyCap = 16 * 1024;
+    char* buf = (char*)heap_caps_malloc(kReplyCap, MALLOC_CAP_SPIRAM);
     if (!buf) { send_err(fd, id, "oom"); return; }
 
     zigbee_pool_lock();
@@ -731,8 +733,9 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
         }
     }
 
-    ShadowAttr sa[32];
-    uint8_t nsa = device_shadow_get_attrs(dev->ieee_addr, sa, 32);
+    // Every key the shadow holds (up to 255, 152 B each): a PSRAM copy, not a stack array.
+    uint8_t nsa = 0;
+    ShadowAttr* sa = device_shadow_copy_attrs(dev->ieee_addr, &nsa);
     JsonObject attrs = D["attrs"].to<JsonObject>();
     for (uint8_t j = 0; j < nsa; j++) {
         if (sa[j].key[0] == '_') continue;   // filter internal keys
@@ -747,6 +750,7 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
             default: break;
         }
     }
+    free(sa);
 
     // Snapshot model/manuf strings — exposes builder reads them outside the lock.
     // Sized to exceed ZapDevice::{model_id, manufacturer_name} (~34 B
@@ -795,7 +799,7 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
         }
     }
 
-    size_t n = serializeJson(out, buf, 8 * 1024);
+    size_t n = serializeJson(out, buf, kReplyCap);
     ws_server_reply(fd, buf, n);
     heap_caps_free(buf);
 }
@@ -2208,7 +2212,7 @@ static void on_zcl_attr(const Event& e) {
     // The web UI takes this as the device's "last seen". Left out while the
     // clock is unset, so the UI keeps the value it has.
     if (const uint32_t t = esp_zigbee_backend_wall_clock_s()) d["ts"] = t;
-    char buf[288];
+    char buf[512];   // a 47-character key and a 95-byte text with room for escapes
     const size_t n = serializeJson(d, buf, sizeof(buf));
     if (n == 0 || n >= sizeof(buf)) return;        // truncated JSON helps nobody
     // A keypad PIN reaches the hub page with its press, never the cloud: it disarms the alarm.

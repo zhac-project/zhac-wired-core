@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <string>
 
 using namespace dtimer;
 
@@ -53,6 +54,11 @@ static void parsing() {
           "parse on_in_short_override");
     CHECK(!parse_write_key("on_at", &k, gk), "parse on_at: not a write key");
     CHECK(!parse_write_key("on_forx", &k, gk), "parse on_forx: not a write key");
+
+    // A gang key the saved slot cannot hold (kTimerKeyMax, 28 with the NUL) takes no timer, whatever ATTR_KEY_MAX is.
+    CHECK(parse_write_key(("off_in_" + std::string(21, 'x')).c_str(), &k, gk) && std::strlen(gk) == 27,
+          "parse: a 27-character gang key");
+    CHECK(!parse_write_key(("off_in_" + std::string(22, 'x')).c_str(), &k, gk), "parse: a 28-character gang key is refused");
 
     char rk[ATTR_KEY_MAX];
     read_key("off_at", "state_l2", rk); CHECK(!std::strcmp(rk, "off_at_l2"), "read_key off_at state_l2");
@@ -612,8 +618,27 @@ static void fuzz_no_on_outlives_its_off() {
     CHECK(bad < 0, "fuzz_no_on_outlives_its_off: 2000 seeded runs");
 }
 
+// The timer store a hub saved before the z2m-parity widening (ATTR_KEY_MAX 28 -> 48) loads as it is, and a save
+// writes the same bytes: [u8 version 1][u8 count][ieee u64, key[28], act, confirming, due_wall u32] = 2 + 42.
+static void saved_layout_kept() {
+    uint8_t old[2 + 42] = {1, 1};
+    std::memcpy(old + 2, &kDev, 8);
+    std::memcpy(old + 10, "state_l1", 9);                 // key[28], NUL-padded
+    old[38] = 0;                                          // act: Off
+    old[39] = 0;                                          // not confirming
+    const uint32_t due = W + 600;
+    std::memcpy(old + 40, &due, 4);
+    Core c;
+    CHECK(c.load(old, sizeof(old)), "saved_layout_kept: the old 44-byte store loads");
+    CHECK(wall_of(c, gang(kDev, "state_l1"), Act::Off) == W + 600, "saved_layout_kept: its off, at its time");
+    uint8_t buf[256];
+    CHECK(c.save(buf, sizeof(buf)) == sizeof(old) && std::memcmp(buf, old, sizeof(old)) == 0,
+          "saved_layout_kept: saving it writes the same bytes");
+}
+
 int main() {
     parsing();
+    saved_layout_kept();
     on_for_sets_off();
     on_for_zero_cancels_both();
     on_for_again_restarts();

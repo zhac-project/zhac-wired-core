@@ -31,6 +31,7 @@
 
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 static const char* TAG = "api_devices";
@@ -111,9 +112,9 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
             eps.add(d.endpoints[e]);
         }
 
-        // Shadow attrs — at most 32 per device (matches Lua's view).
-        ShadowAttr sa[32];
-        uint8_t n = device_shadow_get_attrs(d.ieee_addr, sa, 32);
+        // Shadow attrs — every key the device holds (up to 255): a PSRAM copy, not a stack array.
+        uint8_t n = 0;
+        ShadowAttr* sa = device_shadow_copy_attrs(d.ieee_addr, &n);
         JsonObject attrs = doc["attrs"].to<JsonObject>();
         for (uint8_t j = 0; j < n; j++) {
             // Underscore-prefixed keys are shadow-internal bookkeeping
@@ -131,8 +132,9 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
                 default: break;
             }
         }
+        free(sa);
 
-        // Sized to the row: up to 32 attributes with string values outgrow
+        // Sized to the row: a device's attributes with string values outgrow
         // a fixed 1 KB, and the row went out cut off (review F30).
         const size_t cap = measureJson(doc) + 1;
         char* chunk = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));

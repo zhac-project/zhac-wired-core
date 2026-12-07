@@ -17,6 +17,7 @@
 #include <new>
 #include <utility>
 
+#include "esp_attr.h"        // EXT_RAM_BSS_ATTR
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -587,7 +588,7 @@ void tell_refused(const Refusal& r) {
 // The Alarm device's attributes, in the order handlers see them. `all`: every profile's, else those of the
 // profiles whose state moved. `summary`: alarm_sensor and alarm_state too.
 void publish_attrs(const Pass& p, bool all, bool summary) {
-    static ZclAttribute a[kAlarmMaxProfiles + 2];
+    EXT_RAM_BSS_ATTR static ZclAttribute a[kAlarmMaxProfiles + 2];   // 1.5 KB: PSRAM, not internal RAM
     std::memset(a, 0, sizeof(a));
     uint8_t n = 0;
     if (summary) {   // first: a handler of alarm_state can read it

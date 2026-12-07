@@ -22,7 +22,7 @@ bool same(const Gang& a, const Gang& b) { return a.ieee == b.ieee && std::strncm
 // it means nothing after a reboot, restore() rebuilds it from the wall deadline.
 struct __attribute__((packed)) Rec {
     uint64_t ieee;
-    char     key[ATTR_KEY_MAX];
+    char     key[kTimerKeyMax];   // 28 whatever ATTR_KEY_MAX is: the layout on flash
     uint8_t  act, confirming;
     uint32_t due_wall;   // 0 = unknown when set
 };
@@ -39,7 +39,7 @@ bool parse_write_key(const char* key, Kind* kind, char gang_key[ATTR_KEY_MAX]) {
         if (std::strncmp(key, e.prefix, n) != 0) continue;
         const char* rest = key + n;   // "" or "_<label>"
         if (*rest && (rest[0] != '_' || !rest[1])) continue;
-        if (std::snprintf(gang_key, ATTR_KEY_MAX, "state%s", rest) >= static_cast<int>(ATTR_KEY_MAX)) return false;
+        if (std::snprintf(gang_key, kTimerKeyMax, "state%s", rest) >= static_cast<int>(kTimerKeyMax)) return false;
         *kind = e.kind;
         return true;
     }
@@ -318,7 +318,7 @@ size_t Core::save(uint8_t* buf, size_t cap) const {
         if (!s.used) continue;
         Rec r{};
         r.ieee = s.gang.ieee;
-        std::memcpy(r.key, s.gang.key, ATTR_KEY_MAX);
+        std::memcpy(r.key, s.gang.key, kTimerKeyMax);   // a set() gang: parse_write_key kept it shorter
         r.act = static_cast<uint8_t>(s.act);
         r.confirming = s.confirming;
         r.due_wall = s.due_wall;
@@ -334,14 +334,14 @@ bool Core::load(const uint8_t* buf, size_t len) {
     for (size_t i = 0; i < buf[1]; ++i) {
         Rec r;
         std::memcpy(&r, buf + 2 + i * sizeof(r), sizeof(r));
-        if (r.act > 1 || r.confirming > 3 || !std::memchr(r.key, 0, ATTR_KEY_MAX)) {
+        if (r.act > 1 || r.confirming > 3 || !std::memchr(r.key, 0, kTimerKeyMax)) {
             for (Slot& s : slots_) s.used = false;
             return false;
         }
         Slot& s = slots_[i];
         s = Slot{};
         s.gang.ieee = r.ieee;
-        std::memcpy(s.gang.key, r.key, ATTR_KEY_MAX);
+        std::memcpy(s.gang.key, r.key, kTimerKeyMax);   // the rest of the key stays zero (Slot{})
         s.act = static_cast<Act>(r.act);
         s.used = s.from_flash = true;
         s.confirming = r.confirming;

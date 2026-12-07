@@ -5,6 +5,7 @@
 // Home Assistant bridge. See run.sh.
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -20,11 +21,12 @@
 [[maybe_unused]] static const char* TAG = "mqtt_glue";
 
 static std::vector<ShadowAttr> g_shadow;
-uint8_t device_shadow_get_attrs(uint64_t, ShadowAttr* out, uint8_t max) {
-    uint8_t n = 0;
-    for (const ShadowAttr& a : g_shadow)
-        if (n < max) out[n++] = a;
-    return n;
+ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
+    *count = static_cast<uint8_t>(g_shadow.size());
+    if (g_shadow.empty()) return nullptr;
+    auto* out = static_cast<ShadowAttr*>(std::malloc(g_shadow.size() * sizeof(ShadowAttr)));
+    std::memcpy(out, g_shadow.data(), g_shadow.size() * sizeof(ShadowAttr));
+    return out;
 }
 
 struct Pub { std::string topic, payload; bool retain; };
@@ -154,6 +156,26 @@ int main() {
     on_attr(report("battery", VAL_INT, 87, false));
     expect("discovery on: the state goes out, not retained", g_pubs.size() == 1 && !g_pubs[0].retain);
     g_discovery = false;
+
+    // z2m parity: a 47-character key and a 90-byte text reach the state whole, and so does a device's 40th key.
+    {
+        const std::string text(90, 't');
+        const std::vector<ShadowAttr> keep = g_shadow;
+        g_shadow.push_back(attr("allow_the_use_of_an_external_temperature_sensor", VAL_BOOL, 1));
+        g_shadow.push_back(attr("schedule_settings", VAL_STR, 0, text.c_str()));
+        for (int i = 0; i < 40; i++) {
+            char k[16];
+            std::snprintf(k, sizeof(k), "k%d", i);
+            g_shadow.push_back(attr(k, VAL_INT, i));
+        }
+        g_pubs.clear();
+        on_attr(report("schedule_settings", VAL_STR, 0, false, text.c_str()));
+        JsonDocument d = g_pubs.size() == 1 ? parse(g_pubs[0]) : JsonDocument{};
+        expect("a long key, a 90-byte text and the 40th key are in the state",
+               d["attrs"]["allow_the_use_of_an_external_temperature_sensor"] == 1 &&
+                   d["attrs"]["schedule_settings"] == text && d["attrs"]["k39"] == 39);
+        g_shadow = keep;
+    }
 
     // The availability ping's verdict reaches Home Assistant (research 2026-11-18 B7).
     Event gone{};

@@ -19,7 +19,7 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-groups.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 
 cp "$R/groups_store.h" "$R/dgm_store.h" "$R/json_buf.h" "$R/transition_arg.h" "$H/harness.cpp" "$DC/include/device_cmd.h" "$DC/include/device_cmd_json.h" \
-   "$DC/device_cmd_json.cpp" "$ZC/zap_common.h" "$W/"
+   "$DC/device_cmd_json.cpp" "$ZC/zap_common.h" "$ZC/zcl_attribute.h" "$W/"
 echo '#pragma once' > "$W/nvs.h"
 { echo '#include "groups_store.h"'; echo '#include "json_buf.h"'; echo '#include "device_cmd_json.h"'
   echo '#include "dgm_store.h"'
@@ -28,6 +28,7 @@ echo '#pragma once' > "$W/nvs.h"
   echo 'uint16_t device_shadow_get_transition_ds(uint64_t ieee); const char* device_cmd_result_str(DevCmdResult r);'
   echo '#include "transition_arg.h"'
   echo '#include "zap_common.h"'
+  echo '#include "zcl_attribute.h"'   # ATTR_KEY_MAX (group_cmd's key)
   echo 'bool zigbee_pool_with_device(uint64_t ieee, void (*fn)(ZapDevice* dev, void* ctx), void* ctx);'
   sed -n '/^size_t grp_to_json/,/^}/p' "$R/groups_store.cpp"
   sed -n '/^size_t group_list_json/,/^}/p' "$R/api_groups.cpp"

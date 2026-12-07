@@ -782,8 +782,8 @@ void user_io_attach_device() { reconcile_device(false); }
 
 void user_io_start() {
     // Values restored for pins that are not configured now (a row dropped at boot) leave the device.
-    if (auto* attrs = static_cast<ShadowAttr*>(std::malloc(32 * sizeof(ShadowAttr)))) {
-        const uint8_t na = device_shadow_get_attrs(kHubIoIeee, attrs, 32);
+    uint8_t na = 0;
+    if (auto* attrs = device_shadow_copy_attrs(kHubIoIeee, &na)) {   // PSRAM, every key
         for (uint8_t k = 0; k < na; k++) {
             bool configured;
             {

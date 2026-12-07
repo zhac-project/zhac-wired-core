@@ -169,7 +169,7 @@ size_t group_cmd(const char* body, size_t len, char* out, size_t cap) {
     // set. A request with neither, or an unusable value, is refused: it used to
     // become state = 0, so every button -- On included -- turned the group off
     // (review F34).
-    char key[24] = "state";
+    char key[ATTR_KEY_MAX] = "state";   // any z2m key
     DevCmdValue val;
     int onoff = -1;   // a genOnOff command (0 Off, 1 On, 2 Toggle): one groupcast can carry it
     if (!doc["cmd"].isNull()) {
