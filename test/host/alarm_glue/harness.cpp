@@ -55,6 +55,8 @@ std::map<uint64_t, Dev> devs = {
     {0x2, {"Hall motion", R"([{"name":"occupancy","type":"binary","access":1}])"}},
     {0x3, {"Kitchen leak", R"([{"name":"water_leak","type":"binary","access":1}])"}},
     {0x4, {"Smoke", R"([{"name":"smoke","type":"binary","access":1}])"}},
+    {0x5, {"Leak controller", R"([{"name":"water_leak_alarm_1","type":"binary","access":1},
+                                  {"name":"water_leak_alarm_2","type":"binary","access":1}])"}},   // Pulsar LPC-V1
     {0x10, {"Siren", R"([{"name":"warning","type":"composite","access":2}])"}},
     {0x11, {"Valve", R"([{"name":"state","type":"binary","access":7}])"}},
     {0x12, {"Plug", R"([{"name":"state","type":"binary","access":7}])"}},
@@ -72,6 +74,7 @@ int          fails = 0, checks = 0;
 std::function<void()> on_cmd;   // run once inside the next output command: what happens while it blocks
 std::vector<uint64_t> persisted;   // device_shadow_persist_soon calls, in order
 int seed_reads = 0, reads_before_sub = -1;   // device_shadow_copy_attrs calls; how many came before the subscription
+bool copy_fails = false;   // device_shadow_copy_attrs finds no memory for its copy
 
 void trace(const std::string& s) { g_trace.push_back(s); }
 int idx(const char* sub, size_t from = 0) {
@@ -241,7 +244,8 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count) {
         v.push_back(a);
     }
     *count = static_cast<uint8_t>(v.size());
-    if (v.empty()) return nullptr;
+    if (h::copy_fails) *count = 0;
+    if (v.empty() || h::copy_fails) return nullptr;
     auto* out = static_cast<ShadowAttr*>(std::malloc(v.size() * sizeof(ShadowAttr)));
     std::memcpy(out, v.data(), v.size() * sizeof(ShadowAttr));
     return out;
@@ -249,7 +253,16 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count) {
 uint8_t device_shadow_get_attrs(uint64_t ieee, ShadowAttr* out, uint8_t max) {
     OUTSIDE_LOCK("device_shadow_get_attrs");
     uint8_t n = 0;
-    if (ieee != kAlarmIeee) return 0;
+    if (ieee != kAlarmIeee) {   // a sensor: its last values, as many as fit
+        for (const auto& kv : h::vals) {
+            if (kv.first.first != ieee || n == max) continue;
+            out[n] = ShadowAttr{};
+            std::snprintf(out[n].key, ATTR_KEY_MAX, "%s", kv.first.second.c_str());
+            out[n].val_type = VAL_BOOL;
+            out[n++].int_val = kv.second;
+        }
+        return n;
+    }
     for (const auto& kv : h::alarm_attrs) {
         if (n == max) break;
         out[n] = ShadowAttr{};
@@ -857,6 +870,7 @@ int boot_flow(bool legacy) {
     const std::string cfg_before = g_nvs["cfg"];
     h::vals[{0x1, "contact"}] = 0;   // the door that set it off is still open
     h::vals[{0x2, "occupancy"}] = 1;   // and flash says the hall is occupied
+    if (!legacy) h::vals[{0x3, "water_leak_alarm_2"}] = 1;   // and the leak sensor's channel 2 wet (C7: seeded per channel)
     h::boot();
     CHECK(h::reads_before_sub == 0 && h::seed_reads > 0,
           "subscribed before the seeds are read: a report in between waits for the event pump, after them, and is not lost (W16)");
@@ -890,6 +904,12 @@ int boot_flow(bool legacy) {
     else CHECK(cnt("cmd:") == 2 && cnt("cmd:11:state=0") == 1 && idx("cmd:11:state=0") > told && st > idx("cmd:11:state=0") && cnt("cmd:11:state=1") == 0,
                "the kept valve is closed again by the boot stop, before the states are written: the restart may have come before its command (W14)");
     CHECK(cnt("event:") == 0 && cnt("attr:alarm_state") == 1, "no event and no second alarm_state for a restart");
+    if (!legacy) {   // channel 2 came back wet from flash: its "dry" is a change, its "wet" again none (C7 review M3)
+        h::persisted.clear();
+        emit(0x3, "water_leak_alarm_2", 1);
+        emit(0x3, "water_leak_alarm_2", 0);
+        CHECK(h::persisted == std::vector<uint64_t>({0x3}), "a channel's last value is seeded at boot: wet again is no change, dry is");
+    }
     if (!legacy) {   // motion keeps no last value: an "occupied" from flash swallows nothing (ruling on F1)
         emit(0x2, "occupancy", 1);
         run_task();
@@ -1193,6 +1213,41 @@ int restart_flow() {
         CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK, "away armed");
         run_task(31);   // the defaults' 30 s arm delay
         CHECK(g_nvs["st2"].find("[\"away\",2,1]") != std::string::npos, "and an arm");
+    });
+
+    // ── C7 review M2: a restart that finds no memory for a sensor's last values (the shadow copy fails) is safe: the
+    //    door open since before it does not raise an alarm, a door that closes and opens again does ──
+    g_nvs = {{"cfg2", packed(kCfg)}, {"st2", R"({"v":1,"l":[2,2],"p":[["away",2,1],["night",0,0],["flood",2,1]]})"},
+             {"st", std::string("\2\2", 2)}};
+    boot_run([] {
+        h::vals[{0x1, "contact"}] = 0;   // the front door, open when the power went
+        h::copy_fails = true;
+        h::boot();
+        run_task();
+        CHECK(h::alarm_attrs["away"] == "armed" && h::logged("no memory for its last values") >= 1, "away armed; the log says why");
+        emit(0x1, "contact", 0);   // the door reports again: still open
+        run_task();
+        CHECK(h::alarm_attrs["away"] == "armed" && cnt("alert:") == 0, "its first report is taken as its state: no alarm");
+        emit(0x1, "contact", 1);
+        emit(0x1, "contact", 0);   // closes and opens
+        run_task();
+        CHECK(h::alarm_attrs["away"] == "pending", "an opening after it: the entry delay");
+        h::copy_fails = false;
+    });
+
+    // ── C7 review M3: a device that reports per-channel keys only (LPC-V1: water_leak_alarm_1 / _2) is a sensor, and a
+    //    channel sets its profile off ──
+    g_nvs.clear();
+    boot_run([] {
+        h::boot();
+        run_task();
+        std::string why;
+        CHECK(h::save(R"({"profiles":[{"id":"flood","name":"Flood","class":"water","arm_delay":0,"trigger_delay":0,
+            "siren_time":20,"notify_arm":false,"sensors":[{"ieee":"0x5","entry":false}],"outputs":[]}]})", &why), why.c_str());
+        run_task();
+        emit(0x5, "water_leak_alarm_2", 1);
+        run_task();
+        CHECK(h::alarm_attrs["flood"] == "triggered" && idx("Leak controller (Flood) at ") >= 0, "channel 2 wet: flood goes off");
     });
     return 0;
 }

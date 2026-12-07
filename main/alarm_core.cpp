@@ -887,6 +887,13 @@ bool AlarmPanel::remember(uint8_t slot, AlarmKey key, bool active, uint8_t chann
     const unsigned c = channel % 8u;
     if (key == AlarmKey::CONTACT) {
         const uint8_t bit = static_cast<uint8_t>(1u << c);
+        if (l.learn & bit) {   // unseeded: this report says what the channel is, it does not change it
+            l.learn &= ~bit;
+            l.seen |= bit;
+            l.open = active ? (l.open | bit) : (l.open & ~bit);
+            *changed = true;
+            return false;
+        }
         const bool was = l.open & bit;
         *changed = !(l.seen & bit) || was != active;   // unknown to anything, open to closed, closed to open
         l.seen |= bit;
@@ -905,19 +912,25 @@ void AlarmPanel::seed(uint8_t slot, AlarmKey key, bool active, uint8_t channel) 
     if (slot < cfg_->n_sensors) remember(slot, key, active, channel, &changed);
 }
 
+void AlarmPanel::unseeded(uint8_t slot) {
+    if (slot < cfg_->n_sensors) last_[slot].learn = 0xFF;
+}
+
 bool AlarmPanel::sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now, uint8_t channel) {
     bool changed = false;
     if (slot >= cfg_->n_sensors) return false;
     if (remember(slot, key, active, channel, &changed))
-        for (uint8_t i = 0; i < cfg_->n_profiles; i++) go_off(i, slot, now);
+        for (uint8_t i = 0; i < cfg_->n_profiles; i++) go_off(i, slot, now, key == AlarmKey::CONTACT ? channel % 8 : -1);
     return changed;
 }
 
-// Sensor `slot` went off in profile `p` (if it is in it and not bypassed).
-void AlarmPanel::go_off(uint8_t p, uint8_t slot, uint32_t now) {
+// Sensor `slot` went off in profile `p` (if it is in it and not bypassed: a bypassed sensor counts only a contact
+// channel that was closed at the forced arm).
+void AlarmPanel::go_off(uint8_t p, uint8_t slot, uint32_t now, int contact) {
     AlarmProfileStatus& s = st_[p];
     const AlarmSensor& sen = cfg_->sensors[slot];
-    if (!((sen.profiles >> p) & 1) || ((s.bypass >> slot) & 1)) return;
+    if (!((sen.profiles >> p) & 1)) return;
+    if (((s.bypass >> slot) & 1) && (contact < 0 || ((bypass_ch_[p][slot] >> contact) & 1))) return;
     const uint16_t delay = ((sen.entry >> p) & 1) ? cfg_->profiles[p].trigger_delay : 0;
     if (s.state == AlarmState::ARMED && delay) {
         s.state = AlarmState::PENDING;
@@ -980,6 +993,7 @@ AlarmArmResult AlarmPanel::arm(uint8_t p, bool force, uint32_t now, uint64_t* op
     s.rests_armed = true;
     s.cause = 0;
     s.bypass = o;
+    for (uint8_t slot = 0; slot < cfg_->n_sensors; slot++) bypass_ch_[p][slot] = ((o >> slot) & 1) ? last_[slot].open : 0;
     check_due_[p] = true;
     if (cfg_->profiles[p].arm_delay) {
         s.state = AlarmState::ARMING;
@@ -1047,8 +1061,11 @@ void AlarmPanel::adopt(const AlarmPanel& old, const AlarmConfig& old_cfg) {
         st_[i] = old.st_[j];
         check_due_[i] = old.check_due_[j];   // a hazard check still owed stays owed
         st_[i].bypass = 0;
-        for (uint8_t k = 0; k < cfg_->n_sensors; k++)   // only where the sensor is still in profile i
-            if (was[k] >= 0 && (old.st_[j].bypass >> was[k] & 1) && ((cfg_->sensors[k].profiles >> i) & 1)) st_[i].bypass |= 1ull << k;
+        for (uint8_t k = 0; k < cfg_->n_sensors; k++) {   // only where the sensor is still in profile i
+            if (!(was[k] >= 0 && (old.st_[j].bypass >> was[k] & 1) && ((cfg_->sensors[k].profiles >> i) & 1))) continue;
+            st_[i].bypass |= 1ull << k;
+            bypass_ch_[i][k] = old.bypass_ch_[j][was[k]];
+        }
     }
 }
 

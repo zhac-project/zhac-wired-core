@@ -173,6 +173,7 @@ constexpr uint8_t kSeedMax = 8;
 struct Seed {
     uint64_t ieee;
     uint8_t  n;
+    bool     unknown;   // the shadow holds values, but no memory was there to copy them: AlarmPanel::unseeded
     struct { AlarmKey key; uint8_t channel; bool active; } v[kSeedMax];
 };
 
@@ -182,6 +183,14 @@ void read_seeds(Seed* s, uint8_t n) {
         s[i].n = 0;
         uint8_t count = 0;
         ShadowAttr* a = device_shadow_copy_attrs(s[i].ieee, &count);
+        s[i].unknown = false;
+        if (!a) {   // none, or no memory for the copy (review M2): one attr tells which, with no allocation
+            ShadowAttr one{};
+            s[i].unknown = device_shadow_get_attrs(s[i].ieee, &one, 1) > 0;
+            if (s[i].unknown)
+                ESP_LOGW(TAG, "sensor 0x%016" PRIX64 ": no memory for its last values; each door's first report is taken as "
+                              "its state", s[i].ieee);
+        }
         for (uint8_t j = 0; a && j < count && s[i].n < kSeedMax; j++) {
             AlarmKey key;
             uint8_t ch = 0;
@@ -196,6 +205,7 @@ void read_seeds(Seed* s, uint8_t n) {
 void apply_seeds(AlarmPanel* p, const AlarmConfig& c, const Seed* s, uint8_t n) {
     for (uint8_t i = 0; i < n; i++) {
         const int slot = alarm_cfg_sensor(c, s[i].ieee);
+        if (slot >= 0 && s[i].unknown) p->unseeded(static_cast<uint8_t>(slot));
         for (uint8_t k = 0; slot >= 0 && k < s[i].n; k++)
             p->seed(static_cast<uint8_t>(slot), s[i].v[k].key, s[i].v[k].active, s[i].v[k].channel);
     }
@@ -1040,7 +1050,9 @@ void alarm_start() {
         }
         heap_caps_free(seeds);
     } else {
-        ESP_LOGE(TAG, "out of memory: the sensors start with no last values");
+        ESP_LOGE(TAG, "out of memory: the sensors start with no last values; each door's first report is taken as its state");
+        Lock l;
+        for (uint8_t i = 0; i < s_cfg->n_sensors; i++) s_panel->unseeded(i);   // fail safe (review M2)
     }
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM. Its first pass
     // publishes the Alarm device's attributes.

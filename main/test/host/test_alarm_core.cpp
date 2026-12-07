@@ -961,6 +961,52 @@ static void channels() {
     CHECK(r.arm(kFlood, false, 5, &open) == AlarmArmResult::OK && r.at(kFlood).state == AlarmState::TRIGGERED,
           "a seeded wet channel 2: armed is the alarm");
 }
+
+// A forced arm bypasses the channels that were open, not the device (Owon SLC631: three windows on one sensor).
+static void forced_channels() {
+    AlarmConfig c = config(); AlarmPanel p(&c); uint64_t open = 0;
+    p.sensor(sWindow, AlarmKey::CONTACT, true, 1, 1); p.sensor(sWindow, AlarmKey::CONTACT, false, 2, 2);
+    CHECK(p.arm(kNight, true, 3, &open) == AlarmArmResult::OK && ST(kNight) == AlarmState::ARMED &&
+          p.at(kNight).bypass == (1ull << sWindow), "window 1 open, forced: the sensor is listed as bypassed");
+    p.sensor(sWindow, AlarmKey::CONTACT, false, 4, 1); p.sensor(sWindow, AlarmKey::CONTACT, true, 5, 1);
+    CHECK(ST(kNight) == AlarmState::ARMED, "window 1 stays bypassed: closed and opened again, nothing");
+    p.sensor(sWindow, AlarmKey::CONTACT, true, 6, 2);
+    CHECK(ST(kNight) == AlarmState::TRIGGERED, "window 2 opens: the alarm");
+
+    AlarmPanel q(&c);   // after a config save the new panel keeps it, by ieee
+    q.sensor(sWindow, AlarmKey::CONTACT, true, 1, 1);
+    q.arm(kNight, true, 2, &open);
+    AlarmPanel r(&c);
+    r.adopt(q, c);
+    r.sensor(sWindow, AlarmKey::CONTACT, false, 3, 1); r.sensor(sWindow, AlarmKey::CONTACT, true, 4, 1);
+    CHECK(r.at(kNight).state == AlarmState::ARMED && r.at(kNight).bypass == (1ull << sWindow), "adopted: window 1 still bypassed");
+    r.sensor(sWindow, AlarmKey::CONTACT, true, 5, 3);
+    CHECK(r.at(kNight).state == AlarmState::TRIGGERED, "adopted: window 3 opens, the alarm");
+}
+
+// The last values of a sensor could not be read at a restart (no memory, review M2): its contacts' first reports say
+// what they are, they open nothing (a door open since before the restart is no intrusion); a hazard still counts.
+static void unseeded_sensor() {
+    AlarmConfig c = config(); AlarmPanel p(&c);
+    p.restore(kAway, true);
+    p.unseeded(sDoor);
+    CHECK(p.sensor(sDoor, AlarmKey::CONTACT, true, 1) && ST(kAway) == AlarmState::ARMED,
+          "the open door's first report: learned (a change to flash), no opening");
+    p.sensor(sDoor, AlarmKey::CONTACT, false, 2); p.sensor(sDoor, AlarmKey::CONTACT, true, 3);
+    CHECK(ST(kAway) == AlarmState::PENDING, "closed and opened again: an opening");
+    AlarmPanel q(&c);
+    q.restore(kNight, true);
+    q.unseeded(sWindow);
+    q.sensor(sWindow, AlarmKey::CONTACT, true, 1, 2); q.sensor(sWindow, AlarmKey::CONTACT, true, 2, 1);
+    CHECK(q.at(kNight).state == AlarmState::ARMED, "each channel's first report is learned");
+    q.sensor(sWindow, AlarmKey::CONTACT, false, 3, 2); q.sensor(sWindow, AlarmKey::CONTACT, true, 4, 2);
+    CHECK(q.at(kNight).state == AlarmState::TRIGGERED, "then a channel that closes and opens: the alarm");
+    AlarmPanel r(&c);
+    r.restore(kFlood, true);
+    r.unseeded(sLeak);
+    r.sensor(sLeak, AlarmKey::WATER_LEAK, true, 1, 1);
+    CHECK(r.at(kFlood).state == AlarmState::TRIGGERED, "a hazard's first report still counts: a leak is never held back");
+}
 static void changes_under_load() {
     static AlarmConfig c = config(); AlarmPanel p(&c); uint64_t open = 0; AlarmSeen seen[kAlarmMaxProfiles]; AlarmChange ch[kAlarmMaxProfiles];
     alarm_seen(p, seen);
@@ -1183,6 +1229,8 @@ int main() {
     summary_and_keys();
     channel_keys();
     channels();
+    forced_channels();
+    unseeded_sensor();
     changes_under_load();
     event_names();
     event_order();
