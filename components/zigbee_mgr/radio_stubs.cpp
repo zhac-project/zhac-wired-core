@@ -33,6 +33,7 @@
 
 #include "esp_log.h"
 #include "zigbee_mgr.h"
+#include "zigbee_configure_queue.h"   // zigbee_descriptors_reread_queue
 
 static const char* TAG = "zigbee_mgr";
 
@@ -57,6 +58,7 @@ bool zigbee_zdo_unbind(uint16_t /*src_nwk*/, uint64_t /*src_ieee*/, uint8_t /*sr
 }
 
 bool zigbee_interview_trigger(uint64_t /*ieee*/) { return no_radio("interview_trigger"); }
+bool zigbee_descriptors_reread_queue(uint64_t /*ieee*/) { return no_radio("descriptors_reread"); }
 
 bool zigbee_force_recommission() { return no_radio("force_recommission"); }
 

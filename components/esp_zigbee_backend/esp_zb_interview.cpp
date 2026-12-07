@@ -76,6 +76,7 @@ struct JoinReq {
     uint16_t nwk;
     uint8_t  attempts_done;   // > 0 when re-queued after yielding to a peer
     uint32_t seq;             // queue counter when first queued (esp_zb_forget_log.h)
+    bool     reread;          // a descriptor re-read, not an interview (zb_interview_reread)
 };
 
 // Queue counter and recent deletes: a delete cancels the requests queued
@@ -588,6 +589,50 @@ bool pool_upsert(uint64_t ieee, uint16_t nwk) {
     return true;
 }
 
+// ── Descriptor re-read (zigbee_configure_queue.h) ─────────────────────────
+// The same ZDO requests as the interview, handed to the shared re-read.
+bool zdo_active_ep(uint16_t nwk, uint8_t* eps, uint8_t* n) {
+    if (!req_active_ep(nwk)) return false;
+    *n = s_ep_count;   // on_active_ep clamps it to 8
+    std::memcpy(eps, s_ep_list, s_ep_count);
+    return true;
+}
+bool zdo_simple_desc(uint16_t nwk, uint8_t ep, ZdoSimpleDesc* out) {
+    if (!req_simple_desc(nwk, ep)) return false;
+    *out = ZdoSimpleDesc{};
+    out->profile_id = s_profile_id;
+    out->device_id  = s_device_id;
+    out->n_in  = s_n_in;    // on_simple_desc clamps both to ZAP_CLUSTERS_PER_EP
+    out->n_out = s_n_out;
+    std::memcpy(out->in, s_in_clusters, s_n_in * sizeof(uint16_t));
+    std::memcpy(out->out, s_out_clusters, s_n_out * sizeof(uint16_t));
+    return true;
+}
+constexpr ZdoDescriptorOps kZdoOps{zdo_active_ep, zdo_simple_desc};
+
+// Re-reads held for a sleeping device until it next transmits: a ZDO request
+// sent while it sleeps waits in its parent's queue and times out (and frames
+// pending for a sleeper spend the stack's buffers, see read_basic_once).
+uint64_t     s_held[8] = {};
+portMUX_TYPE s_held_mux = portMUX_INITIALIZER_UNLOCKED;
+
+bool post_reread(uint64_t ieee) {
+    ZapDevice snap{};
+    if (!s_join_q || !zigbee_pool_snapshot(ieee, &snap)) return false;
+    const JoinReq r{ieee, snap.nwk_addr, 0, ++s_join_seq, true};
+    return xQueueSend(s_join_q, &r, 0) == pdTRUE;
+}
+
+// Hold `ieee`'s re-read; false when there is no room.
+bool hold_reread(uint64_t ieee) {
+    bool held = false;
+    taskENTER_CRITICAL(&s_held_mux);
+    for (auto& h : s_held) held = held || h == ieee;
+    for (auto& h : s_held) if (!held && h == 0) { h = ieee; held = true; }
+    taskEXIT_CRITICAL(&s_held_mux);
+    return held;
+}
+
 void task_interview(void*) {
     JoinReq req{};
     for (;;) {
@@ -595,6 +640,11 @@ void task_interview(void*) {
         if (req.ieee == 0) continue;
         if (forgotten(req)) {
             ESP_LOGI(TAG, "%016llx was deleted -- queued interview dropped", (unsigned long long)req.ieee);
+            continue;
+        }
+        if (req.reread) {   // only the missing descriptors: no interview, no shadow clear
+            s_preempt = false;
+            zigbee_descriptors_reread_run(req.ieee, kZdoOps);
             continue;
         }
 
@@ -626,7 +676,7 @@ void task_interview(void*) {
                 // the peer be interviewed first -- one sleepy remote must not
                 // block every other join for five minutes.
                 if (uxQueueMessagesWaiting(s_join_q) > 0) {
-                    const JoinReq back{req.ieee, req.nwk, static_cast<uint8_t>(attempt), req.seq};
+                    const JoinReq back{req.ieee, req.nwk, static_cast<uint8_t>(attempt), req.seq, false};
                     if (xQueueSend(s_join_q, &back, 0) == pdTRUE) {
                         ESP_LOGI(TAG, "%016llx yields to a queued peer after %d/%d%s -- "
                                       "back in the queue",
@@ -721,7 +771,7 @@ void zb_interview_enqueue(uint64_t ieee, uint16_t nwk) {
                  (unsigned long long)ieee);
         return;
     }
-    const JoinReq r{ieee, nwk, 0, ++s_join_seq};
+    const JoinReq r{ieee, nwk, 0, ++s_join_seq, false};
     if (s_active_ieee != 0) s_preempt = true;   // someone else is awake now: stop waiting on the sleeper
     if (xQueueSend(s_join_q, &r, 0) != pdTRUE) {
         ESP_LOGW(TAG, "join queue full -- dropping announce for %016llx",
@@ -786,8 +836,10 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
         // would serialise the whole network behind the radio for minutes.
         if (c.nwk_changed) zigbee_pool_mark_dirty();   // nwk index is stale
 
+        if (c.was_removed) zigbee_descriptors_reread_reset(ieee);   // paired again
         if (c.snap.interview_state ==
             static_cast<uint8_t>(InterviewState::IDENTITY_READY)) {
+            zb_interview_note_traffic(ieee);   // awake: a held descriptor re-read goes now
             ESP_LOGI(TAG, "rejoin %016llx nwk 0x%04x%s (identity known -- "
                           "no re-interview)",
                      (unsigned long long)ieee, nwk,
@@ -859,7 +911,10 @@ bool zb_interview_forget(uint64_t ieee) {
     taskENTER_CRITICAL(&s_forget_mux);
     s_forgotten.forget(ieee, s_join_seq.load());   // what is queued for it now is void
     taskEXIT_CRITICAL(&s_forget_mux);
-    const bool gone = zigbee_pool_remove(ieee);   // also invalidates the def cache
+    taskENTER_CRITICAL(&s_held_mux);
+    for (auto& h : s_held) if (h == ieee) h = 0;   // and a held descriptor re-read
+    taskEXIT_CRITICAL(&s_held_mux);
+    const bool gone = zigbee_pool_remove(ieee);   // also invalidates the def cache, resets the re-read count
     zhac_adapter_fallback_clear(ieee);            // and the cluster fallback data
     zap_store_delete_device(ieee);
     if (gone) {
@@ -872,6 +927,16 @@ bool zb_interview_forget(uint64_t ieee) {
     return gone;
 }
 
+bool zb_interview_reread(uint64_t ieee) {
+    ZapDevice snap{};
+    if (!zigbee_pool_snapshot(ieee, &snap)) return false;
+    if (esp_zb_is_sleepy(ieee) && hold_reread(ieee)) {
+        ESP_LOGI(TAG, "%016llx descriptor re-read held until it next transmits", (unsigned long long)ieee);
+        return true;
+    }
+    return post_reread(ieee);
+}
+
 bool zb_interview_trigger(uint64_t ieee) {
     ZapDevice snap{};
     if (!zigbee_pool_snapshot(ieee, &snap)) {
@@ -880,12 +945,19 @@ bool zb_interview_trigger(uint64_t ieee) {
         return false;
     }
     if (!s_join_q) return false;
-    const JoinReq r{ieee, snap.nwk_addr, 0, ++s_join_seq};
+    const JoinReq r{ieee, snap.nwk_addr, 0, ++s_join_seq, false};
     return xQueueSend(s_join_q, &r, 0) == pdTRUE;
 }
 
 void zb_interview_note_traffic(uint64_t ieee) {
-    if (ieee != 0 && s_wake_sem && ieee == s_active_ieee) xSemaphoreGive(s_wake_sem);
+    if (ieee == 0) return;
+    if (s_wake_sem && ieee == s_active_ieee) xSemaphoreGive(s_wake_sem);
+    // Awake now: send a held descriptor re-read (zb_interview_reread).
+    bool held = false;
+    taskENTER_CRITICAL(&s_held_mux);
+    for (auto& h : s_held) if (h == ieee) { h = 0; held = true; }
+    taskEXIT_CRITICAL(&s_held_mux);
+    if (held && !post_reread(ieee)) hold_reread(ieee);   // queue full: try at the next frame
 }
 
 bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t /*src_ep*/,

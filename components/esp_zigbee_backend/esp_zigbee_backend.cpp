@@ -1823,6 +1823,8 @@ bool zigbee_zdo_unbind(uint16_t src_nwk, uint64_t src_ieee, uint8_t src_ep,
                            /*unbind=*/true);
 }
 bool zigbee_interview_trigger(uint64_t ieee) { return zb_interview_trigger(ieee); }
+// A descriptor re-read for an endpoint-0 bind / report row (zigbee_configure_queue.h).
+bool zigbee_descriptors_reread_queue(uint64_t ieee) { return zb_interview_reread(ieee); }
 
 // The owner's Zigbee network reset (ws_bridge `zigbee.reset`, which restarts
 // the hub after a true): mark the network for erasure at the next boot, then
