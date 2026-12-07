@@ -887,13 +887,6 @@ bool AlarmPanel::remember(uint8_t slot, AlarmKey key, bool active, uint8_t chann
     const unsigned c = channel % 8u;
     if (key == AlarmKey::CONTACT) {
         const uint8_t bit = static_cast<uint8_t>(1u << c);
-        if (l.learn & bit) {   // unseeded: this report says what the channel is, it does not change it
-            l.learn &= ~bit;
-            l.seen |= bit;
-            l.open = active ? (l.open | bit) : (l.open & ~bit);
-            *changed = true;
-            return false;
-        }
         const bool was = l.open & bit;
         *changed = !(l.seen & bit) || was != active;   // unknown to anything, open to closed, closed to open
         l.seen |= bit;
@@ -910,10 +903,6 @@ bool AlarmPanel::remember(uint8_t slot, AlarmKey key, bool active, uint8_t chann
 void AlarmPanel::seed(uint8_t slot, AlarmKey key, bool active, uint8_t channel) {
     bool changed;
     if (slot < cfg_->n_sensors) remember(slot, key, active, channel, &changed);
-}
-
-void AlarmPanel::unseeded(uint8_t slot) {
-    if (slot < cfg_->n_sensors) last_[slot].learn = 0xFF;
 }
 
 bool AlarmPanel::sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now, uint8_t channel) {

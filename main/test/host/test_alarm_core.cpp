@@ -984,28 +984,14 @@ static void forced_channels() {
     CHECK(r.at(kNight).state == AlarmState::TRIGGERED, "adopted: window 3 opens, the alarm");
 }
 
-// The last values of a sensor could not be read at a restart (no memory, review M2): its contacts' first reports say
-// what they are, they open nothing (a door open since before the restart is no intrusion); a hazard still counts.
-static void unseeded_sensor() {
+// A channel with no seed (its last value unknown) fails secure after a restart: its first report, open, is an opening
+// (C7 fix round 2: no learn window; a false alarm rather than a missed one).
+static void unseeded_channel() {
     AlarmConfig c = config(); AlarmPanel p(&c);
-    p.restore(kAway, true);
-    p.unseeded(sDoor);
-    CHECK(p.sensor(sDoor, AlarmKey::CONTACT, true, 1) && ST(kAway) == AlarmState::ARMED,
-          "the open door's first report: learned (a change to flash), no opening");
-    p.sensor(sDoor, AlarmKey::CONTACT, false, 2); p.sensor(sDoor, AlarmKey::CONTACT, true, 3);
-    CHECK(ST(kAway) == AlarmState::PENDING, "closed and opened again: an opening");
-    AlarmPanel q(&c);
-    q.restore(kNight, true);
-    q.unseeded(sWindow);
-    q.sensor(sWindow, AlarmKey::CONTACT, true, 1, 2); q.sensor(sWindow, AlarmKey::CONTACT, true, 2, 1);
-    CHECK(q.at(kNight).state == AlarmState::ARMED, "each channel's first report is learned");
-    q.sensor(sWindow, AlarmKey::CONTACT, false, 3, 2); q.sensor(sWindow, AlarmKey::CONTACT, true, 4, 2);
-    CHECK(q.at(kNight).state == AlarmState::TRIGGERED, "then a channel that closes and opens: the alarm");
-    AlarmPanel r(&c);
-    r.restore(kFlood, true);
-    r.unseeded(sLeak);
-    r.sensor(sLeak, AlarmKey::WATER_LEAK, true, 1, 1);
-    CHECK(r.at(kFlood).state == AlarmState::TRIGGERED, "a hazard's first report still counts: a leak is never held back");
+    p.restore(kNight, true);
+    p.seed(sWindow, AlarmKey::CONTACT, false, 1);   // channel 1 seeded closed, channel 2 unknown
+    p.sensor(sWindow, AlarmKey::CONTACT, true, 1, 2);
+    CHECK(p.at(kNight).state == AlarmState::TRIGGERED, "an unknown channel's first report, open: the alarm");
 }
 static void changes_under_load() {
     static AlarmConfig c = config(); AlarmPanel p(&c); uint64_t open = 0; AlarmSeen seen[kAlarmMaxProfiles]; AlarmChange ch[kAlarmMaxProfiles];
@@ -1230,7 +1216,7 @@ int main() {
     channel_keys();
     channels();
     forced_channels();
-    unseeded_sensor();
+    unseeded_channel();
     changes_under_load();
     event_names();
     event_order();

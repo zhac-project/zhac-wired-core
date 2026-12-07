@@ -74,7 +74,8 @@ int          fails = 0, checks = 0;
 std::function<void()> on_cmd;   // run once inside the next output command: what happens while it blocks
 std::vector<uint64_t> persisted;   // device_shadow_persist_soon calls, in order
 int seed_reads = 0, reads_before_sub = -1;   // device_shadow_copy_attrs calls; how many came before the subscription
-bool copy_fails = false;   // device_shadow_copy_attrs finds no memory for its copy
+bool copy_fails = false;    // device_shadow_copy_attrs finds no memory for its copy (the seeds must not depend on one)
+bool visit_fails = false;   // device_shadow_visit_attrs knows no such device
 
 void trace(const std::string& s) { g_trace.push_back(s); }
 int idx(const char* sub, size_t from = 0) {
@@ -250,19 +251,25 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count) {
     std::memcpy(out, v.data(), v.size() * sizeof(ShadowAttr));
     return out;
 }
+bool device_shadow_visit_attrs(uint64_t ieee, void (*fn)(const ShadowAttr& a, void* ctx), void* ctx) {
+    OUTSIDE_LOCK("device_shadow_visit_attrs");
+    h::seed_reads++;
+    bool known = false;
+    for (const auto& kv : h::vals) {
+        if (kv.first.first != ieee || h::visit_fails) continue;
+        ShadowAttr a{};
+        std::snprintf(a.key, ATTR_KEY_MAX, "%s", kv.first.second.c_str());
+        a.val_type = VAL_BOOL;
+        a.int_val = kv.second;
+        fn(a, ctx);
+        known = true;
+    }
+    return known;   // a device with no values here is one the shadow does not know
+}
 uint8_t device_shadow_get_attrs(uint64_t ieee, ShadowAttr* out, uint8_t max) {
     OUTSIDE_LOCK("device_shadow_get_attrs");
     uint8_t n = 0;
-    if (ieee != kAlarmIeee) {   // a sensor: its last values, as many as fit
-        for (const auto& kv : h::vals) {
-            if (kv.first.first != ieee || n == max) continue;
-            out[n] = ShadowAttr{};
-            std::snprintf(out[n].key, ATTR_KEY_MAX, "%s", kv.first.second.c_str());
-            out[n].val_type = VAL_BOOL;
-            out[n++].int_val = kv.second;
-        }
-        return n;
-    }
+    if (ieee != kAlarmIeee) return 0;
     for (const auto& kv : h::alarm_attrs) {
         if (n == max) break;
         out[n] = ShadowAttr{};
@@ -1215,24 +1222,47 @@ int restart_flow() {
         CHECK(g_nvs["st2"].find("[\"away\",2,1]") != std::string::npos, "and an arm");
     });
 
-    // ── C7 review M2: a restart that finds no memory for a sensor's last values (the shadow copy fails) is safe: the
-    //    door open since before it does not raise an alarm, a door that closes and opens again does ──
-    g_nvs = {{"cfg2", packed(kCfg)}, {"st2", R"({"v":1,"l":[2,2],"p":[["away",2,1],["night",0,0],["flood",2,1]]})"},
-             {"st", std::string("\2\2", 2)}};
+    // ── C7 review M2, fix round 2: the seeds read the shadow in place (device_shadow_visit_attrs), with no copy, so a
+    //    restart with no memory for one still knows each door exactly: one closed before it that opens raises the alarm,
+    //    one open before it that reports open again does not. Only when the shadow itself has no values for a sensor does
+    //    its first report count as an event (fail secure: rather a false alarm than a missed one), and the log says so ──
+    const std::map<std::string, std::string> away_armed = {
+        {"cfg2", packed(kCfg)}, {"st2", R"({"v":1,"l":[2,2],"p":[["away",2,1],["night",0,0],["flood",2,1]]})"},
+        {"st", std::string("\2\2", 2)}};
+    g_nvs = away_armed;
     boot_run([] {
-        h::vals[{0x1, "contact"}] = 0;   // the front door, open when the power went
+        h::vals[{0x1, "contact"}] = 1;   // the front door, closed when the power went,
+        h::copy_fails = true;            // and no memory for a copy of the shadow
+        h::boot();
+        run_task();
+        emit(0x1, "contact", 0);         // it opens
+        run_task();
+        CHECK(h::alarm_attrs["away"] == "pending", "a real opening after such a restart: the entry delay");
+    });
+    g_nvs = away_armed;
+    boot_run([] {
+        h::vals[{0x1, "contact"}] = 0;   // open when the power went
         h::copy_fails = true;
         h::boot();
         run_task();
-        CHECK(h::alarm_attrs["away"] == "armed" && h::logged("no memory for its last values") >= 1, "away armed; the log says why");
-        emit(0x1, "contact", 0);   // the door reports again: still open
+        emit(0x1, "contact", 0);         // and still open
         run_task();
-        CHECK(h::alarm_attrs["away"] == "armed" && cnt("alert:") == 0, "its first report is taken as its state: no alarm");
+        CHECK(h::alarm_attrs["away"] == "armed" && cnt("alert:") == 0, "seeded exactly: open again is no opening");
         emit(0x1, "contact", 1);
-        emit(0x1, "contact", 0);   // closes and opens
+        emit(0x1, "contact", 0);         // closes and opens
         run_task();
-        CHECK(h::alarm_attrs["away"] == "pending", "an opening after it: the entry delay");
-        h::copy_fails = false;
+        CHECK(h::alarm_attrs["away"] == "pending", "closed and opened: the entry delay");
+    });
+    g_nvs = away_armed;
+    boot_run([] {
+        h::vals[{0x1, "contact"}] = 0;   // open when the power went, but the shadow cannot be read
+        h::visit_fails = true;
+        h::boot();
+        run_task();
+        CHECK(h::logged("no last values") >= 1, "the log says the sensor starts unknown");
+        emit(0x1, "contact", 0);
+        run_task();
+        CHECK(h::alarm_attrs["away"] == "pending", "its first report counts: fail secure, as before C7");
     });
 
     // ── C7 review M3: a device that reports per-channel keys only (LPC-V1: water_leak_alarm_1 / _2) is a sensor, and a

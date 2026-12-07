@@ -132,9 +132,6 @@ public:
     explicit AlarmPanel(const AlarmConfig* cfg) : cfg_(cfg) {}
     // `channel` (alarm_key_parse): each channel of a sensor keeps its own value; the sensor is open / active while any is.
     void seed(uint8_t slot, AlarmKey key, bool active, uint8_t channel = 0);   // a last known value: never an event
-    // The sensor's last values could not be read (a restart out of memory): each contact channel's first report only
-    // says what it is, it opens nothing (a door open since before the restart is no intrusion). Hazards still count.
-    void unseeded(uint8_t slot);
     // A report; CONTACT: active = open. True when it changed the value kept for a contact or a hazard (motion keeps
     // none): what a restart seeds the panel with, so the glue has the shadow write it to flash at once.
     bool sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now, uint8_t channel = 0);
@@ -157,9 +154,8 @@ public:
     int  summary_profile() const;                    // the intrusion profile that is not disarmed, -1
 
 private:
-    // Per channel c (bit c % 8): a contact's value is known (seen), open, and its next report only learns it (learn:
-    // unseeded); hazards: bit 8 * (key - WATER_LEAK) + c.
-    struct Last { uint8_t seen = 0, open = 0, learn = 0; uint32_t hazards = 0; };
+    // Per channel c (bit c % 8): a contact's value is known (seen) and open; hazards: bit 8 * (key - WATER_LEAK) + c.
+    struct Last { uint8_t seen = 0, open = 0; uint32_t hazards = 0; };
 
     bool intrusion(uint8_t profile) const;
     bool remember(uint8_t slot, AlarmKey key, bool active, uint8_t channel, bool* changed);   // true: the report counts
