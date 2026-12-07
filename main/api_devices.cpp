@@ -20,6 +20,7 @@
 #include "device_cmd.h"
 #include "device_cmd_json.h"
 #include "ArduinoJson.h"
+#include "psram_json.h"
 
 #include "radio_state.h"
 #include "zigbee_mgr.h"
@@ -77,7 +78,7 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
     for (uint16_t i = 0; i < n_snap; i++) {
         const ZapDevice& d = snap[i];
 
-        JsonDocument doc;
+        JsonDocument doc(psram_json());   // a row of up to 255 keys, ~40 KB: PSRAM pools, not internal RAM
         char ieee_s[19];
         fmt_ieee(d.ieee_addr, ieee_s, sizeof(ieee_s));
         doc["ieee"]         = ieee_s;
@@ -137,8 +138,11 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
         // Sized to the row: a device's attributes with string values outgrow
         // a fixed 1 KB, and the row went out cut off (review F30).
         const size_t cap = measureJson(doc) + 1;
-        char* chunk = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
-        if (!chunk) continue;   // skip the row rather than send half of it
+        char* chunk = doc.overflowed() ? nullptr : static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
+        if (!chunk) {   // skip the row rather than send half of it
+            ESP_LOGW(TAG, "GET /api/devices %s: no memory for its row (%u B), left out", ieee_s, (unsigned)cap);
+            continue;
+        }
         const size_t len = serializeJson(doc, chunk, cap);
         if (!first) httpd_resp_sendstr_chunk(req, ",");
         first = false;

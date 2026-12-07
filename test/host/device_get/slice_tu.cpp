@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// The REAL device.get (cmd_device_get) and the helpers it uses, cut out of main/ws_bridge.cpp by run.sh
+// (ws_slice.inc), with the real json_buf.h, psram_json.h and transition_arg.h. harness.cpp fakes the rest: the
+// pool, the shadow, the adapter, the timers, the reply sink and the heap.
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ArduinoJson.h>
+#include "esp_heap_caps.h"     // the stub here: allocations can fail
+#include "esp_log.h"
+#include "json_buf.h"
+#include "psram_json.h"
+#include "transition_arg.h"
+#include "device_shadow.h"
+#include "device_timer.h"
+#include "zhc_adapter.h"
+#include "zigbee_pool.h"
+
+[[maybe_unused]] static const char* TAG = "ws_bridge";
+void ws_server_reply(int fd, const char* buf, size_t len);   // harness.cpp: every frame sent
+static uint64_t parse_ieee(const char* s);
+
+#include "ws_slice.inc"
+
+void h_device_get(int fd, uint32_t id, JsonDocument& doc) { cmd_device_get(fd, id, doc); }

@@ -23,6 +23,7 @@
 #include "mqtt_gw.h"
 #include "mqtt_gw_cfg.h"
 #include "mqtt_payload.h"
+#include "psram_json.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 #include "ws_bridge.h"
@@ -67,6 +68,17 @@ void add_attrs(JsonObject obj, const ShadowAttr* sa, uint8_t n, bool state_only)
     }
 }
 
+// `d` as JSON in a PSRAM buffer sized to it (*out; the caller frees it with
+// heap_caps_free): the length, or 0 and null when memory runs out -- never a
+// document cut at a fixed buffer (review C2 I2: a device may hold 255 keys).
+size_t json_out(JsonDocument& d, char** out) {
+    *out = nullptr;
+    if (d.overflowed()) return 0;
+    const size_t cap = measureJson(d) + 1;
+    *out = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
+    return *out ? serializeJson(d, *out, cap) : 0;
+}
+
 // Build one device's snapshot outside the pool lock (publishing can block on
 // the broker), then hand it to ha_bridge.
 bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
@@ -76,20 +88,26 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     char vendor[32] = {}, model[32] = {};
     zhac_adapter_resolve_labels(dev.model_id, dev.manufacturer_name,
                                 vendor, sizeof(vendor), model, sizeof(model));
-    constexpr size_t kExp = 2048, kAttrs = 8192;   // attrs: up to 255 keys
+    constexpr size_t kExp = 2048;
     char* exposes = static_cast<char*>(heap_caps_malloc(kExp, MALLOC_CAP_SPIRAM));
-    char* attrs   = static_cast<char*>(heap_caps_malloc(kAttrs, MALLOC_CAP_SPIRAM));
-    if (!exposes || !attrs) { heap_caps_free(exposes); heap_caps_free(attrs); return false; }
+    if (!exposes) return false;
     if (zhac_adapter_build_exposes_json(ieee, dev.model_id, dev.manufacturer_name,
                                         exposes, kExp) == 0) {
         snprintf(exposes, kExp, "[]");
     }
     uint8_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(ieee, &nsa);   // PSRAM: every key, not a stack array
-    JsonDocument a;
-    add_attrs(a.to<JsonObject>(), sa, nsa, false);
+    JsonDocument a(psram_json());                            // up to 255 keys, ~40 KB: not internal RAM
+    add_attrs(a.to<JsonObject>(), sa, nsa, false);           // keeps pointers to sa's keys: freed after
+    char* attrs = nullptr;
+    const size_t alen = json_out(a, &attrs);
     free(sa);
-    if (serializeJson(a, attrs, kAttrs) >= kAttrs) snprintf(attrs, kAttrs, "{}");
+    if (!alen) {
+        ESP_LOGW(TAG, "0x%016llX: no memory for its attributes, not sent to Home Assistant",
+                 (unsigned long long)ieee);
+        heap_caps_free(exposes);
+        return false;
+    }
 
     // The gangs that get the timer entities. Out of memory: none this time, the device itself still goes out.
     auto* gangs = static_cast<char(*)[ATTR_KEY_MAX]>(
@@ -144,37 +162,34 @@ const HaBridgePlatform kPlatform = {
 };
 
 // z2m's per-device message: {"ieee":"0x..","attrs":{...}} with the device's
-// whole retained-safe state, plus `key`=`val` (a press) when given. Length, or
-// 0 when it does not fit `cap`.
+// whole retained-safe state, plus `key`=`val` (a press) when given, in a PSRAM
+// buffer sized to it (*out, the caller frees it with heap_caps_free). Length,
+// or 0 when memory runs out.
 size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint8_t n, const char* key, const char* val,
-                  char* out, size_t cap) {
-    JsonDocument d;
+                  char** out) {
+    JsonDocument d(psram_json());
     char id[19];
     snprintf(id, sizeof(id), "0x%016llX", (unsigned long long)ieee);
     d["ieee"] = id;
     JsonObject a = d["attrs"].to<JsonObject>();
     add_attrs(a, sa, n, true);
     if (key) a[key] = serialized(val);
-    const size_t len = serializeJson(d, out, cap);
-    return len < cap ? len : 0;
+    return json_out(d, out);
 }
 
 // <root>/devices/<IEEE>/state, read back from the shadow (research 2026-11-18
-// A12). 8 KB: ~100 keys with their values (a device holds up to 255; one that
-// does not fit is logged). PSRAM, so not on the bus pump's stack.
+// A12): up to 255 keys, ~40 KB, in PSRAM sized to the state, so not on the bus
+// pump's stack. Out of memory: logged, nothing sent (never a cut state).
 void publish_state(uint64_t ieee, const char* key, const char* val, bool retain) {
     char suffix[48], topic[96];
     snprintf(suffix, sizeof(suffix), "devices/%016llX/state", (unsigned long long)ieee);
     if (mqtt_gw_format_topic(topic, sizeof(topic), suffix) <= 0) return;
-    constexpr size_t kCap = 8192;
     uint8_t n = 0;
-    auto* sa  = device_shadow_copy_attrs(ieee, &n);   // null with n 0: a state of the press alone
-    auto* out = static_cast<char*>(heap_caps_malloc(kCap, MALLOC_CAP_SPIRAM));
-    if (out) {
-        const size_t  len = state_json(ieee, sa, n, key, val, out, kCap);
-        if (len) mqtt_gw_publish(topic, out, len, 0, retain);
-        else ESP_LOGW(TAG, "0x%016llX: state does not fit %u B", (unsigned long long)ieee, (unsigned)kCap);
-    }
+    auto* sa = device_shadow_copy_attrs(ieee, &n);   // null with n 0: a state of the press alone
+    char* out = nullptr;
+    const size_t len = state_json(ieee, sa, n, key, val, &out);
+    if (len) mqtt_gw_publish(topic, out, len, 0, retain);
+    else ESP_LOGW(TAG, "0x%016llX: no memory for its state, not published", (unsigned long long)ieee);
     free(sa);
     heap_caps_free(out);
 }

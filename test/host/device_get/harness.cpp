@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Host check of WS device.get (main/ws_bridge.cpp, z2m parity C2 fix round 1): a device may hold 255 keys of up to
+// 47 characters with texts of up to 95 bytes, ~40 KB of JSON. The reply is that whole document, or an error when
+// memory runs out -- never JSON cut at a fixed buffer. The real command is in slice_tu.cpp; here are its neighbours.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <ArduinoJson.h>
+#include "esp_heap_caps.h"
+#include "device_shadow.h"
+#include "device_timer.h"
+#include "zhc_adapter.h"
+#include "zigbee_pool.h"
+
+void h_device_get(int fd, uint32_t id, JsonDocument& doc);
+
+static int g_fail = 0, g_checks = 0;
+#define CHECK(c, m) do { g_checks++; if (!(c)) { std::printf("FAIL: %s (line %d)\n", (m), __LINE__); g_fail++; } } while (0)
+
+// heap_caps: PSRAM allocations of g_fail_from bytes or more fail (0 = none); g_fail_all: every one fails.
+static size_t g_fail_from = 0;
+static bool   g_fail_all  = false;
+static bool fails(size_t n) { return g_fail_all || (g_fail_from && n >= g_fail_from); }
+void* heap_caps_malloc(size_t n, uint32_t) { return fails(n) ? nullptr : std::malloc(n); }
+void* heap_caps_realloc(void* p, size_t n, uint32_t) { return fails(n) ? nullptr : std::realloc(p, n); }
+void heap_caps_free(void* p) { std::free(p); }
+
+static std::vector<std::string> g_replies;
+void ws_server_reply(int, const char* buf, size_t len) { g_replies.emplace_back(buf, len); }
+
+// The pool: one device.
+static const uint64_t kIeee = 0x00158D0007A1B2C3ULL;
+static ZapDevice g_dev{};
+void zigbee_pool_lock() {}
+void zigbee_pool_unlock() {}
+ZapDevice* pool_find_by_ieee(uint64_t ieee) { return ieee == kIeee ? &g_dev : nullptr; }
+
+// The shadow: g_attrs, handed out as device_shadow_copy_attrs does (a buffer the caller frees with free()).
+static std::vector<ShadowAttr> g_attrs;
+ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
+    *count = static_cast<uint8_t>(g_attrs.size());
+    if (g_attrs.empty()) return nullptr;
+    auto* out = static_cast<ShadowAttr*>(std::malloc(g_attrs.size() * sizeof(ShadowAttr)));
+    std::memcpy(out, g_attrs.data(), g_attrs.size() * sizeof(ShadowAttr));
+    return out;
+}
+bool device_shadow_get_config(uint64_t, DeviceConfig*) { return false; }
+uint16_t device_shadow_get_no_occupancy_since(uint64_t) { return 0; }
+uint16_t device_shadow_get_transition_ds(uint64_t) { return 0xFFFF; }
+
+// The adapter and the timers: a plain device with no exposes, no gangs.
+bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t) { v[0] = m[0] = 0; return false; }
+bool zhac_adapter_device_offline(uint64_t) { return false; }
+uint16_t zhac_adapter_occupancy_timeout_default(const char*, const char*) { return 0; }
+size_t zhac_adapter_build_exposes_json(uint64_t, const char*, const char*, char* buf, size_t cap) {
+    return std::snprintf(buf, cap, "[]");
+}
+size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t) { return 0; }
+
+static std::string key_of(int i) {   // 47 characters, all different
+    char k[ATTR_KEY_MAX];
+    std::snprintf(k, sizeof(k), "k%03d_%s", i, std::string(ATTR_KEY_MAX - 1 - 5, 'x').c_str());
+    return k;
+}
+
+static std::string get() {
+    g_replies.clear();
+    JsonDocument doc;
+    doc["args"]["ieee"] = "0x00158D0007A1B2C3";
+    h_device_get(1, 42, doc);
+    return g_replies.size() == 1 ? g_replies[0] : std::string("<" + std::to_string(g_replies.size()) + " replies>");
+}
+
+int main() {
+    g_dev.ieee_addr = kIeee;
+    std::snprintf(g_dev.friendly_name, sizeof(g_dev.friendly_name), "TRV");
+    const std::string text(ATTR_STR_MAX - 1, 't');   // 95 bytes
+    for (int i = 0; i < DEVICE_SHADOW_ATTR_MAX; i++) {
+        ShadowAttr a{};
+        std::snprintf(a.key, sizeof(a.key), "%s", key_of(i).c_str());
+        a.val_type = VAL_STR;
+        std::snprintf(a.str_val, sizeof(a.str_val), "%s", text.c_str());
+        g_attrs.push_back(a);
+    }
+
+    // 255 keys of 47 characters with 95-byte texts: the whole document.
+    {
+        const std::string r = get();
+        JsonDocument d;
+        const bool parsed = !deserializeJson(d, r);
+        CHECK(parsed, "a 255-key device: the reply is whole JSON");
+        CHECK(parsed && d["id"] == 42 && d["ok"] == true, "  the answer to that request");
+        CHECK(parsed && d["data"]["attrs"].size() == 255, "  with all 255 keys");
+        CHECK(parsed && d["data"]["attrs"][key_of(254)] == text, "  and the last one whole");
+        std::printf("device.get of a 255-key device: %zu bytes\n", r.size());
+    }
+
+    // Out of memory: an error, never a cut document.
+    for (const size_t from : {size_t(32 * 1024), size_t(0)}) {
+        g_fail_from = from;
+        g_fail_all  = from == 0;
+        const std::string r = get();
+        g_fail_from = 0;
+        g_fail_all  = false;
+        JsonDocument d;
+        CHECK(!deserializeJson(d, r) && d["id"] == 42 && d["ok"] == false && d["err"].is<const char*>(),
+              from ? "large blocks fail: an error reply" : "every allocation fails: an error reply");
+    }
+
+    std::printf("%s (%d of %d checks failed)\n", g_fail ? "FAILED" : "passed", g_fail, g_checks);
+    return g_fail;
+}

@@ -13,9 +13,13 @@
 #include <ArduinoJson.h>
 
 #include "device_shadow.h"   // ShadowAttr (FreeRTOS from the shadow's host stubs)
-#include "esp_heap_caps.h"   // the same stubs: malloc
+#include "device_timer.h"    // kDeviceTimerMaxGangs (main/)
+#include "esp_heap_caps.h"   // the same stubs: malloc; g_stub_spiram_fail makes PSRAM allocations fail
 #include "event_bus.h"       // Event, ZclAttrEvent
+#include "ha_bridge.h"       // HaDeviceSnapshot (with_device)
 #include "ha_discovery.h"    // ha::state_retained, ha::x100_to_json
+#include "psram_json.h"      // the real PSRAM allocator (main/), on the stub above
+#include "zhc_adapter.h"
 
 #define ESP_LOGW(tag, ...) ((void)(tag))
 [[maybe_unused]] static const char* TAG = "mqtt_glue";
@@ -47,6 +51,15 @@ static int      g_online_calls = 0;
 static uint64_t g_online_ieee  = 0;
 static bool     g_online       = false;
 void ha_bridge_device_online(uint64_t ieee, bool online) { g_online_calls++; g_online_ieee = ieee; g_online = online; }
+
+// with_device's neighbours: one device, no exposes, no gangs.
+bool zigbee_pool_snapshot(uint64_t ieee, ZapDevice* out) { *out = ZapDevice{}; out->ieee_addr = ieee; return true; }
+bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t) { v[0] = m[0] = 0; return false; }
+size_t zhac_adapter_build_exposes_json(uint64_t, const char*, const char*, char* buf, size_t cap) {
+    return std::snprintf(buf, cap, "[]");
+}
+size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t) { return 0; }
+bool zhac_adapter_device_offline(uint64_t) { return false; }
 
 #include "slice.inc"
 
@@ -174,6 +187,45 @@ int main() {
         expect("a long key, a 90-byte text and the 40th key are in the state",
                d["attrs"]["allow_the_use_of_an_external_temperature_sensor"] == 1 &&
                    d["attrs"]["schedule_settings"] == text && d["attrs"]["k39"] == 39);
+        g_shadow = keep;
+    }
+
+    // A device at the cap: 255 keys of 47 characters with 95-byte texts, ~40 KB. The retained state and Home
+    // Assistant's attributes carry all of it; out of memory, nothing goes out -- never JSON cut at a buffer.
+    {
+        const std::vector<ShadowAttr> keep = g_shadow;
+        const std::string text(ATTR_STR_MAX - 1, 'v');
+        auto key_of = [](int i) {
+            char k[ATTR_KEY_MAX];
+            std::snprintf(k, sizeof(k), "k%03d_%s", i, std::string(ATTR_KEY_MAX - 1 - 5, 'x').c_str());
+            return std::string(k);
+        };
+        g_shadow.clear();
+        for (int i = 0; i < DEVICE_SHADOW_ATTR_MAX; i++) g_shadow.push_back(attr(key_of(i).c_str(), VAL_STR, 0, text.c_str()));
+        g_pubs.clear();
+        on_attr(report("battery", VAL_INT, 80, false));
+        JsonDocument d = g_pubs.size() == 1 ? parse(g_pubs[0]) : JsonDocument{};
+        expect("255 keys: the retained state goes out whole",
+               g_pubs.size() == 1 && g_pubs[0].retain && d["attrs"].size() == 255 && d["attrs"][key_of(254)] == text);
+        struct Got { bool called = false; size_t keys = 0; std::string last; } got;
+        const bool ok = with_device(kIeee, [](const HaDeviceSnapshot& s, void* c) {
+            auto& g = *static_cast<Got*>(c);
+            JsonDocument a;
+            g.called = s.attrs && !deserializeJson(a, s.attrs);
+            g.keys = a.size();
+            g.last = a["k254_" + std::string(ATTR_KEY_MAX - 1 - 5, 'x')] | "";
+        }, &got);
+        expect("255 keys: Home Assistant gets all the attributes",
+               ok && got.called && got.keys == 255 && got.last == text);
+        g_stub_spiram_fail = true;
+        g_pubs.clear();
+        on_attr(report("battery", VAL_INT, 79, false));
+        got = Got{};
+        const bool ok2 = with_device(kIeee, [](const HaDeviceSnapshot&, void* c) { static_cast<Got*>(c)->called = true; },
+                                     &got);
+        g_stub_spiram_fail = false;
+        expect("out of memory: no state, not a cut one", g_pubs.empty());
+        expect("out of memory: no Home Assistant snapshot, not a cut one", !ok2 && !got.called);
         g_shadow = keep;
     }
 

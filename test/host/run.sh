@@ -17,12 +17,14 @@
 #             real device_options.cpp over the fake NVS (spec 2026-12-02 section 5)
 #   device_timer_glue/ the device timers' glue (device_timer.cpp): the pre-hook, the task's fires and publishes, NVS
 #             and a restart, with no send, shadow or NVS call under its lock (spec 2026-12-03)
+#   device_get/ WS device.get (ws_bridge.cpp): a 255-key device's whole document, out of memory an error, never cut
+#             JSON (z2m parity C2)
 # Each runs the REAL code, cut out of main/ by sed or copied, against stubs of its neighbours, under ASan/UBSan,
 # and each takes MUTANT=<name> to show it can fail (see its run.sh). Needs the sibling checkouts next to this repo
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
 #   sh test/host/run.sh        exit code = the suites that failed
 fails=0
-for s in switch rules scripts radio_jobs alarm_glue alarm_ws options_transition device_timer_glue; do
+for s in switch rules scripts radio_jobs alarm_glue alarm_ws options_transition device_timer_glue device_get; do
     if sh "$(dirname "$0")/$s/run.sh" > /dev/null 2>&1; then echo "$s: ok"; else echo "$s: FAILED (sh test/host/$s/run.sh shows why)"; fails=$((fails + 1)); fi
 done
 exit $fails

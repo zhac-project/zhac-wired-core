@@ -672,21 +672,16 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     uint64_t ieee = parse_ieee(ieee_s);
     if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
 
-    // 16 KB: a device may hold 255 keys (texts up to 95 bytes) besides its exposes.
-    constexpr size_t kReplyCap = 16 * 1024;
-    char* buf = (char*)heap_caps_malloc(kReplyCap, MALLOC_CAP_SPIRAM);
-    if (!buf) { send_err(fd, id, "oom"); return; }
-
     zigbee_pool_lock();
     ZapDevice* dev = pool_find_by_ieee(ieee);
     if (!dev) {
         zigbee_pool_unlock();
-        heap_caps_free(buf);
         send_err(fd, id, "device not found");
         return;
     }
 
-    JsonDocument out;
+    // PSRAM pools: a device may hold 255 keys with texts of up to 95 bytes, ~40 KB of JSON.
+    JsonDocument out(psram_json());
     out["id"]          = id;
     out["ok"]          = true;
     JsonObject D       = out["data"].to<JsonObject>();
@@ -792,15 +787,22 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     if (exp_n > 0) {
         // Parse the array string back so ArduinoJson includes it as a
         // JsonArray rather than a quoted string.
-        JsonDocument exp_doc;
+        JsonDocument exp_doc(psram_json());
         if (deserializeJson(exp_doc, exposes_json, exp_n) ==
             DeserializationError::Ok) {
             D["exposes"] = exp_doc.as<JsonArray>();
         }
     }
 
-    size_t n = serializeJson(out, buf, kReplyCap);
-    ws_server_reply(fd, buf, n);
+    // Sized to the document, never a fixed buffer that cuts it (review C2 I2).
+    const size_t cap = measureJson(out) + 1;
+    char* buf = out.overflowed() ? nullptr : (char*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        ESP_LOGW(TAG, "device.get 0x%016" PRIX64 ": no memory for %u B", ieee, (unsigned)cap);
+        send_err(fd, id, "oom");
+        return;
+    }
+    ws_server_reply(fd, buf, serializeJson(out, buf, cap));
     heap_caps_free(buf);
 }
 

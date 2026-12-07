@@ -14,13 +14,13 @@ C=$(cd "$R/../zhac-components/components" && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-mqtt-state.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-for f in 'bool value_json' 'void add_attrs' 'size_t state_json' 'void publish_state' 'void on_attr' 'void on_device_leave' 'void on_availability'; do
+for f in 'bool value_json' 'void add_attrs' 'size_t json_out' 'bool with_device' 'size_t state_json' 'void publish_state' 'void on_attr' 'void on_device_leave' 'void on_availability'; do
     sed -n "/^$f(/,/^}/p" "$R/main/mqtt_glue.cpp" >> "$W/slice.inc"
 done
 grep -q '^void on_attr(' "$W/slice.inc"   # the slice found the entry point
 g++ -std=c++17 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I"$W" \
     -I"$C/device_shadow/test/host/stubs" -I"$C/device_shadow/include" -I"$C/event_bus/include" \
-    -I"$C/zap_common/include" -I"$C/ha_bridge/include" -I"$C/arduinojson/src" \
+    -I"$C/zap_common/include" -I"$C/ha_bridge/include" -I"$C/arduinojson/src" -I"$C/zhc_adapter/include" -I"$R/main" \
     "$H/harness.cpp" "$C/ha_bridge/ha_discovery.cpp" -o "$W/harness"
 set +e
 "$W/harness"
