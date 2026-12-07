@@ -50,22 +50,38 @@ hardware is under [Status](#status--2026-12-06).
 
 ## Choose your board
 
-Both run the same firmware and the same feature list (below) — pick whichever is easier for
-you to get hold of.
+All of them run the same firmware and the same feature list (below). **The recommended board
+is the Waveshare ESP32-P4-NANO**: the maintainer's own hub runs on this kind of board, so new
+releases are tested on it first.
 
-| | Espressif ESP32-S31 Function-CoreBoard | Guition JC-ESP32P4-M3-DEV |
+| | ESP32-P4 + C6: Waveshare ESP32-P4-NANO (recommended) or Guition JC-ESP32P4-M3-DEV | Espressif ESP32-S31 Function-CoreBoard |
 |---|---|---|
-| Price | ≈ $19 plus shipping (AliExpress, December 2026) | ≈ $25 delivered, ≈ $14 bare (AliExpress, widely stocked) |
-| Where to buy | [AliExpress](https://www.aliexpress.com/item/1005013174212520.html) | [AliExpress](https://www.aliexpress.com/item/1005013278013002.html); the Waveshare ESP32-P4-NANO has the same wiring: [AliExpress](https://www.aliexpress.com/item/1005009295677168.html) |
-| Zigbee radio | the S31's own 802.15.4 (native) | on-module ESP32-C6 running `ot_rcp` over UART |
-| CPU / RAM | dual-core RISC-V, 320 MHz; 512 KB SRAM + up to 32 MB PSRAM | dual-core, 360–400 MHz; 32 MB PSRAM |
-| Setup | one flash | one-time radio install, then flash the hub (two steps) |
-| Status | ran as the maintainer's own hub until 2026-10-13; releases since then are built by CI and not re-run on this board | Ethernet and the coordinator verified on hardware 2026-09-26 (v1.x silicon). The same firmware, built for v3.x silicon, has run the maintainer's own hub (a P4-NANO-style board, more than 20 Zigbee devices) since 2026-10-13; new features are tested there first |
+| Price | P4-NANO ≈ $16–20 plus $4–5 shipping; Guition ≈ $25 delivered, ≈ $14 bare (AliExpress, December 2026) | ≈ $19 plus shipping (AliExpress, December 2026) |
+| Where to buy | P4-NANO: [AliExpress](https://www.aliexpress.com/item/1005009295677168.html); Guition: [AliExpress](https://www.aliexpress.com/item/1005013278013002.html) | [AliExpress](https://www.aliexpress.com/item/1005013174212520.html) |
+| Zigbee radio | the ESP32-C6 next to the P4, running `ot_rcp` over UART | the S31's own 802.15.4 (native) |
+| CPU / RAM | dual-core, 360–400 MHz; 32 MB PSRAM | dual-core RISC-V, 320 MHz; 512 KB SRAM + up to 32 MB PSRAM |
+| Setup | one-time radio install, then flash the hub (two steps) | one flash |
+| Status | Ethernet and the coordinator verified on hardware 2026-09-26 (v1.x silicon). The same firmware, built for v3.x silicon, has run the maintainer's own hub (a P4-NANO-style board, more than 20 Zigbee devices) since 2026-10-13; new features are tested there first | ran as the maintainer's own hub until 2026-10-13; releases since then are built by CI and not re-run on this board |
 
-Ten-minute starts for each board are below; both need a USB-C cable, an Ethernet cable, and
-Chrome or Edge on a desktop computer.
+Ten-minute starts are below; every board needs a USB-C cable, an Ethernet cable, and Chrome or
+Edge on a desktop computer.
 
 ## Get one running in ten minutes
+
+### Waveshare ESP32-P4-NANO or Guition JC-ESP32P4-M3-DEV (ESP32-P4 + C6)
+
+1. Connect the board's USB-to-UART port to the computer: the USB-C port on the P4-NANO, the
+   **CH340** USB-C port on the Guition.
+2. Open **https://zhac.org/flash/**, under *ESP32-P4*: press **1.
+   Install the Zigbee radio** (fresh board only, about a minute), then **2. Install the hub**
+   (about four minutes). See [Zigbee radio (ESP32-C6)](#zigbee-radio-esp32-c6) below for what
+   the radio step does and why it is only needed once.
+3. Plug in Ethernet and open **http://zhac.local**. The first visit asks you to set a password.
+4. Devices → **+ Add a device**, put your Zigbee device in pairing mode. The web UI shows when
+   the device joins (neither board has a status LED wired by default).
+
+Updates come from the web UI (the **OTA** page) and keep your devices, rules and settings.
+Building and flashing from source is in [Build from source](#build-from-source) below.
 
 ### Espressif ESP32-S31 Function-CoreBoard
 
@@ -88,20 +104,6 @@ esptool --chip esp32s31 --port /dev/ttyUSB0 write-flash \
 
 That keeps devices, rules and settings. The single merged `zhac-wired-s31-<version>.bin` written at
 `0x0` is a clean start: it covers the settings area and erases it.
-
-### Guition JC-ESP32P4-M3-DEV (ESP32-P4 + C6)
-
-1. Connect the board's **CH340 USB-to-UART** port to the computer.
-2. Open **https://zhac.org/flash/**, under *ESP32-P4*: press **1.
-   Install the Zigbee radio** (fresh board only, about a minute), then **2. Install the hub**
-   (about four minutes). See [Zigbee radio (ESP32-C6)](#zigbee-radio-esp32-c6) below for what
-   the radio step does and why it is only needed once.
-3. Plug in Ethernet and open **http://zhac.local**. The first visit asks you to set a password.
-4. Devices → **+ Add a device**, put your Zigbee device in pairing mode. The web UI shows when
-   the device joins (this board has no status LED wired by default).
-
-Updates come from the web UI (the **OTA** page) and keep your devices, rules and settings.
-Building and flashing from source is in [Build from source](#build-from-source) below.
 
 ## What it does today
 
@@ -162,9 +164,9 @@ A report from your own board, working or not, is welcome: use the
 
 | Board | SoC | Ethernet | Zigbee radio | Status |
 |---|---|---|---|---|
-| Espressif ESP32-S31 Function-CoreBoard (≈ $19 plus shipping, [AliExpress](https://www.aliexpress.com/item/1005013174212520.html)) | ESP32-S31 | YT8531, 1 Gbit, RGMII | the S31's own 802.15.4 | the maintainer's hub until 2026-10-13; not re-run on hardware since |
+| **Waveshare ESP32-P4-NANO (recommended)** (≈ $16–20 plus $4–5 shipping, [AliExpress](https://www.aliexpress.com/item/1005009295677168.html)) and boards like it (same P4 ↔ C6 and Ethernet wiring) | ESP32-P4, silicon v3.x on the maintainer's board | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | the maintainer's hub since 2026-10-13 |
 | Guition JC-ESP32P4-M3-DEV (≈ $25 delivered, ≈ $14 bare, [AliExpress](https://www.aliexpress.com/item/1005013278013002.html)) | ESP32-P4, silicon v1.x | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | Ethernet + coordinator run on hardware (2026-09-26) |
-| Waveshare ESP32-P4-NANO ([AliExpress](https://www.aliexpress.com/item/1005009295677168.html)) and boards like it (same P4 ↔ C6 and Ethernet wiring) | ESP32-P4, silicon v3.x on the maintainer's board | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | the maintainer's hub since 2026-10-13 |
+| Espressif ESP32-S31 Function-CoreBoard (≈ $19 plus shipping, [AliExpress](https://www.aliexpress.com/item/1005013174212520.html)) | ESP32-S31 | YT8531, 1 Gbit, RGMII | the S31's own 802.15.4 | the maintainer's hub until 2026-10-13; not re-run on hardware since |
 | Any other ESP32-P4 board | check the revision first | set the `ZHAC_ETH_*` pins in menuconfig | an 802.15.4 ESP chip running `ot_rcp` | untested |
 
 The WT0132P4-A1 board has **no Ethernet PHY** and cannot run this firmware past a boot
