@@ -56,6 +56,7 @@ you to get hold of.
 | | Espressif ESP32-S31 Function-CoreBoard | Guition JC-ESP32P4-M3-DEV |
 |---|---|---|
 | Price | ≈ $19 plus shipping (AliExpress, December 2026) | ≈ $25 delivered, ≈ $14 bare (AliExpress, widely stocked) |
+| Where to buy | [AliExpress](https://www.aliexpress.com/item/1005013174212520.html) | [AliExpress](https://www.aliexpress.com/item/1005013278013002.html); the Waveshare ESP32-P4-NANO has the same wiring: [AliExpress](https://www.aliexpress.com/item/1005009295677168.html) |
 | Zigbee radio | the S31's own 802.15.4 (native) | on-module ESP32-C6 running `ot_rcp` over UART |
 | CPU / RAM | dual-core RISC-V, 320 MHz; 512 KB SRAM + up to 32 MB PSRAM | dual-core, 360–400 MHz; 32 MB PSRAM |
 | Setup | one flash | one-time radio install, then flash the hub (two steps) |
@@ -161,9 +162,9 @@ A report from your own board, working or not, is welcome: use the
 
 | Board | SoC | Ethernet | Zigbee radio | Status |
 |---|---|---|---|---|
-| Espressif ESP32-S31 Function-CoreBoard (≈ $19 plus shipping) | ESP32-S31 | YT8531, 1 Gbit, RGMII | the S31's own 802.15.4 | the maintainer's hub until 2026-10-13; not re-run on hardware since |
-| Guition JC-ESP32P4-M3-DEV (≈ $25 delivered, ≈ $14 bare) | ESP32-P4, silicon v1.x | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | Ethernet + coordinator run on hardware (2026-09-26) |
-| Waveshare ESP32-P4-NANO and boards like it (same P4 ↔ C6 and Ethernet wiring) | ESP32-P4, silicon v3.x on the maintainer's board | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | the maintainer's hub since 2026-10-13 |
+| Espressif ESP32-S31 Function-CoreBoard (≈ $19 plus shipping, [AliExpress](https://www.aliexpress.com/item/1005013174212520.html)) | ESP32-S31 | YT8531, 1 Gbit, RGMII | the S31's own 802.15.4 | the maintainer's hub until 2026-10-13; not re-run on hardware since |
+| Guition JC-ESP32P4-M3-DEV (≈ $25 delivered, ≈ $14 bare, [AliExpress](https://www.aliexpress.com/item/1005013278013002.html)) | ESP32-P4, silicon v1.x | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | Ethernet + coordinator run on hardware (2026-09-26) |
+| Waveshare ESP32-P4-NANO ([AliExpress](https://www.aliexpress.com/item/1005009295677168.html)) and boards like it (same P4 ↔ C6 and Ethernet wiring) | ESP32-P4, silicon v3.x on the maintainer's board | IP101, 100 Mbit, RMII | on-module ESP32-C6 running `ot_rcp` | the maintainer's hub since 2026-10-13 |
 | Any other ESP32-P4 board | check the revision first | set the `ZHAC_ETH_*` pins in menuconfig | an 802.15.4 ESP chip running `ot_rcp` | untested |
 
 The WT0132P4-A1 board has **no Ethernet PHY** and cannot run this firmware past a boot
