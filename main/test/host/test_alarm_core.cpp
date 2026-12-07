@@ -893,6 +893,74 @@ static void summary_and_keys() {
           alarm_key_parse("presence", &k) && k == AlarmKey::MOTION && alarm_key_parse("carbon_monoxide", &k) && k == AlarmKey::CO &&
           alarm_key_parse("water_leak", &k) && k == AlarmKey::WATER_LEAK && !alarm_key_parse("tamper", &k) && !alarm_key_parse("alarm", &k) && !alarm_key_parse(nullptr, &k) && !alarm_key_parse("", &k), "sensor keys");
 }
+
+// z2m's per-channel names (zcl_attr_key_channel): the IAS zone's `<key>_alarm_<n>` and an endpoint label's `<key>_<label>`
+// are that key, each channel its own; a different property that starts with the key is not.
+static void channel_keys() {
+    struct Want { const char* key; AlarmKey k; uint8_t ch; };
+    for (const Want& w : {Want{"water_leak", AlarmKey::WATER_LEAK, 0}, {"water_leak_alarm_1", AlarmKey::WATER_LEAK, 1},
+                          {"water_leak_alarm_2", AlarmKey::WATER_LEAK, 2}, {"contact_l1", AlarmKey::CONTACT, 1},
+                          {"contact_alarm_2", AlarmKey::CONTACT, 2}, {"occupancy_left", AlarmKey::MOTION, 1},
+                          {"occupancy_10", AlarmKey::MOTION, 10}, {"occupancy_alarm_1", AlarmKey::MOTION, 1},
+                          {"smoke_alarm_2", AlarmKey::SMOKE, 2}, {"gas_alarm_1", AlarmKey::GAS, 1},
+                          {"carbon_monoxide_alarm_2", AlarmKey::CO, 2}, {"water_leak_l2", AlarmKey::WATER_LEAK, 2}}) {
+        AlarmKey k = AlarmKey::CONTACT; uint8_t ch = 99;
+        CHECK(alarm_key_parse(w.key, &k, &ch) && k == w.k && ch == w.ch, w.key);
+    }
+    // Every z2m property that starts with a sensor key and is not a channel (oracle z2m_exposes.json), and the task's examples.
+    for (const char* key : {"carbon_monoxide_value", "contact_last_changed", "contact_mode", "contact_sensitivity", "gas_counter_set",
+                            "gas_density", "gas_sensitivity", "gas_sensor_state", "gas_value", "gas_valve_state", "occupancy_and",
+                            "occupancy_distance", "occupancy_hold_time", "occupancy_in", "occupancy_level", "occupancy_or",
+                            "occupancy_out", "occupancy_sensitivity", "occupancy_status", "occupancy_timeout", "presence_delay",
+                            "presence_detect_sensitivity_level", "presence_detection_options", "presence_distance", "presence_event",
+                            "presence_hold_time", "presence_hold_time_level", "presence_illuminance_switch", "presence_keep_time",
+                            "presence_potential", "presence_sensitivity", "presence_sensitivity_3", "presence_sensitivity_10",
+                            "presence_sensor_sensitivity", "presence_state", "presence_status", "presence_switch", "presence_threshold",
+                            "presence_time", "presence_timeout", "smoke_alarm_silenced", "smoke_battery", "smoke_concentration",
+                            "smoke_density", "smoke_density_dbm", "smoke_level", "smoke_sensor_state", "smoke_state", "smoke_unit",
+                            "smoke_value", "vibration_count", "vibration_delay", "vibration_detection", "vibration_detection_enabled",
+                            "vibration_detection_sensitivity", "vibration_gear", "vibration_intensity", "vibration_limit",
+                            "vibration_mode", "vibration_sensitivity", "vibration_siren", "vibration_siren_duration",
+                            "water_leak_alarm_control", "water_leak_buzzer", "water_leak_buzzer_alarm_mode", "water_leak_alarm_delay",
+                            "water_leak_alarm", "tamper_alarm", "battery_low_1"}) {
+        AlarmKey k;
+        CHECK(!alarm_key_parse(key, &k), key);
+    }
+}
+
+// Each channel of a device is its own sensor: one channel's value never stands for another's.
+static void channels() {
+    AlarmConfig c = config(); AlarmPanel p(&c); uint64_t open = 0;
+    p.arm(kFlood, false, 0, &open);
+    p.sensor(sLeak, AlarmKey::WATER_LEAK, true, 10, 1);
+    CHECK(ST(kFlood) == AlarmState::TRIGGERED && p.at(kFlood).alarms == 1, "channel 1 wet: the alarm");
+    p.sensor(sLeak, AlarmKey::WATER_LEAK, false, 20, 2); p.tick(190);
+    p.sensor(sLeak, AlarmKey::WATER_LEAK, true, 200, 1);
+    CHECK(ST(kFlood) == AlarmState::ARMED && p.at(kFlood).alarms == 1, "channel 2 dry does not dry channel 1: its repeat is no new alarm");
+    p.sensor(sLeak, AlarmKey::WATER_LEAK, true, 210, 2);
+    CHECK(ST(kFlood) == AlarmState::TRIGGERED && p.at(kFlood).alarms == 2, "channel 2 wet while 1 is: a new alarm");
+    p.disarm(kFlood); p.sensor(sLeak, AlarmKey::WATER_LEAK, false, 220, 2);
+    p.arm(kFlood, false, 230, &open);
+    CHECK(ST(kFlood) == AlarmState::TRIGGERED && p.at(kFlood).alarms == 3, "armed while channel 1 is still wet: the alarm");
+    p.disarm(kFlood); p.sensor(sLeak, AlarmKey::WATER_LEAK, false, 240, 1);
+    CHECK(p.arm(kFlood, false, 250, &open) == AlarmArmResult::OK && ST(kFlood) == AlarmState::ARMED, "both dry: armed");
+
+    AlarmPanel q(&c);
+    q.sensor(sWindow, AlarmKey::CONTACT, true, 1, 1); q.sensor(sWindow, AlarmKey::CONTACT, false, 2, 2);
+    CHECK(q.arm(kNight, false, 3, &open) == AlarmArmResult::OPEN && open == (1ull << sWindow), "contact_l1 open, l2 closed: the window is open");
+    q.sensor(sWindow, AlarmKey::CONTACT, false, 4, 1);
+    CHECK(q.arm(kNight, false, 5, &open) == AlarmArmResult::OK, "both closed: armed");
+    q.sensor(sWindow, AlarmKey::CONTACT, true, 6, 2);
+    CHECK(q.at(kNight).state == AlarmState::TRIGGERED, "channel 2 opens: the alarm");
+
+    AlarmPanel r(&c);
+    CHECK(r.sensor(sDoor, AlarmKey::CONTACT, false, 1, 1) && !r.sensor(sDoor, AlarmKey::CONTACT, false, 2, 1) &&
+          r.sensor(sDoor, AlarmKey::CONTACT, false, 3, 2) && r.sensor(sDoor, AlarmKey::CONTACT, false, 4),
+          "a channel's first report is a change of its own: unknown to closed");
+    r.seed(sLeak, AlarmKey::WATER_LEAK, true, 2);
+    CHECK(r.arm(kFlood, false, 5, &open) == AlarmArmResult::OK && r.at(kFlood).state == AlarmState::TRIGGERED,
+          "a seeded wet channel 2: armed is the alarm");
+}
 static void changes_under_load() {
     static AlarmConfig c = config(); AlarmPanel p(&c); uint64_t open = 0; AlarmSeen seen[kAlarmMaxProfiles]; AlarmChange ch[kAlarmMaxProfiles];
     alarm_seen(p, seen);
@@ -1113,6 +1181,8 @@ int main() {
     adopt_states();
     adopt_bypass_leaves_profile();
     summary_and_keys();
+    channel_keys();
+    channels();
     changes_under_load();
     event_names();
     event_order();

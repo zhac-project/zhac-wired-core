@@ -57,7 +57,8 @@ add_executable(alarm_core_tests test_alarm_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/
 target_include_directories(alarm_core_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../..
     "${ZHAC_COMPONENTS}/components/arduinojson/src"
-    "${ZHAC_COMPONENTS}/components/ws_server/include")
+    "${ZHAC_COMPONENTS}/components/ws_server/include"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")   # zcl_attr_key_channel
 add_test(NAME alarm_core COMMAND alarm_core_tests)
 
 # Device timers: the slot table, the cancel rules, confirming and the boot table
@@ -75,7 +76,8 @@ add_executable(sound_synth_tests test_sound_synth.cpp ${CMAKE_CURRENT_SOURCE_DIR
 target_include_directories(sound_synth_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../..
     "${ZHAC_COMPONENTS}/components/arduinojson/src"
-    "${ZHAC_COMPONENTS}/components/ws_server/include")
+    "${ZHAC_COMPONENTS}/components/ws_server/include"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
 add_test(NAME sound_synth COMMAND sound_synth_tests)
 
 # /api/sound's request-body checks and GET body (spec 2026-11-25 hub sounds).

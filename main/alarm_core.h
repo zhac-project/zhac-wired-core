@@ -130,10 +130,11 @@ struct AlarmProfileStatus {
 class AlarmPanel {
 public:
     explicit AlarmPanel(const AlarmConfig* cfg) : cfg_(cfg) {}
-    void seed(uint8_t slot, AlarmKey key, bool active);                   // a last known value: never an event
+    // `channel` (alarm_key_parse): each channel of a sensor keeps its own value; the sensor is open / active while any is.
+    void seed(uint8_t slot, AlarmKey key, bool active, uint8_t channel = 0);   // a last known value: never an event
     // A report; CONTACT: active = open. True when it changed the value kept for a contact or a hazard (motion keeps
     // none): what a restart seeds the panel with, so the glue has the shadow write it to flash at once.
-    bool sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now);
+    bool sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now, uint8_t channel = 0);
     // `open`: the profile's sensor slots whose contact is open now (set for OPEN and for a forced arm).
     // Arming an intrusion profile disarms the other intrusion profiles (not counted as disarms).
     AlarmArmResult arm(uint8_t profile, bool force, uint32_t now, uint64_t* open);
@@ -153,11 +154,11 @@ public:
     int  summary_profile() const;                    // the intrusion profile that is not disarmed, -1
 
 private:
-    enum class Contact : uint8_t { UNKNOWN = 0, OPEN, CLOSED };
-    struct Last { Contact contact = Contact::UNKNOWN; uint8_t hazards = 0; };   // hazards: bit (key - WATER_LEAK)
+    // Per channel c (bit c % 8): a contact's value is known (seen) and open; hazards: bit 8 * (key - WATER_LEAK) + c.
+    struct Last { uint8_t seen = 0, open = 0; uint32_t hazards = 0; };
 
     bool intrusion(uint8_t profile) const;
-    bool remember(uint8_t slot, AlarmKey key, bool active, bool* changed);   // true: the report counts
+    bool remember(uint8_t slot, AlarmKey key, bool active, uint8_t channel, bool* changed);   // true: the report counts
     void go_off(uint8_t profile, uint8_t slot, uint32_t now);
     void hazard_check(uint8_t profile, uint32_t now);
     void trigger(uint8_t profile, uint64_t cause, uint32_t now);
@@ -208,7 +209,9 @@ AlarmRestored alarm_states_restore(const char* st2, size_t len, const uint8_t* s
 
 // ── The work lists of one pass of the alarm task: what changed, which rule events to fire, the texts, what the outputs play ──
 
-bool alarm_key_parse(const char* key, AlarmKey* out);   // contact; occupancy presence vibration; water_leak smoke gas carbon_monoxide
+// contact; occupancy presence vibration; water_leak smoke gas carbon_monoxide; and each one's channels as z2m names them
+// (zcl_attr_key_channel: water_leak_alarm_2, contact_l1, occupancy_left), with the channel in `channel` (0: the key itself).
+bool alarm_key_parse(const char* key, AlarmKey* out, uint8_t* channel = nullptr);
 
 // "disarmed" | "arming" | "armed_<id>" | "pending" | "triggered": the stage 1 alarm_state, from the intrusion profiles.
 void alarm_summary_name(const AlarmConfig& c, const AlarmPanel& p, char* out, size_t cap);

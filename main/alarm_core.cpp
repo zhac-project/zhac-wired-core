@@ -12,6 +12,7 @@
 #include <new>
 
 #include "utf8_seq.h"
+#include "zcl_attribute.h"   // zcl_attr_key_channel
 
 namespace {
 
@@ -878,33 +879,36 @@ const char* alarm_output_misfit(AlarmOutKind kind, const char* exposes, size_t l
 
 bool AlarmPanel::intrusion(uint8_t p) const { return cfg_->profiles[p].cls == AlarmClass::INTRUSION; }
 
-bool AlarmPanel::remember(uint8_t slot, AlarmKey key, bool active, bool* changed) {
+bool AlarmPanel::remember(uint8_t slot, AlarmKey key, bool active, uint8_t channel, bool* changed) {
     Last& l = last_[slot];
     *changed = false;
     if (key == AlarmKey::MOTION) return active;   // every report counts, nothing kept
+    // ponytail: channel 8 shares a bit with channel 0 (and so on); a sensor has at most 3 level channels today.
+    const unsigned c = channel % 8u;
     if (key == AlarmKey::CONTACT) {
-        const Contact now = active ? Contact::OPEN : Contact::CLOSED;
-        const bool was = l.contact == Contact::OPEN;
-        *changed = l.contact != now;
-        l.contact = now;
+        const uint8_t bit = static_cast<uint8_t>(1u << c);
+        const bool was = l.open & bit;
+        *changed = !(l.seen & bit) || was != active;   // unknown to anything, open to closed, closed to open
+        l.seen |= bit;
+        l.open = active ? (l.open | bit) : (l.open & ~bit);
         return active && !was;
     }
-    const uint8_t bit = static_cast<uint8_t>(1u << (static_cast<uint8_t>(key) - static_cast<uint8_t>(AlarmKey::WATER_LEAK)));
+    const uint32_t bit = 1u << (8u * (static_cast<uint8_t>(key) - static_cast<uint8_t>(AlarmKey::WATER_LEAK)) + c);
     const bool was = l.hazards & bit;
     *changed = was != active;
     l.hazards = active ? (l.hazards | bit) : (l.hazards & ~bit);
     return active && !was;
 }
 
-void AlarmPanel::seed(uint8_t slot, AlarmKey key, bool active) {
+void AlarmPanel::seed(uint8_t slot, AlarmKey key, bool active, uint8_t channel) {
     bool changed;
-    if (slot < cfg_->n_sensors) remember(slot, key, active, &changed);
+    if (slot < cfg_->n_sensors) remember(slot, key, active, channel, &changed);
 }
 
-bool AlarmPanel::sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now) {
+bool AlarmPanel::sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now, uint8_t channel) {
     bool changed = false;
     if (slot >= cfg_->n_sensors) return false;
-    if (remember(slot, key, active, &changed))
+    if (remember(slot, key, active, channel, &changed))
         for (uint8_t i = 0; i < cfg_->n_profiles; i++) go_off(i, slot, now);
     return changed;
 }
@@ -969,7 +973,7 @@ AlarmArmResult AlarmPanel::arm(uint8_t p, bool force, uint32_t now, uint64_t* op
     if (s.state == AlarmState::ARMED || s.state == AlarmState::ARMING) return AlarmArmResult::OK;
     uint64_t o = 0;
     for (uint8_t slot = 0; slot < cfg_->n_sensors; slot++)
-        if ((cfg_->sensors[slot].profiles >> p & 1) && last_[slot].contact == Contact::OPEN) o |= 1ull << slot;
+        if ((cfg_->sensors[slot].profiles >> p & 1) && last_[slot].open) o |= 1ull << slot;   // any channel open
     if (open) *open = o;
     if (o && !force) return AlarmArmResult::OPEN;
     for (uint8_t i = 0; intrusion(p) && i < cfg_->n_profiles; i++) if (i != p && intrusion(i)) stop(i);
@@ -1099,15 +1103,18 @@ struct EventList {
 
 }  // namespace
 
-bool alarm_key_parse(const char* key, AlarmKey* out) {
+bool alarm_key_parse(const char* key, AlarmKey* out, uint8_t* channel) {
     static constexpr struct { const char* name; AlarmKey key; } kKeys[] = {
         {"contact", AlarmKey::CONTACT},      {"occupancy", AlarmKey::MOTION}, {"presence", AlarmKey::MOTION},
         {"vibration", AlarmKey::MOTION},     {"water_leak", AlarmKey::WATER_LEAK}, {"smoke", AlarmKey::SMOKE},
         {"gas", AlarmKey::GAS},              {"carbon_monoxide", AlarmKey::CO},
     };
-    if (!key) return false;
     for (const auto& k : kKeys) {
-        if (std::strcmp(key, k.name) == 0) { *out = k.key; return true; }
+        const int ch = zcl_attr_key_channel(key, k.name);
+        if (ch < 0) continue;
+        *out = k.key;
+        if (channel) *channel = static_cast<uint8_t>(ch);
+        return true;
     }
     return false;
 }

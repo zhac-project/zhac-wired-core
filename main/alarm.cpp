@@ -167,22 +167,28 @@ size_t nvs_get(const char* key, void* data, size_t cap) {
 
 bool key_active(AlarmKey k, int32_t v) { return k == AlarmKey::CONTACT ? v == 0 : v != 0; }   // a contact reports "closed"
 
-// The keys whose last value the panel keeps; motion, presence and vibration are events only.
-const char* const kLevelKeys[] = {"contact", "water_leak", "smoke", "gas", "carbon_monoxide"};
-constexpr size_t kLevelKeyCount = sizeof(kLevelKeys) / sizeof(kLevelKeys[0]);
+// The values the panel keeps: a contact's and a hazard's, each channel apart (contact_l1, water_leak_alarm_2); motion,
+// presence and vibration are events only. ponytail: 8 per sensor, the rest unseeded; a sensor has 3 at most today.
+constexpr uint8_t kSeedMax = 8;
 struct Seed {
     uint64_t ieee;
-    int8_t   v[kLevelKeyCount];   // -1 unknown, else 0 or 1
+    uint8_t  n;
+    struct { AlarmKey key; uint8_t channel; bool active; } v[kSeedMax];
 };
 
 // Never under s_mu: the shadow's lock is not taken under it.
 void read_seeds(Seed* s, uint8_t n) {
     for (uint8_t i = 0; i < n; i++) {
-        for (size_t k = 0; k < kLevelKeyCount; k++) {
-            ShadowAttr a{};
-            const bool have = device_shadow_get_attr(s[i].ieee, kLevelKeys[k], &a) && (a.val_type == VAL_BOOL || a.val_type == VAL_INT);
-            s[i].v[k] = have ? (a.int_val ? 1 : 0) : -1;
+        s[i].n = 0;
+        uint8_t count = 0;
+        ShadowAttr* a = device_shadow_copy_attrs(s[i].ieee, &count);
+        for (uint8_t j = 0; a && j < count && s[i].n < kSeedMax; j++) {
+            AlarmKey key;
+            uint8_t ch = 0;
+            if (alarm_key_parse(a[j].key, &key, &ch) && key != AlarmKey::MOTION && (a[j].val_type == VAL_BOOL || a[j].val_type == VAL_INT))
+                s[i].v[s[i].n++] = {key, ch, key_active(key, a[j].int_val)};
         }
+        std::free(a);
     }
 }
 
@@ -190,11 +196,8 @@ void read_seeds(Seed* s, uint8_t n) {
 void apply_seeds(AlarmPanel* p, const AlarmConfig& c, const Seed* s, uint8_t n) {
     for (uint8_t i = 0; i < n; i++) {
         const int slot = alarm_cfg_sensor(c, s[i].ieee);
-        for (size_t k = 0; slot >= 0 && k < kLevelKeyCount; k++) {
-            AlarmKey key;
-            if (s[i].v[k] >= 0 && alarm_key_parse(kLevelKeys[k], &key))
-                p->seed(static_cast<uint8_t>(slot), key, key_active(key, s[i].v[k]));
-        }
+        for (uint8_t k = 0; slot >= 0 && k < s[i].n; k++)
+            p->seed(static_cast<uint8_t>(slot), s[i].v[k].key, s[i].v[k].active, s[i].v[k].channel);
     }
 }
 
@@ -771,14 +774,15 @@ void on_keypad(const ZclAttrEvent& z) {
 void on_attr(const Event& e) {
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
     AlarmKey key;
-    if (alarm_key_parse(z.key, &key) && (z.val_type == VAL_BOOL || z.val_type == VAL_INT)) {
+    uint8_t ch = 0;
+    if (alarm_key_parse(z.key, &key, &ch) && (z.val_type == VAL_BOOL || z.val_type == VAL_INT)) {
         const bool active = key_active(key, z.int_val);
         const uint32_t now = mono_s();
         bool kept = false;
         act([&] {
             // The panel knows what counts: a contact that opens, a hazard that turns true, every motion report.
             const int slot = alarm_cfg_sensor(*s_cfg, z.ieee);
-            if (slot >= 0) kept = s_panel->sensor(static_cast<uint8_t>(slot), key, active, now);
+            if (slot >= 0) kept = s_panel->sensor(static_cast<uint8_t>(slot), key, active, now, ch);
         });
         // A door's or a hazard's new value is what a restart seeds the panel with: to flash at the shadow's next
         // sweep, not up to 30 minutes later, or a power cut brings back an "open" or a "wet" that is over and the

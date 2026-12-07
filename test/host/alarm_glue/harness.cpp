@@ -71,7 +71,7 @@ bool         have_alarm_dev = false;
 int          fails = 0, checks = 0;
 std::function<void()> on_cmd;   // run once inside the next output command: what happens while it blocks
 std::vector<uint64_t> persisted;   // device_shadow_persist_soon calls, in order
-int seed_reads = 0, reads_before_sub = -1;   // device_shadow_get_attr calls; how many came before the subscription
+int seed_reads = 0, reads_before_sub = -1;   // device_shadow_copy_attrs calls; how many came before the subscription
 
 void trace(const std::string& s) { g_trace.push_back(s); }
 int idx(const char* sub, size_t from = 0) {
@@ -228,14 +228,23 @@ bool zigbee_pool_snapshot(uint64_t ieee, ZapDevice* out) {
     return true;
 }
 bool zap_store_save_device(const ZapDevice*) { OUTSIDE_LOCK("zap_store_save_device"); return true; }
-bool device_shadow_get_attr(uint64_t ieee, const char* key, ShadowAttr* out) {
-    OUTSIDE_LOCK("device_shadow_get_attr");
+ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count) {
+    OUTSIDE_LOCK("device_shadow_copy_attrs");
     h::seed_reads++;
-    const auto it = h::vals.find({ieee, key});
-    if (it == h::vals.end()) return false;
-    out->val_type = VAL_BOOL;
-    out->int_val = it->second;
-    return true;
+    std::vector<ShadowAttr> v;
+    for (const auto& kv : h::vals) {
+        if (kv.first.first != ieee) continue;
+        ShadowAttr a{};
+        std::snprintf(a.key, ATTR_KEY_MAX, "%s", kv.first.second.c_str());
+        a.val_type = VAL_BOOL;
+        a.int_val = kv.second;
+        v.push_back(a);
+    }
+    *count = static_cast<uint8_t>(v.size());
+    if (v.empty()) return nullptr;
+    auto* out = static_cast<ShadowAttr*>(std::malloc(v.size() * sizeof(ShadowAttr)));
+    std::memcpy(out, v.data(), v.size() * sizeof(ShadowAttr));
+    return out;
 }
 uint8_t device_shadow_get_attrs(uint64_t ieee, ShadowAttr* out, uint8_t max) {
     OUTSIDE_LOCK("device_shadow_get_attrs");
@@ -369,6 +378,14 @@ int main_flow() {
     emit(0x4, "smoke", 1);       // a device no profile has
     CHECK(h::persisted == std::vector<uint64_t>({0x1, 0x1, 0x3, 0x3}),
           "each change of a door or a hazard asks for a prompt write; a repeat, motion, another key and another device do not");
+    // z2m's per-channel keys (LPC-V1: water_leak_alarm_1 / _2) are the sensor's, each channel its own (task C7).
+    h::persisted.clear();
+    emit(0x3, "water_leak_alarm_2", 1);   // channel 2 wet (flood is in its alarm already),
+    emit(0x3, "water_leak_alarm_1", 0);   // channel 1 dry,
+    emit(0x3, "water_leak_alarm_2", 1);   // channel 2 wet again: nothing new
+    emit(0x3, "water_leak_alarm_2", 0);   // and dry
+    CHECK(h::persisted == std::vector<uint64_t>({0x3, 0x3}),
+          "a channel's wet and dry go to flash; another channel's dry is not its dry, its repeat no change");
     CHECK(alarm_silence("flood") == AlarmReply::OK, "flood silenced");
     run_task();
 
