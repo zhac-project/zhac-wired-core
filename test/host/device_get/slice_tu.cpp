@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "json_buf.h"
 #include "psram_json.h"
+#include "json_text.h"
 #include "transition_arg.h"
 #include "device_shadow.h"
 #include "device_timer.h"

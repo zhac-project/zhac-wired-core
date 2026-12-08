@@ -21,6 +21,8 @@ trap 'rm -rf "$W"' EXIT
 cp "$R/groups_store.h" "$R/dgm_store.h" "$R/json_buf.h" "$R/transition_arg.h" "$H/harness.cpp" "$DC/include/device_cmd.h" "$DC/include/device_cmd_json.h" \
    "$DC/device_cmd_json.cpp" "$ZC/zap_common.h" "$ZC/zcl_attribute.h" "$W/"
 echo '#pragma once' > "$W/nvs.h"
+# device_cmd_json.cpp takes an object value's text from PSRAM (C10 fix round 1): plain malloc here.
+printf '#pragma once\n#include <cstdlib>\n#define MALLOC_CAP_SPIRAM 0x400\n#define MALLOC_CAP_8BIT 0x4\ninline void* heap_caps_malloc(size_t n, unsigned) { return std::malloc(n); }\n' > "$W/esp_heap_caps.h"
 { echo '#include "groups_store.h"'; echo '#include "json_buf.h"'; echo '#include "device_cmd_json.h"'
   echo '#include "dgm_store.h"'
   echo '#include <cstdio>'; echo '#include <cstring>'; echo '#include <memory>'; echo '#include <new>'; echo 'bool grp_find(uint16_t id, GrpRecord& out);'

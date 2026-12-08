@@ -24,6 +24,7 @@
 #include "mqtt_gw_cfg.h"
 #include "mqtt_payload.h"
 #include "psram_json.h"
+#include "json_text.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 #include "ws_bridge.h"
@@ -62,7 +63,7 @@ void add_attrs(JsonObject obj, uint64_t ieee, const ShadowAttr* sa, uint8_t n, b
         if (sa[j].key[0] == '_' || (state_only && !ha::state_retained(sa[j].key))) continue;
         if (sa[j].val_type == VAL_STR) {
             ShadowText t;
-            if (device_shadow_text(ieee, sa[j].key, sa[j].str_val, &t)) obj[sa[j].key] = t.s;
+            if (device_shadow_text(ieee, sa[j].key, sa[j].str_val, &t)) set_shadow_text(obj[sa[j].key], t);
             continue;
         }
         char v[32];                                    // a number: "-21474836.48" at most
@@ -145,7 +146,7 @@ void for_each_device(HaDeviceCb cb, void* ctx) {
 }
 
 bool set_attr(uint64_t ieee, const char* key, const char* value_json_text) {
-    JsonDocument v;
+    JsonDocument v(psram_json());   // a value up to 1023 bytes: PSRAM (C10 fix round 1, M6)
     if (deserializeJson(v, value_json_text)) return false;
     const char* err = nullptr;
     const bool ok = ws_bridge_attr_set(ieee, key, v.as<JsonVariantConst>(), &err);
@@ -216,7 +217,14 @@ void on_attr(const Event& e) {
         cap = 6 * s.len + 8;
         v = big.p = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
     }
-    const bool have = text_ok && v && value_json(z.val_type, z.int_val, s.s, v, cap);
+    JsonDocument j(psram_json());   // a JSON-marked text goes out as JSON (C10 ruling)
+    bool have;
+    if (z.val_type == VAL_STR && text_ok && v && shadow_json(s, j)) {
+        const size_t n = serializeJson(j, v, cap);
+        have = n > 0 && n < cap;
+    } else {
+        have = text_ok && v && value_json(z.val_type, z.int_val, s.s, v, cap);
+    }
     if (have) ha_bridge_publish_state(z.ieee, z.key, v);   // Home Assistant topics, only while discovery is on
     if (!mqtt_gw_is_connected()) return;
     if (have && z.key[0] != '_' && !ha::state_retained(z.key)) publish_state(z.ieee, z.key, v, false);

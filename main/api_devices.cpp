@@ -21,6 +21,7 @@
 #include "device_cmd_json.h"
 #include "ArduinoJson.h"
 #include "psram_json.h"
+#include "json_text.h"
 
 #include "radio_state.h"
 #include "zigbee_mgr.h"
@@ -128,7 +129,7 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
                 case VAL_BOOL: attrs[sa[j].key] = sa[j].int_val; break;
                 case VAL_STR: {   // a long text whole (C10); one whose text is gone is left out
                     ShadowText t;
-                    if (device_shadow_text(d.ieee_addr, sa[j].key, sa[j].str_val, &t)) attrs[sa[j].key] = t.s;
+                    if (device_shadow_text(d.ieee_addr, sa[j].key, sa[j].str_val, &t)) set_shadow_text(attrs[sa[j].key], t);
                     break;
                 }
                 // Decimals are stored x100 (zcl_attribute.h); the WS list divides,
@@ -319,7 +320,7 @@ static esp_err_t handle_device_state(httpd_req_t* req) {
     }
     buf[n] = '\0';
 
-    JsonDocument doc;
+    JsonDocument doc(psram_json());   // a value up to 1023 bytes: in PSRAM, not internal RAM (C10 fix round 1, M6)
     if (deserializeJson(doc, buf, n)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
         return ESP_FAIL;

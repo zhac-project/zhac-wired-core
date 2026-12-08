@@ -44,6 +44,7 @@
 #include "zap_common.h"
 #include "zap_store.h"
 #include "device_shadow.h"
+#include "json_text.h"
 #include "mqtt_gw.h"
 #include "ArduinoJson.h"
 #include "sdkconfig.h"
@@ -739,7 +740,7 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
             case VAL_BOOL: attrs[sa[j].key] = sa[j].int_val; break;
             case VAL_STR: {   // a long text whole (C10); one whose text is gone is left out
                 ShadowText t;
-                if (device_shadow_text(dev->ieee_addr, sa[j].key, sa[j].str_val, &t)) attrs[sa[j].key] = t.s;
+                if (device_shadow_text(dev->ieee_addr, sa[j].key, sa[j].str_val, &t)) set_shadow_text(attrs[sa[j].key], t);
                 break;
             }
             // Floats are stored x100; divide at the JSON boundary, as
@@ -2197,7 +2198,7 @@ extern "C" size_t remote_hello_extra(char* out, size_t cap) {
 static void on_zcl_attr(const Event& e) {
     if (!push_listeners()) return;
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
-    JsonDocument d;                                // payload of the "attr.changed" push
+    JsonDocument d(psram_json());                  // payload of the "attr.changed" push (a long text: PSRAM)
     char ieee_s[20];
     snprintf(ieee_s, sizeof(ieee_s), "0x%016" PRIX64, z.ieee);
     d["ieee"]     = ieee_s;
@@ -2209,7 +2210,7 @@ static void on_zcl_attr(const Event& e) {
     switch (z.val_type) {
         case VAL_INT:
         case VAL_BOOL:  d["value"] = z.int_val; break;
-        case VAL_STR:   d["value"] = sval.s; break;
+        case VAL_STR:   set_shadow_text(d["value"], sval); break;   // JSON-marked text as JSON
         case VAL_FLOAT: d["value"] = static_cast<float>(z.int_val) / 100.0f; break;  // stored x100
         default: break;
     }

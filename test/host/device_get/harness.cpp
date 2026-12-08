@@ -51,6 +51,7 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
 // Long texts (C10): a marker in the slot, the text in g_long by key (device_shadow_text's contract).
 #include <map>
 static std::map<std::string, std::string> g_long;
+static std::map<std::string, bool> g_long_json;   // the decoder marked it JSON (C10 fix round 1)
 bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowText* out) {
     const size_t n = strnlen(str_val, ATTR_STR_MAX);
     if (n == kZclLongMarkLen && str_val[0] == kZclLongMark) {
@@ -59,6 +60,7 @@ bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowTe
         out->owned = strdup(it->second.c_str());
         out->s = out->owned;
         out->len = it->second.size();
+        out->json = g_long_json[key];
         return true;
     }
     std::memcpy(out->small, str_val, n);
@@ -157,6 +159,21 @@ int main() {
         CHECK(parsed && d["data"]["attrs"]["native_zones"] == zones, "a 902-byte text on the page whole");
         CHECK(parsed && !d["data"]["attrs"]["history"].is<const char*>() && d["data"]["attrs"].size() == 1,
               "  a text that is gone: left out, never its marker");
+        // Fix round 1 (C10 ruling): a text the decoder marked JSON goes out as JSON (a z2m list / composite expose);
+        // one that does not parse stays a string.
+        g_long["native_zones"] = "[{\"zone_id\":1,\"name\":\"desk\"},{\"zone_id\":2}]";
+        g_long_json["native_zones"] = true;
+        g_long["history"] = "[1,2";
+        g_long_json["history"] = true;
+        const std::string rj = get();
+        JsonDocument dj;
+        const bool pj = !deserializeJson(dj, rj);
+        CHECK(pj && dj["data"]["attrs"]["native_zones"].is<JsonArrayConst>() &&
+                  dj["data"]["attrs"]["native_zones"][0]["name"] == "desk" && dj["data"]["attrs"]["native_zones"].size() == 2,
+              "a JSON-marked text on the page as a JSON array");
+        CHECK(pj && dj["data"]["attrs"]["history"] == "[1,2", "  JSON that does not parse: shown as its text");
+        g_long.clear();
+        g_long_json.clear();
         g_attrs = keep;
     }
 

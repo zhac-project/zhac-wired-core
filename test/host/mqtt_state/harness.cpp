@@ -19,6 +19,7 @@
 #include "ha_bridge.h"       // HaDeviceSnapshot (with_device)
 #include "ha_discovery.h"    // ha::state_retained, ha::x100_to_json
 #include "psram_json.h"      // the real PSRAM allocator (main/), on the stub above
+#include "json_text.h"       // JSON-marked texts as JSON (main/)
 #include "zhc_adapter.h"
 
 #define ESP_LOGW(tag, ...) ((void)(tag))
@@ -50,6 +51,7 @@ void ha_bridge_publish_state(uint64_t, const char* key, const char* v) { g_ha_st
 // Long texts (C10): a marker in the slot, the text in g_long by key (device_shadow_text's contract).
 #include <map>
 static std::map<std::string, std::string> g_long;
+static std::map<std::string, bool> g_long_json;   // the decoder marked it JSON (C10 fix round 1)
 bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowText* out) {
     const size_t n = strnlen(str_val, ATTR_STR_MAX);
     if (n == kZclLongMarkLen && str_val[0] == kZclLongMark) {
@@ -58,6 +60,7 @@ bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowTe
         out->owned = strdup(it->second.c_str());
         out->s = out->owned;
         out->len = it->second.size();
+        out->json = g_long_json[key];
         return true;
     }
     std::memcpy(out->small, str_val, n);
@@ -316,6 +319,19 @@ int main() {
         JsonDocument a;
         expect("  and in Home Assistant's snapshot attributes",
                !deserializeJson(a, attrs_json) && a["native_zones"] == zones && !a["history"].is<const char*>());
+        // Fix round 1 (C10 ruling): a text the decoder marked JSON goes out as JSON; JSON that does not parse as text.
+        g_long["native_zones"] = "[{\"zone_id\":1}]";
+        g_long_json["native_zones"] = true;
+        g_long["history"] = "{\"a\":";
+        g_long_json["history"] = true;
+        g_pubs.clear();
+        on_attr(report("native_zones", VAL_STR, 0, false, mark));
+        JsonDocument dj = g_pubs.size() == 1 ? parse(g_pubs[0]) : JsonDocument{};
+        expect("a JSON-marked text in the retained state as a JSON array",
+               dj["attrs"]["native_zones"].is<JsonArrayConst>() && dj["attrs"]["native_zones"][0]["zone_id"] == 1);
+        expect("  JSON that does not parse: its text", dj["attrs"]["history"] == "{\"a\":");
+        g_long.clear();
+        g_long_json.clear();
         g_shadow = keep;
     }
 
