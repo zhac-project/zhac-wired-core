@@ -857,7 +857,7 @@ AlarmRestored alarm_states_restore(const char* st2, size_t len, const uint8_t* s
     return AlarmRestored::MIXED;
 }
 
-const char* alarm_output_misfit(AlarmOutKind kind, const char* exposes, size_t len) {
+const char* alarm_output_misfit(AlarmOutKind kind, const char* exposes, size_t len, ArduinoJson::Allocator* pool) {
     static constexpr struct { const char* key; const char* why; } kNeed[] = {   // by AlarmOutKind
         {"warning", "has no warning the hub can send (kind warning is for IAS sirens)"},
         {"alarm",   "has no alarm switch the hub can set (kind alarm is for Tuya sirens)"},
@@ -867,7 +867,7 @@ const char* alarm_output_misfit(AlarmOutKind kind, const char* exposes, size_t l
     JsonDocument filter;   // a device's exposes run to kilobytes: keep only what is checked
     filter[0]["name"]   = true;
     filter[0]["access"] = true;
-    JsonDocument doc;
+    JsonDocument doc = pool ? JsonDocument(pool) : JsonDocument();
     if (!exposes || deserializeJson(doc, exposes, len, DeserializationOption::Filter(filter)) != DeserializationError::Ok)
         return "has exposes the hub cannot read";
     for (JsonObjectConst e : doc.as<JsonArrayConst>())

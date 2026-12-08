@@ -111,8 +111,10 @@ bool alarm_keypad_may_disarm(const AlarmConfig& c, uint64_t keypad, const char* 
 
 // Why an output of `kind` cannot act on a device with these exposes (the JSON array the adapter
 // builds), or nullptr when it can: warning needs a settable `warning`, alarm a settable `alarm`
-// (a smoke sensor's alarm is only a reading), state a settable `state`.
-const char* alarm_output_misfit(AlarmOutKind kind, const char* exposes, size_t len);
+// (a smoke sensor's alarm is only a reading), state a settable `state`. `pool`: where the names
+// read go (the firmware passes PSRAM: a list runs to kilobytes); nullptr = ArduinoJson's default.
+const char* alarm_output_misfit(AlarmOutKind kind, const char* exposes, size_t len,
+                                ArduinoJson::Allocator* pool = nullptr);
 
 struct AlarmProfileStatus {
     AlarmState state = AlarmState::DISARMED;

@@ -57,8 +57,16 @@ const std::string big_exposes = [] {
         s += R"({"name":"setting_)" + std::to_string(i) + "_" + std::string(40, 'x') + R"(","type":"numeric","access":7},)";
     return s + R"({"name":"contact","type":"binary","access":1}])";
 }();
+// ... and a Tuya siren as big, its melody last (C4 fix 1).
+const std::string big_siren = [] {
+    std::string s = big_exposes.substr(0, big_exposes.rfind(R"({"name":"contact")"));
+    s += R"({"name":"melody","type":"enum","access":3,"values":[)";
+    for (int i = 1; i <= 18; i++) s += (i > 1 ? ",\"" : "\"") + std::to_string(i) + "\"";
+    return s + "]}]";
+}();
 std::map<uint64_t, Dev> devs = {
     {0x6, {"Big door", big_exposes.c_str()}},
+    {0x13, {"Big siren", big_siren.c_str()}},
     {0x1, {"Front door", R"([{"name":"contact","type":"binary","access":1}])"}},
     {0x2, {"Hall motion", R"([{"name":"occupancy","type":"binary","access":1}])"}},
     {0x3, {"Kitchen leak", R"([{"name":"water_leak","type":"binary","access":1}])"}},
@@ -699,6 +707,28 @@ int main_flow() {
     // check goes on to the outputs.
     CHECK(!h::save(R"({"profiles":[{"id":"a","name":"A","class":"other","arm_delay":0,"trigger_delay":0,"siren_time":10,"notify_arm":false,"sensors":[{"ieee":"0x6","entry":false}],"outputs":[{"ieee":"0x99","kind":"state","value":"on","keep":false}]}]})", &why) &&
           why == "profiles[0].outputs[0]: 0x0000000000000099 is not a device on this hub", why.c_str());
+    {   // Whole lists past 8 KB are parsed into PSRAM through psram_json(), not ArduinoJson's default heap, which is
+        // internal RAM on the boards (SPIRAM_MALLOC_ALWAYSINTERNAL; C4 fix 1, review I-1).
+        auto psram_asks = [] {
+            size_t n = 0;
+            for (const auto& a : heap_asked()) n += a.second == MALLOC_CAP_SPIRAM;
+            heap_asked().clear();
+            return n;
+        };
+        AlarmOutput o{};
+        o.ieee = 0x13;
+        o.kind = AlarmOutKind::ALARM;
+        std::snprintf(o.melody, sizeof(o.melody), "5");
+        const size_t cmds = g_all_cmds.size();
+        heap_asked().clear();
+        tuya_siren_setup(o, 60);
+        CHECK(g_all_cmds.size() == cmds + 1 && g_all_cmds.back() == "cmd:13:melody=5", "a Tuya siren with a big list gets its melody");
+        CHECK(psram_asks() > 0, "  its list parsed into PSRAM");
+        CHECK(has_sensor_key(h::big_exposes.c_str(), h::big_exposes.size()) && psram_asks() > 0,
+              "a sensor's big list: its contact found, the names kept in PSRAM");
+        CHECK(alarm_output_misfit(AlarmOutKind::STATE, h::big_exposes.c_str(), h::big_exposes.size(), psram_json()) &&
+              psram_asks() > 0, "an output's big list: checked, the names kept in PSRAM");
+    }
     {   // ruling 15: a profile that keeps its id keeps its class
         std::string changed = kCfg;
         const std::string from = "\"class\":\"water\"";

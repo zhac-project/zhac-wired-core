@@ -322,7 +322,7 @@ void set_label(uint64_t ieee, const char* key, JsonObjectConst e, const char* la
 
 // A Tuya siren: its tone, volume and own duration, as it exposes them, before alarm=true.
 void tuya_siren_setup(const AlarmOutput& s, uint16_t secs) {
-    JsonDocument ex;
+    JsonDocument ex(psram_json());   // the whole list, kilobytes: not internal RAM
     if (!exposes_of(s.ieee, ex)) return;
     if (s.melody[0]) {
         for (const char* k : {"melody", "ringtone"}) {
@@ -863,7 +863,7 @@ size_t local_exposes(uint64_t ieee, char* buf, size_t cap) {
 
 // Does the device report something a profile can watch? `exposes`: the JSON array the adapter builds.
 bool has_sensor_key(const char* exposes, size_t len) {
-    JsonDocument filter, doc;   // a device's exposes run to kilobytes: keep only the names
+    JsonDocument filter, doc(psram_json());   // a device's exposes run to kilobytes: keep only the names, in PSRAM
     filter[0]["name"] = true;
     if (!exposes || deserializeJson(doc, exposes, len, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
     AlarmKey key;
@@ -1166,7 +1166,7 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
         if (!ok) break;
         // A smoke sensor's `alarm` is only a reading: the device needs something settable for the kind.
         exposes();
-        if (const char* why = alarm_output_misfit(o.kind, ex, ex_n)) {
+        if (const char* why = alarm_output_misfit(o.kind, ex, ex_n, psram_json())) {
             std::snprintf(err, cap, "%s: %s %s", where, dev->friendly_name, why);
             ok = false;
         }
