@@ -161,6 +161,23 @@ int main() {
                      {0x01, 0x23, 0x00});
     }
 
+    // ── The reply path (C9): what a definition's reply asks for reaches the frame control.
+    {
+        // Salus iT600 syncResponse: herdsman commandResponse = cluster-specific, manufacturer code 0x1078 between
+        // frame control and TSN, server to client, default response off.
+        const uint8_t pl[] = {0x20, 0x00};
+        size_t n = cluster_command(b, sizeof(b), 0x31, 0x81, pl, 2, 0x01 | 0x08, 0x1078);
+        expect_bytes("reply: commandResponse with manufacturer code", b, n,
+                     {0x1D, 0x78, 0x10, 0x31, 0x81, 0x20, 0x00});
+        // SWV-ZF2 genTime: herdsman readResponse = profile-wide 0x01, server to client, default response off.
+        const uint8_t rec[] = {0x00, 0x00, 0x00, 0xE2, 1, 2, 3, 4};
+        n = cluster_command(b, sizeof(b), 0x42, 0x01, rec, sizeof(rec), 0x01 | 0x08 | 0x10 | 0x20);
+        expect_bytes("reply: profile-wide read response", b, n,
+                     {0x18, 0x42, 0x01, 0x00, 0x00, 0x00, 0xE2, 1, 2, 3, 4});
+        expect_eq("reply: the manufacturer code needs room",
+                  (long)cluster_command(b, 6, 1, 0x81, pl, 2, 0, 0x1078), 0);
+    }
+
     // ── Capacity is respected rather than overrun.
     expect_eq("configure_report refuses a short buffer",
               (long)configure_report(b, 4, 1, 0, 0x23, 0, 1, 0, 0), 0);

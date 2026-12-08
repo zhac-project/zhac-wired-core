@@ -428,7 +428,11 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
         }
     }
 
-    if (ind->cluster_id == 0x000A) {
+    // Unless the device's definition answers its time read itself (z2m
+    // customReadResponse: SWV-ZF2; C9), from the decoder below.
+    if (ind->cluster_id == 0x000A &&
+        !(ieee && snap.ieee_addr == ieee &&
+          zhac_adapter_answers_read(ieee, snap.model_id, snap.manufacturer_name, 0x000A))) {
         respond_gen_time(nwk, ind->src_endpoint, ind->asdu, ind->asdu_length);
     }
     if (group_id == 0) {

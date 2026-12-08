@@ -59,10 +59,11 @@ inline uint8_t change_width(uint8_t t) {
 // the command -- getting that wrong is the classic way to make Aqara 0xFCC0
 // writes fail in a way that looks like a device problem.
 inline size_t hdr(uint8_t* buf, uint16_t manu, uint8_t tsn, uint8_t cmd,
-                  bool cluster_specific, bool disable_default_rsp) {
+                  bool cluster_specific, bool disable_default_rsp, bool server_to_client = false) {
     uint8_t fc = 0;
     if (cluster_specific)    fc |= 0x01;
     if (manu)                fc |= 0x04;
+    if (server_to_client)    fc |= 0x08;
     if (disable_default_rsp) fc |= 0x10;
 
     size_t p = 0;
@@ -134,15 +135,18 @@ inline size_t write_attribute(uint8_t* buf, size_t cap, uint8_t tsn,
     return p + len;
 }
 
-// Cluster-specific command. `flags` bit0 = disable default response, matching
-// the ZNP config-step encoding (kStepFlagDisableDefaultResponse).
+// A command, cluster-specific unless flagged. `flags` are embedded-zhc's
+// kStepFlag* bits: 0x01 disable default response, 0x08 server to client (a
+// commandResponse / readResponse, C9 reply path), 0x20 profile-wide; `manu`
+// non-zero = manufacturer-specific with that code. The caller picks `tsn` (the
+// answered frame's for kStepFlagReplyTsn 0x10, else the next one).
 inline size_t cluster_command(uint8_t* buf, size_t cap, uint8_t tsn,
                               uint8_t cmd_id, const uint8_t* payload,
-                              uint8_t payload_len, uint8_t flags) {
+                              uint8_t payload_len, uint8_t flags, uint16_t manu = 0) {
     if (payload_len && !payload) return 0;
-    if (cap < 3u + payload_len) return 0;
-    size_t p = hdr(buf, /*manu=*/0, tsn, cmd_id, /*cluster_specific=*/true,
-                   (flags & 0x01) != 0);
+    if (cap < (manu ? 5u : 3u) + payload_len) return 0;
+    size_t p = hdr(buf, manu, tsn, cmd_id, (flags & 0x20) == 0,
+                   (flags & 0x01) != 0, (flags & 0x08) != 0);
     if (payload_len) std::memcpy(buf + p, payload, payload_len);
     return p + payload_len;
 }

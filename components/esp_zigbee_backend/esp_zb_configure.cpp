@@ -297,14 +297,17 @@ bool cfg_report(uint64_t ieee, uint8_t ep, uint16_t cluster, uint16_t attr_id,
     return ok;
 }
 
+// Also the reply path (C9): a definition answering the device from its decoder
+// calls this on the stack task, where esp_zb_af_send never blocks (it skips its
+// buffer wait and the lock guard is a no-op there); from the configure worker
+// it may wait for buffers as before.
 bool cfg_cmd(uint64_t /*ieee*/, uint16_t nwk, uint8_t ep, uint16_t cluster,
              uint8_t cmd_id, const uint8_t* payload, uint8_t payload_len,
-             uint8_t flags) {
-    // No manufacturer code: the ZNP cmd transport does not carry one either,
-    // so definitions never supply it here.
+             uint8_t flags, uint16_t manu, uint8_t tsn) {
     uint8_t f[kZclMax];
-    const size_t p = zhc_zcl::cluster_command(f, sizeof(f), zcl_seq_next(),
-                                              cmd_id, payload, payload_len, flags);
+    const uint8_t seq = (flags & 0x10) ? tsn : zcl_seq_next();   // kStepFlagReplyTsn: the answered frame's
+    const size_t p = zhc_zcl::cluster_command(f, sizeof(f), seq,
+                                              cmd_id, payload, payload_len, flags, manu);
     if (p == 0) return false;
     return esp_zb_af_send(nwk, ep, cluster, f, p);
 }

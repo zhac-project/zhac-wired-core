@@ -793,6 +793,10 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
                      (unsigned long long)ieee, nwk,
                      c.was_removed ? ", un-removed" : "");
             zap_store_mark_dirty(&c.snap, ZAP_PERSIST_LOW);
+            // z2m onEvent "deviceAnnounce": what the definition sends then (a
+            // keypad's hub mode, a thermostat's time; C9). On this stack task the
+            // sends never block.
+            zhac_adapter_announced(ieee, nwk, c.snap.model_id, c.snap.manufacturer_name);
             // A rejoin is a wake window: finish a configure that never landed
             // (sleepy device, binds timed out) -- the ZNP path's rejoin fast-path
             // does the same. The queue skips devices already DONE.
