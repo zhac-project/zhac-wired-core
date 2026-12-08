@@ -6,7 +6,7 @@
 //   1. read iasCieAddr + zoneState; enrolled (zoneState 1) to this coordinator: done, nothing written;
 //   2. write iasCieAddr = the coordinator; wait 500 ms;
 //   3. send the auto-enroll Zone Enroll Response {success, zone 23};
-//   4. read zoneState every 500 ms, 20 times, until it is 1.
+//   4. read zoneState every 500 ms, 20 times, until it is 1 with iasCieAddr = the coordinator.
 // A zone sends its Zone Enroll Request only once its CIE address is written (ZCL trip-to-pair / auto-enroll-request),
 // so without step 2 a device with no binding never enrols. herdsman fails the interview when a read goes unanswered
 // or the zone never enrols; the hub does not (a sleeping sensor would never finish its interview): the caller hands
@@ -32,8 +32,8 @@ struct State {
 
 enum class Result : uint8_t {
     AlreadyEnrolled,   // enrolled to this coordinator: nothing sent
-    Enrolled,          // enrolled now (zoneState 1 after the response)
-    NotEnrolled,       // answered every read, never enrolled (herdsman: interview failed)
+    Enrolled,          // enrolled now (zoneState 1 and our CIE after the response)
+    NotEnrolled,       // answered every read, never enrolled to us (herdsman: interview failed)
     NoAnswer,          // a read went unanswered, or the wait was cut short: asleep or gone
     NotSent,           // the radio would not take the write or the response
 };
@@ -51,7 +51,9 @@ Result enroll(uint64_t coordinator, Read&& read, WriteCie&& write_cie, EnrollRsp
         if (!wait(kEnrollWaitMs)) return Result::NoAnswer;
         const State after = read();
         if (!after.ok) return Result::NoAnswer;
-        if (after.zone_state == 1) return Result::Enrolled;
+        // Enrolled to THIS hub only: zoneState 1 with another CIE (a zone moved from another coordinator that kept
+        // its old address) is not, its alarms go there (C11 fix round 2, M-2; herdsman checks zoneState only).
+        if (after.zone_state == 1 && after.cie == coordinator) return Result::Enrolled;
     }
     return Result::NotEnrolled;
 }

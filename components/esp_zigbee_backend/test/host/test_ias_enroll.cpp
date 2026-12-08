@@ -46,8 +46,15 @@ int main() {
                f.log == std::vector<std::string>{"read"});
     }
     {
+        Fake f; f.reads = {st(1, 0x1111), st(1, kCoord)};
+        expect("enrolled to another CIE (moved from z2m): write + response, enrolled once the CIE is ours",
+               f.run() == Result::Enrolled &&
+                   f.log == std::vector<std::string>{"read", "write", "wait500", "rsp", "wait500", "read"});
+    }
+    {   // C11 fix round 2 (M-2): zoneState 1 with the old coordinator's CIE is not enrolled to this hub.
         Fake f; f.reads = {st(1, 0x1111)};
-        expect("enrolled to another CIE: enrolled again", f.run() == Result::Enrolled && f.log.size() > 1 && f.log[1] == "write");
+        expect("foreign CIE kept after the write: not enrolled (repair at the next frame), never 'Enrolled'",
+               f.run() == Result::NotEnrolled && f.log[1] == "write" && f.log[3] == "rsp" && f.next == 21);
     }
     {
         Fake f; f.reads = {st(0, 0), st(0, kCoord), st(1, kCoord)};
