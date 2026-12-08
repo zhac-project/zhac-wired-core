@@ -509,6 +509,6 @@ extern "C" void app_main() {
         // sees a status snapshot at mount and on WS reconnect, so CPU% would
         // freeze at whatever it read when the tab was opened.
         sys_diag_push_tick();
-        if ((tick % 6) == 0) log_heap_info();
+        if ((tick % 6) == 0) { log_heap_info(); sys_diag_log_stacks(); }
     }
 }

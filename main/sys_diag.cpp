@@ -21,6 +21,7 @@
 
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_psram.h"
 #include "esp_timer.h"
 #include "eth.h"
@@ -34,7 +35,9 @@
 #include "ws_server.h"
 #include "zap_clock.h"
 
+#include <cinttypes>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <ctime>
 
@@ -83,6 +86,31 @@ uint32_t min_stack_headroom(char* worst_name, size_t cap) {
 }
 
 }  // namespace
+
+static const char* TAG = "sys_diag";
+
+void sys_diag_log_stacks() {
+#if CONFIG_FREERTOS_USE_TRACE_FACILITY
+    // The 8 KB tasks the set path runs on (W6-T2 fix round 1, review I3): rules, device timers, the alarm.
+    static constexpr const char* kNames[] = {"TaskEventBus", "rule_cron", "dtimer", "alarm"};
+    static uint32_t s_logged[sizeof(kNames) / sizeof(kNames[0])] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    const UBaseType_t n = uxTaskGetNumberOfTasks();
+    auto* arr = n ? static_cast<TaskStatus_t*>(calloc(n, sizeof(TaskStatus_t))) : nullptr;
+    if (!arr) return;
+    const UBaseType_t got = uxTaskGetSystemState(arr, n, nullptr);
+    for (UBaseType_t i = 0; i < got; i++) {
+        for (size_t k = 0; arr[i].pcTaskName && k < sizeof(kNames) / sizeof(kNames[0]); k++) {
+            if (strcmp(arr[i].pcTaskName, kNames[k]) != 0) continue;
+            const uint32_t free_b = static_cast<uint32_t>(arr[i].usStackHighWaterMark) * sizeof(StackType_t);
+            if (free_b + 64 <= s_logged[k]) {   // a new low: say it (64 B steps, not every minute)
+                s_logged[k] = free_b;
+                ESP_LOGI(TAG, "[stack] %s: %" PRIu32 " B of stack never used", kNames[k], free_b);
+            }
+        }
+    }
+    free(arr);
+#endif
+}
 
 void sys_diag_fill_resources(JsonObject d, SysDiagCpuSlot slot) {
     uint8_t c0 = 0, c1 = 0;
