@@ -781,10 +781,10 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
         heap_caps_free(gangs);
     }
 
-    char exposes_json[2048];
-    size_t exp_n = zhac_adapter_build_exposes_json(
-        ieee_cp, model_cp, manu_cp, exposes_json, sizeof(exposes_json));
-    if (exp_n > 0) {
+    // The whole list from PSRAM (round 2026-12-07 C4): a 2 KB stack buffer
+    // here dropped any longer one, and the page showed no exposes at all.
+    size_t exp_n = 0;
+    if (char* exposes_json = zhac_adapter_exposes_json(ieee_cp, model_cp, manu_cp, &exp_n)) {
         // Parse the array string back so ArduinoJson includes it as a
         // JsonArray rather than a quoted string.
         JsonDocument exp_doc(psram_json());
@@ -792,6 +792,7 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
             DeserializationError::Ok) {
             D["exposes"] = exp_doc.as<JsonArray>();
         }
+        heap_caps_free(exposes_json);
     }
 
     // Sized to the document, never a fixed buffer that cuts it (review C2 I2).

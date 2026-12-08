@@ -88,13 +88,10 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     char vendor[32] = {}, model[32] = {};
     zhac_adapter_resolve_labels(dev.model_id, dev.manufacturer_name,
                                 vendor, sizeof(vendor), model, sizeof(model));
-    constexpr size_t kExp = 2048;
-    char* exposes = static_cast<char*>(heap_caps_malloc(kExp, MALLOC_CAP_SPIRAM));
+    // The whole list (round 2026-12-07 C4): a 2048-byte buffer sent "[]" for a longer one, and the device lost its
+    // entities. None (out of memory): the device is not sent this time, never sent empty.
+    char* exposes = zhac_adapter_exposes_json(ieee, dev.model_id, dev.manufacturer_name, nullptr);
     if (!exposes) return false;
-    if (zhac_adapter_build_exposes_json(ieee, dev.model_id, dev.manufacturer_name,
-                                        exposes, kExp) == 0) {
-        snprintf(exposes, kExp, "[]");
-    }
     uint8_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(ieee, &nsa);   // PSRAM: every key, not a stack array
     JsonDocument a(psram_json());                            // up to 255 keys, ~40 KB: not internal RAM

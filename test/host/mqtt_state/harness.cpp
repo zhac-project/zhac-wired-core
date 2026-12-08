@@ -52,11 +52,15 @@ static uint64_t g_online_ieee  = 0;
 static bool     g_online       = false;
 void ha_bridge_device_online(uint64_t ieee, bool online) { g_online_calls++; g_online_ieee = ieee; g_online = online; }
 
-// with_device's neighbours: one device, no exposes, no gangs.
+// with_device's neighbours: one device, the exposes g_exposes, no gangs.
+static std::string g_exposes = "[]";
 bool zigbee_pool_snapshot(uint64_t ieee, ZapDevice* out) { *out = ZapDevice{}; out->ieee_addr = ieee; return true; }
 bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t) { v[0] = m[0] = 0; return false; }
-size_t zhac_adapter_build_exposes_json(uint64_t, const char*, const char*, char* buf, size_t cap) {
-    return std::snprintf(buf, cap, "[]");
+char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len) {
+    auto* p = static_cast<char*>(heap_caps_malloc(g_exposes.size() + 1, MALLOC_CAP_SPIRAM));
+    if (p) std::memcpy(p, g_exposes.c_str(), g_exposes.size() + 1);
+    if (len) *len = p ? g_exposes.size() : 0;
+    return p;
 }
 size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t) { return 0; }
 bool zhac_adapter_device_offline(uint64_t) { return false; }
@@ -227,6 +231,21 @@ int main() {
         expect("out of memory: no state, not a cut one", g_pubs.empty());
         expect("out of memory: no Home Assistant snapshot, not a cut one", !ok2 && !got.called);
         g_shadow = keep;
+    }
+
+    // Exposes over 2 KB (round 2026-12-07 C4): Home Assistant gets them whole. A 2048-byte buffer sent "[]" instead,
+    // and the bridge then took the device's entities away.
+    {
+        g_exposes = "[";
+        for (int i = 0; i < 60; i++)
+            g_exposes += std::string(i ? "," : "") + R"({"name":"setting_)" + std::to_string(i) + "_" +
+                         std::string(40, 'x') + R"(","type":"numeric","access":7})";
+        g_exposes += "]";
+        std::string got;
+        const bool ok = with_device(kIeee, [](const HaDeviceSnapshot& s, void* c) { *static_cast<std::string*>(c) = s.exposes; },
+                                    &got);
+        expect("exposes over 2 KB: Home Assistant gets them whole", ok && got == g_exposes && got.size() > 2048);
+        g_exposes = "[]";
     }
 
     // The availability ping's verdict reaches Home Assistant (research 2026-11-18 B7).

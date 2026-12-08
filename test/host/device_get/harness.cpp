@@ -52,12 +52,16 @@ bool device_shadow_get_config(uint64_t, DeviceConfig*) { return false; }
 uint16_t device_shadow_get_no_occupancy_since(uint64_t) { return 0; }
 uint16_t device_shadow_get_transition_ds(uint64_t) { return 0xFFFF; }
 
-// The adapter and the timers: a plain device with no exposes, no gangs.
+// The adapter and the timers: a plain device with the exposes g_exposes, no gangs.
+static std::string g_exposes = "[]";
 bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t) { v[0] = m[0] = 0; return false; }
 bool zhac_adapter_device_offline(uint64_t) { return false; }
 uint16_t zhac_adapter_occupancy_timeout_default(const char*, const char*) { return 0; }
-size_t zhac_adapter_build_exposes_json(uint64_t, const char*, const char*, char* buf, size_t cap) {
-    return std::snprintf(buf, cap, "[]");
+char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len) {
+    auto* p = static_cast<char*>(heap_caps_malloc(g_exposes.size() + 1, MALLOC_CAP_SPIRAM));
+    if (p) std::memcpy(p, g_exposes.c_str(), g_exposes.size() + 1);
+    *len = p ? g_exposes.size() : 0;
+    return p;
 }
 size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t) { return 0; }
 
@@ -97,6 +101,22 @@ int main() {
         CHECK(parsed && d["data"]["attrs"].size() == 255, "  with all 255 keys");
         CHECK(parsed && d["data"]["attrs"][key_of(254)] == text, "  and the last one whole");
         std::printf("device.get of a 255-key device: %zu bytes\n", r.size());
+    }
+
+    // Exposes over 2 KB (per-channel keys, settings, 60-value enums; round 2026-12-07 C4): on the page whole. They
+    // went into a 2048-byte stack buffer, and a list that did not fit left the page with no exposes at all.
+    {
+        g_exposes = "[";
+        for (int i = 0; i < 60; i++)
+            g_exposes += (i ? ",{\"name\":\"" : "{\"name\":\"") + key_of(i) + "\",\"type\":\"binary\",\"access\":7}";
+        g_exposes += "]";
+        const std::string r = get();
+        JsonDocument d;
+        const bool parsed = !deserializeJson(d, r);
+        CHECK(parsed && d["data"]["exposes"].size() == 60 && d["data"]["exposes"][59]["name"] == key_of(59),
+              "exposes of 5 KB: all 60 rows on the page");
+        std::printf("exposes on the page: %zu bytes\n", g_exposes.size());
+        g_exposes = "[]";
     }
 
     // Out of memory: an error, never a cut document.

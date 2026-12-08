@@ -50,7 +50,15 @@ std::vector<std::string> g_all_cmds;   // never cleared
 namespace h {
 
 struct Dev { const char* name; const char* exposes; };
+// A door sensor with exposes past 8 KB, its contact last (round 2026-12-07 C4).
+const std::string big_exposes = [] {
+    std::string s = "[";
+    for (int i = 0; i < 120; i++)
+        s += R"({"name":"setting_)" + std::to_string(i) + "_" + std::string(40, 'x') + R"(","type":"numeric","access":7},)";
+    return s + R"({"name":"contact","type":"binary","access":1}])";
+}();
 std::map<uint64_t, Dev> devs = {
+    {0x6, {"Big door", big_exposes.c_str()}},
     {0x1, {"Front door", R"([{"name":"contact","type":"binary","access":1}])"}},
     {0x2, {"Hall motion", R"([{"name":"occupancy","type":"binary","access":1}])"}},
     {0x3, {"Kitchen leak", R"([{"name":"water_leak","type":"binary","access":1}])"}},
@@ -303,13 +311,17 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t, const char* key, const 
     return DEVCMD_OK;
 }
 const char* device_cmd_result_str(DevCmdResult) { return "x"; }
-extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee, const char*, const char*, char* buf, size_t cap) {
-    OUTSIDE_LOCK("zhac_adapter_build_exposes_json");
-    if (ieee == kAlarmIeee) return h::local_exposes_fn(ieee, buf, cap);
-    const auto it = h::devs.find(ieee);
-    if (it == h::devs.end()) return 0;
-    const int n = std::snprintf(buf, cap, "%s", it->second.exposes);
-    return static_cast<size_t>(n) < cap ? static_cast<size_t>(n) : 0;
+extern "C" char* zhac_adapter_exposes_json(uint64_t ieee, const char*, const char*, size_t* len) {
+    OUTSIDE_LOCK("zhac_adapter_exposes_json");
+    static char local[4096];
+    std::string s;
+    if (ieee == kAlarmIeee) s.assign(local, h::local_exposes_fn(ieee, local, sizeof(local)));
+    else if (const auto it = h::devs.find(ieee); it != h::devs.end()) s = it->second.exposes;
+    *len = s.size();
+    if (s.empty()) return nullptr;
+    char* p = static_cast<char*>(std::malloc(s.size() + 1));   // not heap_caps: heap_asked() lists alarm.cpp's own
+    std::memcpy(p, s.c_str(), s.size() + 1);
+    return p;
 }
 void local_dev_register(uint64_t, device_cmd_local_fn c, zhac_local_exposes_fn e) { h::local_cmd_fn = c; h::local_exposes_fn = e; }
 void event_bus_publish(const Event& e) {
@@ -683,6 +695,10 @@ int main_flow() {
           {"id":"b","name":"B","class":"other","arm_delay":0,"trigger_delay":0,"siren_time":10,"notify_arm":false,"sensors":[],"outputs":[{"ieee":"0x12","kind":"state","value":"on","keep":false},{"ieee":"0x11","kind":"warning","mode":"fire","level":"high","strobe":false}]}]})", &why) &&
           why.rfind("profiles[1].outputs[1]: Valve has no warning", 0) == 0, why.c_str());
     CHECK(!h::save(R"({"profiles":[],"keypads":[{"ieee":"0x77","trusted":true}]})", &why) && why == "keypads[0]: 0x0000000000000077 is not a device on this hub", why.c_str());
+    // A sensor whose exposes run past the 8 KB the save read them into (round 2026-12-07 C4): its contact is seen, the
+    // check goes on to the outputs.
+    CHECK(!h::save(R"({"profiles":[{"id":"a","name":"A","class":"other","arm_delay":0,"trigger_delay":0,"siren_time":10,"notify_arm":false,"sensors":[{"ieee":"0x6","entry":false}],"outputs":[{"ieee":"0x99","kind":"state","value":"on","keep":false}]}]})", &why) &&
+          why == "profiles[0].outputs[0]: 0x0000000000000099 is not a device on this hub", why.c_str());
     {   // ruling 15: a profile that keeps its id keeps its class
         std::string changed = kCfg;
         const std::string from = "\"class\":\"water\"";
@@ -823,7 +839,7 @@ int main_flow() {
         static char buf[4096];
         const size_t n = h::local_exposes_fn(kAlarmIeee, buf, sizeof(buf));
         std::printf("note: exposes of 8 profiles: %zu B; status of 8 idle profiles: %zu B\n", n, h::status().size());
-        CHECK(n > 0 && n < 2048, "the exposes of eight profiles fit the callers' 2048-byte buffers");
+        CHECK(n > 0 && n < ZHAC_EXPOSES_JSON_MAX, "the exposes of eight profiles fit the adapter's buffer");
         CHECK(h::alarm_attrs.size() == 8 + 3, "eight profile attributes, alarm_state, alarm_sensor (and the shadow's own)");
     }
     // ── A cloud write the hub took (review 2026-11-26 HL-02): the owner hears of each one, as an alert and on Telegram ──

@@ -45,7 +45,6 @@ namespace {
 
 const char* const TAG = "alarm";
 constexpr char     kNs[] = "alarm";
-constexpr size_t   kExposesMax = 2048;
 constexpr size_t   kStatesMax = 256;        // "st2": eight profiles pack to 200 bytes
 constexpr size_t   kSummaryMax = 24;        // "armed_" + an id
 constexpr uint8_t  kEventsMax = 20;         // one pass gives 18 names at most
@@ -302,10 +301,9 @@ void set(uint64_t ieee, const char* key, const DevCmdValue& v) {
 bool exposes_of(uint64_t ieee, JsonDocument& doc) {
     ZapDevice d{};
     if (!zigbee_pool_snapshot(ieee, &d)) return false;
-    char* buf = static_cast<char*>(heap_caps_malloc(kExposesMax, MALLOC_CAP_SPIRAM));
-    if (!buf) return false;
-    const size_t n = zhac_adapter_build_exposes_json(ieee, d.model_id, d.manufacturer_name, buf, kExposesMax);
-    const bool ok = n && deserializeJson(doc, buf, n) == DeserializationError::Ok;
+    size_t n = 0;
+    char* buf = zhac_adapter_exposes_json(ieee, d.model_id, d.manufacturer_name, &n);   // PSRAM, whole
+    const bool ok = buf && deserializeJson(doc, buf, n) == DeserializationError::Ok;
     heap_caps_free(buf);
     return ok;
 }
@@ -867,7 +865,7 @@ size_t local_exposes(uint64_t ieee, char* buf, size_t cap) {
 bool has_sensor_key(const char* exposes, size_t len) {
     JsonDocument filter, doc;   // a device's exposes run to kilobytes: keep only the names
     filter[0]["name"] = true;
-    if (deserializeJson(doc, exposes, len, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
+    if (!exposes || deserializeJson(doc, exposes, len, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return false;
     AlarmKey key;
     for (JsonObjectConst e : doc.as<JsonArrayConst>())
         if (alarm_key_parse(e["name"] | "", &key)) return true;
@@ -1140,9 +1138,11 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
         std::snprintf(err, cap, "%s: %s is not a device on this hub", where, id);
         return false;
     };
-    auto exposes = [&] {   // of `dev`, into buf
-        const size_t n = zhac_adapter_build_exposes_json(dev->ieee_addr, dev->model_id, dev->manufacturer_name, buf, kAlarmStoredMax);
-        return n < kAlarmStoredMax ? n : 0;
+    char* ex = nullptr;   // the exposes of `dev`, whole (PSRAM; they were cut off at kAlarmStoredMax)
+    size_t ex_n = 0;
+    auto exposes = [&] {
+        heap_caps_free(ex);
+        ex = zhac_adapter_exposes_json(dev->ieee_addr, dev->model_id, dev->manufacturer_name, &ex_n);
     };
     for (uint8_t k = 0; ok && k < next->n_sensors; k++) {
         // Where the page has it: its first profile, and the row it listed it at there.
@@ -1150,7 +1150,8 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
         const unsigned i = in ? static_cast<unsigned>(__builtin_ctz(in)) : 0;
         std::snprintf(where, sizeof(where), "profiles[%u].sensors[%u]", i, static_cast<unsigned>(next->sensors[k].row));
         ok = known(next->sensors[k].ieee);
-        if (ok && !has_sensor_key(buf, exposes())) {
+        if (ok) exposes();
+        if (ok && !has_sensor_key(ex, ex_n)) {
             std::snprintf(err, cap, "%s: %s has no contact, occupancy, presence, vibration, water_leak, smoke, gas or carbon_monoxide",
                           where, dev->friendly_name);
             ok = false;
@@ -1164,7 +1165,8 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
         ok = known(o.ieee);
         if (!ok) break;
         // A smoke sensor's `alarm` is only a reading: the device needs something settable for the kind.
-        if (const char* why = alarm_output_misfit(o.kind, buf, exposes())) {
+        exposes();
+        if (const char* why = alarm_output_misfit(o.kind, ex, ex_n)) {
             std::snprintf(err, cap, "%s: %s %s", where, dev->friendly_name, why);
             ok = false;
         }
@@ -1254,6 +1256,7 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
             if (alarm_cfg_sensor(*next, seeds[i].ieee) < 0) device_shadow_persist_soon(seeds[i].ieee);
         wake();   // the task saves the states, publishes the attributes and announces the device
     }
+    heap_caps_free(ex);
     heap_caps_free(buf);
     heap_caps_free(seeds);
     delete dev;
