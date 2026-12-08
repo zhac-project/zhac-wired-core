@@ -24,6 +24,17 @@
 void ws_server_reply(int fd, const char* buf, size_t len);   // harness.cpp: every frame sent
 static uint64_t parse_ieee(const char* s);
 
+// on_zcl_attr's neighbours (the attr.changed push, C10 fix round 2): every push is handed to the harness.
+#include "event_bus.h"
+static bool push_listeners() { return true; }
+void harness_push(const char* event, const char* payload, size_t len, bool to_cloud);
+static void push_event(const char* event, const char* payload, size_t len, bool to_cloud = true) {
+    harness_push(event, payload, len, to_cloud);
+}
+static uint32_t esp_zigbee_backend_wall_clock_s() { return 0; }
+
 #include "ws_slice.inc"
+
+void h_on_zcl_attr(const Event& e) { on_zcl_attr(e); }
 
 void h_device_get(int fd, uint32_t id, JsonDocument& doc) { cmd_device_get(fd, id, doc); }

@@ -52,6 +52,11 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
 #include <map>
 static std::map<std::string, std::string> g_long;
 static std::map<std::string, bool> g_long_json;   // the decoder marked it JSON (C10 fix round 1)
+// The attr.changed pushes (on_zcl_attr, slice_tu.cpp).
+static std::vector<std::string> g_pushes;
+void harness_push(const char*, const char* payload, size_t len, bool) { g_pushes.emplace_back(payload, len); }
+#include "event_bus.h"
+void h_on_zcl_attr(const Event& e);
 bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowText* out) {
     const size_t n = strnlen(str_val, ATTR_STR_MAX);
     if (n == kZclLongMarkLen && str_val[0] == kZclLongMark) {
@@ -172,6 +177,60 @@ int main() {
                   dj["data"]["attrs"]["native_zones"][0]["name"] == "desk" && dj["data"]["attrs"]["native_zones"].size() == 2,
               "a JSON-marked text on the page as a JSON array");
         CHECK(pj && dj["data"]["attrs"]["history"] == "[1,2", "  JSON that does not parse: shown as its text");
+        g_long.clear();
+        g_long_json.clear();
+        g_attrs = keep;
+    }
+
+    // Fix round 2 (N1): a device can forge the JSON mark. JSON whose strings (or keys) hold a control byte once
+    // decoded goes out as its text -- the hub never emits a raw control byte; quotes and backslashes survive.
+    {
+        const std::vector<ShadowAttr> keep = g_attrs;
+        g_attrs.clear();
+        const std::map<std::string, std::string> texts = {
+            {"ctl", "[\"a\\u0001b\"]"}, {"ctlkey", "{\"a\\u001e\":1}"}, {"quoted", "[\"q\\\"x\\\\y\"]"}};
+        for (const auto& [k, v] : texts) {
+            g_long[k] = v;
+            g_long_json[k] = true;
+            ShadowAttr a{};
+            std::snprintf(a.key, sizeof(a.key), "%s", k.c_str());
+            a.val_type = VAL_STR;
+            std::snprintf(a.str_val, sizeof(a.str_val), "%c%08x", kZclLongMark, 0x1234abcdu);
+            g_attrs.push_back(a);
+        }
+        const std::string r = get();
+        bool clean = true;
+        for (unsigned char c : r) clean &= c >= 0x20;
+        JsonDocument d;
+        const bool parsed = !deserializeJson(d, r);
+        CHECK(clean, "no raw control byte anywhere in the reply");
+        CHECK(parsed && d["data"]["attrs"]["ctl"] == texts.at("ctl") && d["data"]["attrs"]["ctlkey"] == texts.at("ctlkey"),
+              "  JSON with a control character in a string or key: shown as its text");
+        CHECK(parsed && d["data"]["attrs"]["quoted"][0] == "q\"x\\y", "  quotes and backslashes in JSON survive");
+
+        // The attr.changed push (WS and the cloud) takes the same path.
+        g_pushes.clear();
+        auto push_of = [](const char* key) {
+            Event e{};
+            e.type = EventType::ZCL_ATTR;
+            auto& z = *reinterpret_cast<ZclAttrEvent*>(e.data);
+            z.ieee = kIeee;
+            std::snprintf(z.key, sizeof(z.key), "%s", key);
+            z.val_type = VAL_STR;
+            std::snprintf(z.str_val, sizeof(z.str_val), "%c%08x", kZclLongMark, 0x1234abcdu);
+            h_on_zcl_attr(e);
+        };
+        g_long["native_zones"] = "[{\"zone_id\":1}]";
+        g_long_json["native_zones"] = true;
+        push_of("native_zones");
+        push_of("ctl");
+        JsonDocument p0, p1;
+        CHECK(g_pushes.size() == 2 && !deserializeJson(p0, g_pushes[0]) && p0["value"][0]["zone_id"] == 1,
+              "attr.changed carries a JSON-marked text as JSON");
+        bool pclean = g_pushes.size() == 2;
+        for (unsigned char c : g_pushes.size() == 2 ? g_pushes[1] : std::string()) pclean &= c >= 0x20;
+        CHECK(pclean && !deserializeJson(p1, g_pushes[1]) && p1["value"] == texts.at("ctl"),
+              "  and one with a control character as its text, no raw control byte");
         g_long.clear();
         g_long_json.clear();
         g_attrs = keep;

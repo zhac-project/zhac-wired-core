@@ -330,6 +330,19 @@ int main() {
         expect("a JSON-marked text in the retained state as a JSON array",
                dj["attrs"]["native_zones"].is<JsonArrayConst>() && dj["attrs"]["native_zones"][0]["zone_id"] == 1);
         expect("  JSON that does not parse: its text", dj["attrs"]["history"] == "{\"a\":");
+        JsonDocument hj;
+        expect("  Home Assistant's per-key value is the JSON (its state topics then skip an object)",
+               !g_ha_states.empty() && !deserializeJson(hj, g_ha_states.back().second) && hj.is<JsonArrayConst>());
+        // Fix round 2 (N1): JSON with a control character once decoded goes out as its text, never a raw byte.
+        g_long["native_zones"] = "[\"a\\u0001b\"]";
+        g_pubs.clear();
+        g_ha_states.clear();
+        on_attr(report("native_zones", VAL_STR, 0, false, mark));
+        bool clean = g_pubs.size() == 1 && g_ha_states.size() == 1;
+        for (unsigned char c : clean ? g_pubs[0].payload + g_ha_states[0].second : std::string()) clean &= c >= 0x20;
+        JsonDocument cj = g_pubs.size() == 1 ? parse(g_pubs[0]) : JsonDocument{};
+        expect("a control character in JSON: the state and Home Assistant carry the text, no raw control byte",
+               clean && cj["attrs"]["native_zones"] == "[\"a\\u0001b\"]");
         g_long.clear();
         g_long_json.clear();
         g_shadow = keep;

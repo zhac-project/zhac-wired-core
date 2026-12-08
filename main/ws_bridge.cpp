@@ -732,24 +732,7 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     // Every key the shadow holds (up to 255, 152 B each): a PSRAM copy, not a stack array.
     uint8_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(dev->ieee_addr, &nsa);
-    JsonObject attrs = D["attrs"].to<JsonObject>();
-    for (uint8_t j = 0; j < nsa; j++) {
-        if (sa[j].key[0] == '_') continue;   // filter internal keys
-        switch (sa[j].val_type) {
-            case VAL_INT:
-            case VAL_BOOL: attrs[sa[j].key] = sa[j].int_val; break;
-            case VAL_STR: {   // a long text whole (C10); one whose text is gone is left out
-                ShadowText t;
-                if (device_shadow_text(dev->ieee_addr, sa[j].key, sa[j].str_val, &t)) set_shadow_text(attrs[sa[j].key], t);
-                break;
-            }
-            // Floats are stored x100; divide at the JSON boundary, as
-            // hap_json does for the dual-chip build. Dropping them here
-            // blanked temperature, humidity, power... on the detail page.
-            case VAL_FLOAT: attrs[sa[j].key] = static_cast<float>(sa[j].int_val) / 100.0f; break;
-            default: break;
-        }
-    }
+    shadow_attrs_json(D["attrs"].to<JsonObject>(), dev->ieee_addr, sa, nsa);   // as the REST list (json_text.h)
     free(sa);
 
     // Snapshot model/manuf strings — exposes builder reads them outside the lock.

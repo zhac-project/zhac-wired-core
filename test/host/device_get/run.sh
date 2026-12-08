@@ -20,7 +20,7 @@ cp "$H/esp_heap_caps.h" "$H/slice_tu.cpp" "$H/harness.cpp" "$W/"
 
 WSB=${WS_SRC:-$R/ws_bridge.cpp}
 : > "$W/ws_slice.inc"
-for f in send_err parse_ieee cmd_device_get; do
+for f in send_err parse_ieee cmd_device_get on_zcl_attr; do
     sed -n "/^static [a-z_0-9]* $f(.*{\$/,/^}/p" "$WSB" > "$W/$f.part"
     test "$(wc -l < "$W/$f.part")" -gt 4          # the slice found the whole function
     test "$(grep -c '^}' "$W/$f.part")" -eq 1     # and only that function
@@ -41,7 +41,7 @@ esac
 cd "$W"
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
 INC="-I. -isystem $C/arduinojson/src -I$R -I$C/ws_server/include -I$C/device_shadow/test/host/stubs"
-for c in device_shadow zap_common zhc_adapter zigbee_mgr; do INC="$INC -I$C/$c/include"; done
+for c in device_shadow zap_common zhc_adapter zigbee_mgr event_bus; do INC="$INC -I$C/$c/include"; done
 FLAGS="-std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Wno-maybe-uninitialized $INC"
 g++ $FLAGS -c slice_tu.cpp -o slice_tu.o
 g++ $FLAGS -c harness.cpp -o harness.o

@@ -117,27 +117,7 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
         // Shadow attrs — every key the device holds (up to 255): a PSRAM copy, not a stack array.
         uint8_t n = 0;
         ShadowAttr* sa = device_shadow_copy_attrs(d.ieee_addr, &n);
-        JsonObject attrs = doc["attrs"].to<JsonObject>();
-        for (uint8_t j = 0; j < n; j++) {
-            // Underscore-prefixed keys are shadow-internal bookkeeping
-            // (`_last_seen`), not device state. The WS encoder has always
-            // filtered them; this one did not, so REST consumers saw a phantom
-            // "_last_seen" attribute alongside the real ones.
-            if (sa[j].key[0] == '_') continue;
-            switch (sa[j].val_type) {
-                case VAL_INT:
-                case VAL_BOOL: attrs[sa[j].key] = sa[j].int_val; break;
-                case VAL_STR: {   // a long text whole (C10); one whose text is gone is left out
-                    ShadowText t;
-                    if (device_shadow_text(d.ieee_addr, sa[j].key, sa[j].str_val, &t)) set_shadow_text(attrs[sa[j].key], t);
-                    break;
-                }
-                // Decimals are stored x100 (zcl_attribute.h); the WS list divides,
-                // this one did not, so REST showed 2150 for 21.5.
-                case VAL_FLOAT: attrs[sa[j].key] = static_cast<float>(sa[j].int_val) / 100.0f; break;
-                default: break;
-            }
-        }
+        shadow_attrs_json(doc["attrs"].to<JsonObject>(), d.ieee_addr, sa, n);   // as WS device.get (json_text.h)
         free(sa);
 
         // Sized to the row: a device's attributes with string values outgrow
@@ -354,7 +334,8 @@ static esp_err_t handle_device_state(httpd_req_t* req) {
     httpd_resp_set_type(req, "application/json");
     if (r == DEVCMD_OK) return httpd_resp_sendstr(req, "{\"ok\":true}");
     if (r == DEVCMD_NOT_FOUND) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, device_cmd_result_str(r)); return ESP_FAIL; }
-    if (r == DEVCMD_BAD_COLOUR || r == DEVCMD_BAD_VALUE || r == DEVCMD_BAD_ARGS || r == DEVCMD_TIMER_ORDER) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, device_cmd_result_str(r)); return ESP_FAIL; }
+    if (r == DEVCMD_BAD_COLOUR || r == DEVCMD_BAD_VALUE || r == DEVCMD_BAD_ARGS || r == DEVCMD_TIMER_ORDER ||
+        r == DEVCMD_TOO_LONG) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, device_cmd_result_str(r)); return ESP_FAIL; }
     if (r == DEVCMD_TIMER_FULL) {   // no HTTPD_409 in httpd_err_code_t: the same reply by hand
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_set_type(req, HTTPD_TYPE_TEXT);
