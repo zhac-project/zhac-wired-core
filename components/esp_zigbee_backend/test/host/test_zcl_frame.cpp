@@ -222,8 +222,29 @@ int main() {
     expect_eq("  not a profile-wide command 1",  is_zone_enroll_request(0x0500, read_rsp, sizeof(read_rsp)), false);
     expect_eq("  not a truncated frame",         is_zone_enroll_request(0x0500, enroll_req, 2), false);
 
-    size_t n = zone_enroll_response(b, sizeof(b), 0x40, 0x00);
-    expect_bytes("zone_enroll_response success, zone 0", b, n, {0x01, 0x40, 0x00, 0x00, 0x00});
+    // C11: as zigbee-herdsman sends it -- enrollRsp {enrollrspcode 0, zoneid 23}, default response disabled.
+    size_t n = zone_enroll_response(b, sizeof(b), 0x40, kIasZoneId);
+    expect_bytes("zone_enroll_response success, zone 23 (herdsman), no default response", b, n,
+                 {0x11, 0x40, 0x00, 0x00, 0x17});
+    n = read_ias_state(b, sizeof(b), 0x42);
+    expect_bytes("read iasCieAddr + zoneState", b, n, {0x10, 0x42, 0x00, 0x10, 0x00, 0x00, 0x00});
+    {   // The answer: records in any order, a failed one carries no value.
+        IasState st{};
+        const uint8_t rsp[] = {0x18, 0x42, 0x01, 0x00, 0x00, 0x00, 0x30, 0x01,
+                               0x10, 0x00, 0x00, 0xF0, 0xD6, 0x3D, 0xF4, 0xFE, 0xFF, 0xA0, 0xED, 0x30};
+        expect_eq("ias state: parsed", parse_ias_state(rsp, sizeof(rsp), &st), true);
+        expect_eq("  zoneState enrolled", st.zone_state, 1);
+        expect_eq("  CIE address", st.cie == 0x30EDA0FFFEF43DD6ull, true);
+        const uint8_t blank[] = {0x18, 0x43, 0x01, 0x10, 0x00, 0x00, 0xF0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                 0x00, 0x00, 0x00, 0x30, 0x00};
+        expect_eq("ias state: not enrolled, no CIE", parse_ias_state(blank, sizeof(blank), &st) && st.zone_state == 0 &&
+                                                         st.cie == 0, true);
+        const uint8_t failed[] = {0x18, 0x44, 0x01, 0x10, 0x00, 0x86, 0x00, 0x00, 0x00, 0x30, 0x00};
+        expect_eq("ias state: an unsupported CIE attribute reads as none", parse_ias_state(failed, sizeof(failed), &st) &&
+                                                                         st.cie == 0 && st.zone_state == 0, true);
+        const uint8_t other[] = {0x18, 0x45, 0x0A, 0x00, 0x00, 0x30, 0x01};   // a report, not the answer
+        expect_eq("ias state: a report is not the read's answer", parse_ias_state(other, sizeof(other), &st), false);
+    }
     // ── Get Group Membership Response body: capacity | count | ids (LE)
     {
         uint16_t ids[4]; uint8_t cnt = 99;

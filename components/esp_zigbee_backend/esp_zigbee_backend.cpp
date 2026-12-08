@@ -288,7 +288,9 @@ static void coordinator_repair_on_frame(uint64_t ieee, uint16_t nwk, ZapDevice& 
 // zcl_maybe_respond_ias_enroll): a motion/contact/leak sensor that is not
 // enrolled sends Zone Enroll Request and reports nothing until it is answered.
 // IAS_CIE_Address goes first for the few (Develco, Heiman) that insist on it;
-// writing it again is harmless. True when the frame was such a request.
+// writing it again is harmless. The response as zigbee-herdsman answers the
+// request: the request's TSN, zone id 23, no default response (C11). True when
+// the frame was such a request.
 static bool respond_ias_enroll(uint16_t nwk, uint8_t src_ep, uint16_t cluster,
                                const uint8_t* zcl, uint16_t len) {
     if (nwk == 0 || !zhc_zcl::is_zone_enroll_request(cluster, zcl, len)) return false;
@@ -298,7 +300,9 @@ static bool respond_ias_enroll(uint16_t nwk, uint8_t src_ep, uint16_t cluster,
         const size_t n = zhc_zcl::write_cie_address(f, sizeof(f), zcl_seq_next(), coord);
         esp_zb_af_send(nwk, ep, 0x0500, f, n);
     }
-    const size_t n = zhc_zcl::zone_enroll_response(f, sizeof(f), zcl_seq_next(), 0x00);
+    zhc_zcl::Header h{};
+    zhc_zcl::parse_header(zcl, len, &h);   // is_zone_enroll_request parsed it already
+    const size_t n = zhc_zcl::zone_enroll_response(f, sizeof(f), h.tsn, zhc_zcl::kIasZoneId);
     const bool ok = esp_zb_af_send(nwk, ep, 0x0500, f, n);
     ESP_LOGI(TAG, "ias_zone enroll: nwk=0x%04x ep=%u %s", nwk, ep, ok ? "responded" : "response NOT sent");
     return true;
@@ -1035,7 +1039,8 @@ uint64_t esp_zb_stale_bind_target() { return s_stale_bind_target.load(); }
 
 // The parts of that repair that need the device awake, as it is now (a frame
 // just came from it). FIX_CIE: write IAS_CIE_Address, then an unsolicited
-// enroll response, as zigbee-herdsman does at interview. FIX_BINDS ends once
+// enroll response, as zigbee-herdsman does at interview (also set by the
+// interview for an IAS zone that did not end enrolled, C11). FIX_BINDS ends once
 // configure has run (the stale binds go in cfg_bind). Runs on the stack task:
 // the sends never wait, and `dev` (the caller's copy) is reused for the save,
 // because this frame path has little stack to spare (review ZR-04).
@@ -1052,7 +1057,7 @@ static void coordinator_repair_on_frame(uint64_t ieee, uint16_t nwk, ZapDevice& 
         if (!ep) {
             clear |= ZAP_DEV_FIX_CIE;                       // no IAS endpoint after all
         } else if (n && esp_zb_af_send(nwk, ep, 0x0500, f, n)) {
-            const size_t m = zhc_zcl::zone_enroll_response(f, sizeof(f), zcl_seq_next(), 0x00);
+            const size_t m = zhc_zcl::zone_enroll_response(f, sizeof(f), zcl_seq_next(), zhc_zcl::kIasZoneId);
             esp_zb_af_send(nwk, ep, 0x0500, f, m);
             clear |= ZAP_DEV_FIX_CIE;
             ESP_LOGI(TAG, "%016llx: IAS CIE address set to %016llx", (unsigned long long)ieee,

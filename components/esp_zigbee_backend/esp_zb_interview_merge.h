@@ -40,3 +40,15 @@ inline void interview_merge(ZapDevice* live, const ZapDevice& iv) {
     if (!live->nwk_addr) live->nwk_addr = iv.nwk_addr;     // a rejoin's newer address wins
     if (iv.last_seen > live->last_seen) live->last_seen = iv.last_seen;
 }
+
+// Back after leaving (most likely factory-reset and paired again; a plain power cycle does not leave): its bindings
+// and reporting are gone, so configure runs again (DONE kept it from that, review F16), and an IAS zone's CIE address
+// went too, so it is enrolled again at its next frame (FIX_CIE, C11). The identity is known, so no interview runs
+// (rejoin path). Call under the pool lock.
+inline void rejoined_after_leave(ZapDevice* d) {
+    d->configure_state    = static_cast<uint8_t>(ConfigureState::PENDING);
+    d->configure_attempts = 0;
+    for (uint8_t e = 0; e < d->endpoint_count && e < 8; e++)
+        for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; c++)
+            if (d->clusters[e][c] == 0x0500) d->flags |= ZAP_DEV_FIX_CIE;
+}

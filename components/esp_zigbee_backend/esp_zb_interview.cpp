@@ -42,6 +42,7 @@
 #include "esp_zb_admit.h"
 #include "esp_zb_forget_log.h"
 #include "esp_zb_interview_merge.h"
+#include "esp_zb_ias_enroll.h"
 #include "esp_zb_req_gen.h"
 
 #include "esp_log.h"
@@ -143,6 +144,7 @@ uint16_t s_node_mfg_code = 0;
 // s_basic_nwk is the "armed" flag: non-zero means the interview task is
 // waiting for a Basic response from that short address.
 volatile uint16_t s_basic_nwk = 0;
+volatile uint16_t s_sniff_cluster = 0x0000;   // the cluster whose read answer is awaited: Basic, or ssIasZone (C11)
 SemaphoreHandle_t s_basic_sem = nullptr;
 uint8_t           s_basic_buf[128];
 uint8_t           s_basic_len = 0;
@@ -337,6 +339,7 @@ bool read_basic_once(uint16_t nwk, uint8_t ep, uint8_t tsn) {
 
     s_basic_len = 0;
     xSemaphoreTake(s_basic_sem, 0);
+    s_sniff_cluster = 0x0000;
     s_basic_nwk = nwk;              // arm the sniffer before sending
 
     const bool sent = esp_zb_af_send(nwk, ep, 0x0000, frame, sizeof(frame));
@@ -420,6 +423,71 @@ bool read_basic(ZapDevice* work, uint16_t nwk) {
         }
     }
     return false;
+}
+
+// ── IAS zone enrolment (C11, esp_zb_ias_enroll.h) ─────────────────────────
+// One read of iasCieAddr + zoneState through the same sniffer as the Basic read.
+zhc_ias::State read_ias_once(uint16_t nwk, uint8_t ep) {
+    uint8_t frame[8];
+    const size_t n = zhc_zcl::read_ias_state(frame, sizeof(frame), zcl_seq_next());
+    s_basic_len = 0;
+    xSemaphoreTake(s_basic_sem, 0);
+    s_sniff_cluster = 0x0500;
+    s_basic_nwk = nwk;
+    bool got = n && esp_zb_af_send(nwk, ep, 0x0500, frame, n);
+    if (got) {
+        got = false;
+        for (uint32_t waited = 0; waited < kBasicTimeoutMs && !got; waited += kSliceMs) {
+            got = xSemaphoreTake(s_basic_sem, pdMS_TO_TICKS(kSliceMs)) == pdTRUE;
+            if (!got && s_preempt) break;
+        }
+    }
+    s_basic_nwk = 0;
+    s_sniff_cluster = 0x0000;
+    zhc_zcl::IasState st{};
+    if (!got || !zhc_zcl::parse_ias_state(s_basic_buf, s_basic_len, &st)) return zhc_ias::State{false, 0, 0};
+    return zhc_ias::State{true, st.cie, st.zone_state};
+}
+
+// zigbee-herdsman's interview enrolment on every endpoint with an ssIasZone input cluster: a zone sends its Zone
+// Enroll Request only once its CIE address is written, so a sensor with no binding (LPC-V1, ZigUSB_C6) never
+// enrolled. True when an endpoint did not end enrolled (asleep, no answer, never enrolled): the caller hands the
+// device to the repair at its next frame (FIX_CIE), instead of failing the interview as herdsman does.
+bool enroll_ias(const ZapDevice& work, uint64_t ieee, uint16_t nwk) {
+    const uint64_t coord = zigbee_mgr_coordinator_ieee();
+    bool repair = false;
+    for (uint8_t i = 0; i < work.endpoint_count && i < 8; i++) {
+        bool ias = false;
+        for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP && !ias; c++) ias = work.clusters[i][c] == 0x0500;
+        if (!ias) continue;
+        const uint8_t ep = work.endpoints[i];
+        if (!coord) { repair = true; break; }   // no network address yet: the repair writes it later
+        const zhc_ias::Result r = zhc_ias::enroll(coord,
+            [&] { return read_ias_once(nwk, ep); },
+            [&] {
+                uint8_t f[16];
+                const size_t n = zhc_zcl::write_cie_address(f, sizeof(f), zcl_seq_next(), coord);
+                return n && esp_zb_af_send(nwk, ep, 0x0500, f, n);
+            },
+            [&] {
+                uint8_t f[8];
+                const size_t n = zhc_zcl::zone_enroll_response(f, sizeof(f), zcl_seq_next(), zhc_ias::kZoneId);
+                return n && esp_zb_af_send(nwk, ep, 0x0500, f, n);
+            },
+            [](uint32_t ms) {
+                for (uint32_t w = 0; w < ms; w += kSliceMs) {
+                    if (s_preempt) return false;
+                    vTaskDelay(pdMS_TO_TICKS(kSliceMs));
+                }
+                return !s_preempt;
+            });
+        static const char* const kWhat[] = {"already enrolled", "enrolled", "did not enrol",
+                                            "no answer -- enrolled at its next frame", "not sent -- at its next frame"};
+        ESP_LOGI(TAG, "%016llx ep %u IAS zone: %s", (unsigned long long)ieee, ep, kWhat[static_cast<int>(r)]);
+        if (r != zhc_ias::Result::AlreadyEnrolled && r != zhc_ias::Result::Enrolled) repair = true;
+        if (s_preempt) break;
+    }
+    return repair;
 }
 
 // ── The interview ─────────────────────────────────────────────────────────
@@ -526,9 +594,16 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
         work.support_state = static_cast<uint8_t>(SupportState::UNKNOWN);
     }
 
+    // 6. IAS zones: write the CIE address and auto-enroll, as herdsman's interview (C11). Once the device answered
+    //    (it is awake); one that does not end enrolled gets the same at its next frame.
+    const bool ias_repair = have_identity && enroll_ias(work, ieee, nwk);
+
     CommitCtx c{&work, false};
     if (!zigbee_pool_with_device(ieee, commit_fn, &c)) return false;
     if (c.nwk_changed) zigbee_pool_mark_dirty();   // nwk index must be rebuilt
+    if (ias_repair) {
+        zigbee_pool_with_device(ieee, [](ZapDevice* d, void*) { d->flags |= ZAP_DEV_FIX_CIE; }, nullptr);
+    }
     zigbee_pool_snapshot(ieee, &work);             // the merged record: log and persist that
 
     ESP_LOGI(TAG, "interview %016llx nwk 0x%04x: '%s' / '%s' eps=%u iv=%u sup=%u",
@@ -745,14 +820,7 @@ void rejoin_fn(ZapDevice* d, void* ctx) {
     auto* c = static_cast<RejoinCtx*>(ctx);
     c->nwk_changed = (d->nwk_addr != c->nwk);
     c->was_removed = zap_dev_is_removed(d);
-    if (c->was_removed) {
-        // Back after leaving: most likely factory-reset and paired again, so
-        // its bindings and reporting are gone. DONE kept it from being
-        // configured again (review F16). A plain power cycle does not leave,
-        // so it keeps DONE and is not rebound.
-        d->configure_state    = static_cast<uint8_t>(ConfigureState::PENDING);
-        d->configure_attempts = 0;
-    }
+    if (c->was_removed) rejoined_after_leave(d);   // configure again; an IAS zone re-enrolled (C11)
     d->flags      &= static_cast<uint8_t>(~ZAP_DEV_REMOVED);
     d->nwk_addr    = c->nwk;
     if (c->now) d->last_seen = c->now;
@@ -893,7 +961,7 @@ void zb_interview_note_traffic(uint64_t ieee) {
 
 bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t /*src_ep*/,
                            const uint8_t* zcl, uint8_t zcl_len) {
-    if (cluster_id != 0x0000 || !zcl || zcl_len == 0) return false;
+    if (cluster_id != s_sniff_cluster || !zcl || zcl_len == 0) return false;
     if (s_basic_nwk == 0 || s_basic_nwk != nwk) return false;
 
     // Accept Read Attributes Response (0x01) and Report Attributes (0x0A);
@@ -905,7 +973,7 @@ bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t /*src_ep*/
     const uint8_t cmd_idx   = mfg_specific ? 4 : 2;
     if (zcl_len <= cmd_idx) return false;
     const uint8_t cmd = zcl[cmd_idx];
-    if (cmd != 0x01 && cmd != 0x0A) return false;
+    if (cmd != 0x01 && (cmd != 0x0A || cluster_id != 0x0000)) return false;   // ssIasZone: the read's answer only
 
     s_basic_len = (zcl_len > sizeof(s_basic_buf))
                       ? static_cast<uint8_t>(sizeof(s_basic_buf))

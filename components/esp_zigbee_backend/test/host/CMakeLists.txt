@@ -46,6 +46,10 @@ add_test(NAME boot_guard COMMAND boot_guard_tests)
 add_executable(configure_kick_tests test_configure_kick.cpp)
 add_test(NAME configure_kick COMMAND configure_kick_tests)
 
+# C11: IAS zone enrolment at interview, as zigbee-herdsman's (esp_zb_ias_enroll.h).
+add_executable(ias_enroll_tests test_ias_enroll.cpp)
+add_test(NAME ias_enroll COMMAND ias_enroll_tests)
+
 add_executable(tx_track_tests test_tx_track.cpp)
 add_test(NAME tx_track COMMAND tx_track_tests)
 

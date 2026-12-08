@@ -222,10 +222,47 @@ inline bool is_zone_enroll_request(uint16_t cluster, const uint8_t* zcl, size_t 
     return cluster == 0x0500 && parse_header(zcl, len, &h) && h.cluster_specific && h.cmd == 0x01;
 }
 
-// Zone Enroll Response (cmd 0x00): [code 0x00 = success, zone id].
+// Zone Enroll Response (cmd 0x00): [code 0x00 = success, zone id], default response disabled (herdsman's
+// enrollRsp). `tsn`: the request's when it answers one, else the next.
 inline size_t zone_enroll_response(uint8_t* buf, size_t cap, uint8_t tsn, uint8_t zone_id) {
     const uint8_t payload[] = {0x00, zone_id};
-    return cluster_command(buf, cap, tsn, 0x00, payload, sizeof(payload), 0);
+    return cluster_command(buf, cap, tsn, 0x00, payload, sizeof(payload), 0x01);
+}
+
+// zigbee-herdsman's zone id: every enroll response it sends carries 23 (device.ts, auto enroll and the answer to a
+// Zone Enroll Request alike).
+constexpr uint8_t kIasZoneId = 23;
+
+// Read iasCieAddr (0x0010) and zoneState (0x0000) of ssIasZone, as herdsman's interview reads them.
+inline size_t read_ias_state(uint8_t* buf, size_t cap, uint8_t tsn) {
+    static const uint8_t kAttrs[] = {0x10, 0x00, 0x00, 0x00};
+    return read_attributes(buf, cap, tsn, kAttrs, 2, 0);
+}
+
+// Its answer (a Read Attributes Response, records in any order): the CIE address and the zone state, 0 for
+// either when the device did not give it (an unsupported attribute reads as not enrolled). False for any other
+// frame.
+struct IasState { uint64_t cie; uint8_t zone_state; };
+inline bool parse_ias_state(const uint8_t* zcl, size_t len, IasState* out) {
+    Header h;
+    if (!out || !parse_header(zcl, len, &h) || h.cluster_specific || h.cmd != 0x01) return false;
+    *out = IasState{0, 0};
+    size_t p = h.hdr_len;
+    while (p + 3 <= len) {
+        const uint16_t attr = static_cast<uint16_t>(zcl[p] | (zcl[p + 1] << 8));
+        const uint8_t status = zcl[p + 2];
+        p += 3;
+        if (status != 0x00) continue;                 // no type, no value
+        if (p >= len) break;
+        const uint8_t type = zcl[p++];
+        const size_t w = type == 0xF0 ? 8 : (type == 0x30 || type == 0x20 || type == 0x18) ? 1 : 0;
+        if (!w || p + w > len) break;                 // an unknown width: cannot walk on
+        if (attr == 0x0010 && w == 8)
+            for (size_t i = 0; i < 8; i++) out->cie |= static_cast<uint64_t>(zcl[p + i]) << (8 * i);
+        if (attr == 0x0000 && w == 1) out->zone_state = zcl[p];
+        p += w;
+    }
+    return true;
 }
 
 // Write IAS_CIE_Address (attr 0x0010, type 0xF0 IEEE address, little-endian).

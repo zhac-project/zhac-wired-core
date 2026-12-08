@@ -83,6 +83,21 @@ int main() {
         expect("an empty address is filled", live.nwk_addr == 0x1111);
     }
 
+    {   // C11: back after leaving (factory reset, paired again): configured again, and an IAS zone re-enrolled at its
+        // next frame -- its CIE address went with the reset, and the identity is known, so no interview runs.
+        ZapDevice d{};
+        d.endpoint_count = 1; d.endpoints[0] = 1; d.clusters[0][2] = 0x0500;
+        d.configure_state = static_cast<uint8_t>(ConfigureState::DONE); d.configure_attempts = 3;
+        rejoined_after_leave(&d);
+        expect("rejoined after a leave: configure again", d.configure_state == static_cast<uint8_t>(ConfigureState::PENDING) &&
+               d.configure_attempts == 0);
+        expect("  an IAS zone re-enrolled at its next frame", (d.flags & ZAP_DEV_FIX_CIE) != 0);
+        ZapDevice plug{};
+        plug.endpoint_count = 1; plug.endpoints[0] = 1; plug.clusters[0][0] = 0x0006; plug.clusters_out[0][0] = 0x0500;
+        rejoined_after_leave(&plug);
+        expect("  not a device that only sends to IAS (output cluster)", (plug.flags & ZAP_DEV_FIX_CIE) == 0);
+    }
+
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\ninterview merge OK\n", g_fail);
     return g_fail;
 }
