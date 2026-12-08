@@ -25,12 +25,6 @@ void zb_interview_enqueue(uint64_t ieee, uint16_t nwk);
 // queue is full.
 bool zb_interview_trigger(uint64_t ieee);
 
-// Queue a descriptor re-read for a device in the pool (zigbee_configure_queue.h,
-// zigbee_descriptors_reread_queue): sent at once, or held until a sleeping
-// device next transmits (zb_interview_note_traffic). False if the device is
-// unknown or the queue is full.
-bool zb_interview_reread(uint64_t ieee);
-
 // Handle a device announcement. Decides between the rejoin fast path (device
 // already fully interviewed -- just refresh its address) and a full interview.
 // Routers announce on every power cycle, so this is the difference between a
