@@ -61,6 +61,25 @@ int main() {
     expect_eq("width(u32 0x23)",             change_width(0x23), 4);
     expect_eq("width(float32 0x39)",         change_width(0x39), 4);
     expect_eq("width(string 0x42) unsupported", change_width(0x42), 0xFF);
+    // Time of day / date / UTCTime: analog in herdsman's isAnalogDataType, 4 bytes (genTime time).
+    expect_eq("width(ToD 0xE0)",             change_width(0xE0), 4);
+    expect_eq("width(date 0xE1)",            change_width(0xE1), 4);
+    expect_eq("width(UTC 0xE2)",             change_width(0xE2), 4);
+
+    // ── Configure Reporting, UTCTime (genTime time 0x0000): the 4-byte change field follows.
+    {
+        size_t n = configure_report(b, sizeof(b), 0x12, 0x0000, 0xE2,
+                                    /*min=*/60, /*max=*/3600, /*change=*/15,
+                                    /*manu=*/0);
+        expect_bytes("cfg_report genTime time (UTC, 4-byte change)", b, n,
+                     {0x00, 0x12, 0x06,
+                      0x00,               // direction
+                      0x00, 0x00,         // attr 0x0000
+                      0xE2,               // UTC
+                      0x3C, 0x00,         // min 60
+                      0x10, 0x0E,         // max 3600
+                      0x0F, 0x00, 0x00, 0x00});   // change 15
+    }
 
     // ── Configure Reporting, discrete attribute (onOff 0x0000, bool).
     // No reportable-change field at all -- the record ends after max_interval.

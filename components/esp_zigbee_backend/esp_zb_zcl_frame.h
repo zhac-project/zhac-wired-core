@@ -39,6 +39,7 @@ inline uint8_t change_width(uint8_t t) {
         case 0x21: case 0x29: case 0x38: return 2;      // u16, s16, semi-float
         case 0x22: case 0x2A: return 3;                 // u24, s24
         case 0x23: case 0x2B: case 0x39: return 4;      // u32, s32, float32
+        case 0xE0: case 0xE1: case 0xE2: return 4;      // time of day, date, UTCTime (herdsman: analog)
         case 0x24: case 0x2C: return 5;                 // u40, s40
         case 0x25: case 0x2D: return 6;                 // u48, s48 (seMetering energy)
         case 0x26: case 0x2E: return 7;                 // u56, s56
