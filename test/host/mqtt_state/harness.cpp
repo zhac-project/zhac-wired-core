@@ -62,7 +62,11 @@ char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len)
     if (len) *len = p ? g_exposes.size() : 0;
     return p;
 }
-size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t) { return 0; }
+static bool g_gangs_whole = true;   // false: the adapter found no memory for the gang list
+size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t, bool* whole) {
+    if (whole) *whole = g_gangs_whole;
+    return 0;
+}
 bool zhac_adapter_device_offline(uint64_t) { return false; }
 
 #include "slice.inc"
@@ -246,6 +250,20 @@ int main() {
                                     &got);
         expect("exposes over 2 KB: Home Assistant gets them whole", ok && got == g_exposes && got.size() > 2048);
         g_exposes = "[]";
+    }
+
+    // C8 review R5 / N5: a gang list the adapter could not complete (no memory for a datapoint device's
+    // synthesis) makes a partial snapshot, so Home Assistant clears none of the timer entities it lacks.
+    {
+        auto partial = [] {
+            int got = -1;   // -1: not called
+            with_device(kIeee, [](const HaDeviceSnapshot& s, void* c) { *static_cast<int*>(c) = s.partial; }, &got);
+            return got;
+        };
+        expect("a whole snapshot is not partial", partial() == 0);
+        g_gangs_whole = false;
+        expect("the gang list short of memory: partial", partial() == 1);
+        g_gangs_whole = true;
     }
 
     // The availability ping's verdict reaches Home Assistant (research 2026-11-18 B7).

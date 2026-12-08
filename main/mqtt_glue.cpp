@@ -106,16 +106,18 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
         return false;
     }
 
-    // The gangs that get the timer entities. Out of memory: none this time, the device itself still goes out, as a
-    // partial snapshot (round 2026-12-07 C8 fix round 1): Home Assistant keeps the timer entities it has.
+    // The gangs that get the timer entities. Out of memory (this buffer, or the adapter's for a datapoint device's
+    // gang list): none this time, the device itself still goes out, as a partial snapshot (round 2026-12-07 C8 fix
+    // rounds 1-2): Home Assistant keeps the timer entities it has.
     auto* gangs = static_cast<char(*)[ATTR_KEY_MAX]>(
         heap_caps_malloc(kDeviceTimerMaxGangs * ATTR_KEY_MAX, MALLOC_CAP_SPIRAM));
-    const size_t ng = gangs ? device_timer_gangs(ieee, gangs, kDeviceTimerMaxGangs) : 0;
+    bool whole = gangs != nullptr;
+    const size_t ng = gangs ? device_timer_gangs(ieee, gangs, kDeviceTimerMaxGangs, &whole) : 0;
 
     const HaDeviceSnapshot snap{ieee, dev.friendly_name, vendor[0] ? vendor : dev.manufacturer_name,
                                 model[0] ? model : dev.model_id, exposes, attrs,
                                 ha_battery_powered(dev.power_source), zhac_adapter_device_offline(ieee),
-                                gangs, ng, /*partial=*/!gangs};
+                                gangs, ng, /*partial=*/!whole};
     cb(snap, ctx);
     heap_caps_free(gangs);
     heap_caps_free(exposes);

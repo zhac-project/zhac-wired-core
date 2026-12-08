@@ -20,5 +20,6 @@ void device_timer_start(void);   // subscribe to reports, leaves and rejoins, st
 // with rejoin) drops only its Ons; its Offs stay and fire (R19).
 void device_timer_forget(uint64_t ieee);
 // The device's on/off gangs that take timers ("state", "state_l1", ...); 0 for a battery, local or
-// unknown device. May allocate a few KB for a Tuya datapoint device.
-size_t device_timer_gangs(uint64_t ieee, char (*out)[ATTR_KEY_MAX], size_t max);
+// unknown device. May allocate a few KB for a Tuya datapoint device; `whole`, when given, turns false when
+// that found no memory: the list then lacks gangs (C8 review R5, zhac_adapter_onoff_gangs).
+size_t device_timer_gangs(uint64_t ieee, char (*out)[ATTR_KEY_MAX], size_t max, bool* whole = nullptr);

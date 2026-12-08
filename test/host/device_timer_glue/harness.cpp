@@ -185,8 +185,10 @@ ZapDevice* pool_find_by_ieee(uint64_t ieee) {
     return it == h::pool.end() ? nullptr : &it->second;
 }
 // The definitions' gangs, by model: a plug, a 2-gang switch, and one whose second gang is too long for its keys.
+static bool g_gangs_no_memory = false;   // the adapter's datapoint synthesis found no memory (C8 review R5)
 size_t zhac_adapter_onoff_gangs(uint64_t, const char* model, const char*, char (*out)[ATTR_KEY_MAX], size_t max) {
     OUTSIDE_LOCK("zhac_adapter_onoff_gangs");
+    if (g_gangs_no_memory) return ZHAC_ADAPTER_NO_MEMORY;
     std::vector<const char*> g;
     if (!std::strcmp(model, "plug")) g = {"state"};
     else if (!std::strcmp(model, "2gang")) g = {"state_l1", "state_l2"};
@@ -324,6 +326,13 @@ static void glue_unknown_gang_no_converter() {
           "only the gang whose keys fit");
     CHECK(h::trace.empty(), "nothing sent");
     CHECK(device_timer_gangs(TWO, g, kDeviceTimerMaxGangs) == 2, "the 2-gang's two gangs");
+    // C8 review R5: the adapter out of memory for the gang list is no gangs, and says so to a caller that asks.
+    bool whole = false;
+    CHECK(device_timer_gangs(TWO, g, kDeviceTimerMaxGangs, &whole) == 2 && whole, "a whole gang list says so");
+    g_gangs_no_memory = true;
+    CHECK(device_timer_gangs(TWO, g, kDeviceTimerMaxGangs, &whole) == 0 && !whole,
+          "no memory for the gang list: none, and not whole");
+    g_gangs_no_memory = false;
     CHECK(write(h::LONG, "off_in_short_override", device_cmd_int(5)) == DEVCMD_OK, "a long label that fits");
     // M5.2: cancelling a pending timer needs no gangs; a changed definition (or a failed allocation) must not keep
     // an on waiting.

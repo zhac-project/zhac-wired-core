@@ -338,7 +338,8 @@ void device_timer_forget(uint64_t ieee) {
     s_core.forget(ieee);
 }
 
-size_t device_timer_gangs(uint64_t ieee, char (*out)[ATTR_KEY_MAX], size_t max) {
+size_t device_timer_gangs(uint64_t ieee, char (*out)[ATTR_KEY_MAX], size_t max, bool* whole) {
+    if (whole) *whole = true;
     char model[sizeof(ZapDevice::model_id)], manu[sizeof(ZapDevice::manufacturer_name)];
     zigbee_pool_lock();
     const ZapDevice* d = pool_find_by_ieee(ieee);
@@ -350,6 +351,10 @@ size_t device_timer_gangs(uint64_t ieee, char (*out)[ATTR_KEY_MAX], size_t max) 
     zigbee_pool_unlock();
     if (!ok) return 0;
     const size_t n = zhac_adapter_onoff_gangs(ieee, model, manu, out, max);
+    if (n == ZHAC_ADAPTER_NO_MEMORY) {   // no gangs this time, and the caller may know why (C8 review R5)
+        if (whole) *whole = false;
+        return 0;
+    }
     // M1.4: a gang whose longest key (off_at_<label>, one longer than the gang) would not fit the timer store's
     // keys (dtimer::kTimerKeyMax, as before the z2m-parity widening) is none.
     size_t k = 0;

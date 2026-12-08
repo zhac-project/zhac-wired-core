@@ -63,7 +63,7 @@ char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len)
     *len = p ? g_exposes.size() : 0;
     return p;
 }
-size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t) { return 0; }
+size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t, bool*) { return 0; }
 
 static std::string key_of(int i) {   // 47 characters, all different
     char k[ATTR_KEY_MAX];
