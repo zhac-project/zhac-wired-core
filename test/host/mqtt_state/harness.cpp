@@ -45,7 +45,27 @@ bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool
 static bool g_discovery = false;
 bool ha_bridge_enabled() { return g_discovery; }
 static int g_removed = 0;
-void ha_bridge_publish_state(uint64_t, const char*, const char*) {}
+static std::vector<std::pair<std::string, std::string>> g_ha_states;   // key, value JSON
+void ha_bridge_publish_state(uint64_t, const char* key, const char* v) { g_ha_states.push_back({key, v}); }
+// Long texts (C10): a marker in the slot, the text in g_long by key (device_shadow_text's contract).
+#include <map>
+static std::map<std::string, std::string> g_long;
+bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowText* out) {
+    const size_t n = strnlen(str_val, ATTR_STR_MAX);
+    if (n == kZclLongMarkLen && str_val[0] == kZclLongMark) {
+        auto it = g_long.find(key);
+        if (it == g_long.end()) return false;
+        out->owned = strdup(it->second.c_str());
+        out->s = out->owned;
+        out->len = it->second.size();
+        return true;
+    }
+    std::memcpy(out->small, str_val, n);
+    out->small[n] = '\0';
+    out->s = out->small;
+    out->len = n;
+    return true;
+}
 void ha_bridge_device_removed(uint64_t) { g_removed++; }
 static int      g_online_calls = 0;
 static uint64_t g_online_ieee  = 0;
@@ -264,6 +284,39 @@ int main() {
         g_gangs_whole = false;
         expect("the gang list short of memory: partial", partial() == 1);
         g_gangs_whole = true;
+    }
+
+    // C10: a long text (its slot and its event hold the marker) goes out whole -- in the retained state, to Home
+    // Assistant, and in the snapshot's attributes; one whose text is gone is left out, never its marker.
+    {
+        const std::vector<ShadowAttr> keep = g_shadow;
+        const std::string zones = "[{\"zone_id\":1,\"name\":\"" + std::string(700, 'z') + "\"}]";
+        g_long["native_zones"] = zones;
+        char mark[16];
+        std::snprintf(mark, sizeof(mark), "%c%08x", kZclLongMark, 0xc0ffee11u);
+        g_shadow = {attr("native_zones", VAL_STR, 0, mark), attr("history", VAL_STR, 0, mark), attr("battery", VAL_INT, 70)};
+        g_pubs.clear();
+        g_ha_states.clear();
+        on_attr(report("native_zones", VAL_STR, 0, false, mark));
+        JsonDocument d = g_pubs.size() == 1 ? parse(g_pubs[0]) : JsonDocument{};
+        expect("a 700+ byte text in the retained state whole", d["attrs"]["native_zones"] == zones);
+        expect("  a text that is gone left out", !d["attrs"]["history"].is<const char*>() && d["attrs"]["battery"] == 70);
+        JsonDocument hv;
+        expect("  and to Home Assistant as its JSON string",
+               g_ha_states.size() == 1 && g_ha_states[0].first == "native_zones" &&
+                   !deserializeJson(hv, g_ha_states[0].second) && hv.as<std::string>() == zones);
+        g_pubs.clear();
+        g_ha_states.clear();
+        on_attr(report("history", VAL_STR, 0, false, mark));
+        expect("  a gone text's own report: nothing for that key, the state still goes", g_ha_states.empty() &&
+                                                                                      g_pubs.size() == 1);
+        std::string attrs_json;
+        with_device(kIeee, [](const HaDeviceSnapshot& s, void* c) { *static_cast<std::string*>(c) = s.attrs ? s.attrs : ""; },
+                    &attrs_json);
+        JsonDocument a;
+        expect("  and in Home Assistant's snapshot attributes",
+               !deserializeJson(a, attrs_json) && a["native_zones"] == zones && !a["history"].is<const char*>());
+        g_shadow = keep;
     }
 
     // The availability ping's verdict reaches Home Assistant (research 2026-11-18 B7).

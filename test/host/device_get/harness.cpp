@@ -48,6 +48,25 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
     std::memcpy(out, g_attrs.data(), g_attrs.size() * sizeof(ShadowAttr));
     return out;
 }
+// Long texts (C10): a marker in the slot, the text in g_long by key (device_shadow_text's contract).
+#include <map>
+static std::map<std::string, std::string> g_long;
+bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowText* out) {
+    const size_t n = strnlen(str_val, ATTR_STR_MAX);
+    if (n == kZclLongMarkLen && str_val[0] == kZclLongMark) {
+        auto it = g_long.find(key);
+        if (it == g_long.end()) return false;
+        out->owned = strdup(it->second.c_str());
+        out->s = out->owned;
+        out->len = it->second.size();
+        return true;
+    }
+    std::memcpy(out->small, str_val, n);
+    out->small[n] = '\0';
+    out->s = out->small;
+    out->len = n;
+    return true;
+}
 bool device_shadow_get_config(uint64_t, DeviceConfig*) { return false; }
 uint16_t device_shadow_get_no_occupancy_since(uint64_t) { return 0; }
 uint16_t device_shadow_get_transition_ds(uint64_t) { return 0xFFFF; }
@@ -117,6 +136,28 @@ int main() {
               "exposes of 5 KB: all 60 rows on the page");
         std::printf("exposes on the page: %zu bytes\n", g_exposes.size());
         g_exposes = "[]";
+    }
+
+    // C10: a long text (its slot holds the marker) on the page whole; one whose text is gone, left out.
+    {
+        const std::vector<ShadowAttr> keep = g_attrs;
+        g_attrs.clear();
+        const std::string zones = "[" + std::string(900, 'z') + "]";
+        g_long["native_zones"] = zones;
+        for (const char* k : {"native_zones", "history"}) {
+            ShadowAttr a{};
+            std::snprintf(a.key, sizeof(a.key), "%s", k);
+            a.val_type = VAL_STR;
+            std::snprintf(a.str_val, sizeof(a.str_val), "%c%08x", kZclLongMark, 0x1234abcdu);
+            g_attrs.push_back(a);
+        }
+        const std::string r = get();
+        JsonDocument d;
+        const bool parsed = !deserializeJson(d, r);
+        CHECK(parsed && d["data"]["attrs"]["native_zones"] == zones, "a 902-byte text on the page whole");
+        CHECK(parsed && !d["data"]["attrs"]["history"].is<const char*>() && d["data"]["attrs"].size() == 1,
+              "  a text that is gone: left out, never its marker");
+        g_attrs = keep;
     }
 
     // Out of memory: an error, never a cut document.

@@ -737,7 +737,11 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
         switch (sa[j].val_type) {
             case VAL_INT:
             case VAL_BOOL: attrs[sa[j].key] = sa[j].int_val; break;
-            case VAL_STR: { char sv[ATTR_STR_MAX + 1] = {}; memcpy(sv, sa[j].str_val, ATTR_STR_MAX); attrs[sa[j].key] = sv; break; }   // str_val need not end in NUL
+            case VAL_STR: {   // a long text whole (C10); one whose text is gone is left out
+                ShadowText t;
+                if (device_shadow_text(dev->ieee_addr, sa[j].key, sa[j].str_val, &t)) attrs[sa[j].key] = t.s;
+                break;
+            }
             // Floats are stored x100; divide at the JSON boundary, as
             // hap_json does for the dual-chip build. Dropping them here
             // blanked temperature, humidity, power... on the detail page.
@@ -845,6 +849,7 @@ static void cmd_device_delete(int fd, uint32_t id, JsonDocument& doc) {
 //   bool   → zhac_adapter_send_bool
 //   uint   → zhac_adapter_send_uint
 //   string → zhac_adapter_send_string
+//   object / array → its JSON text, as a string (z2m composite writes; C10)
 // An optional args.transition (seconds, 0..6553.4) is the command's fade (z2m
 // `transition`); without it the device's own `transition` option applies.
 //
@@ -859,7 +864,8 @@ bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v,
     const char* e = nullptr;
     const char** err_out = err ? err : &e;
     DevCmdValue val;
-    if (!device_cmd_value_from_json(v, &val)) {
+    DevCmdText  text;   // an object or array value goes to the converter as its JSON text (C10)
+    if (!device_cmd_value_from_json(v, &val, &text)) {
         *err_out = device_cmd_result_str(DEVCMD_BAD_VALUE);
         return false;
     }
@@ -2196,15 +2202,14 @@ static void on_zcl_attr(const Event& e) {
     snprintf(ieee_s, sizeof(ieee_s), "0x%016" PRIX64, z.ieee);
     d["ieee"]     = ieee_s;
     d["key"]      = z.key;
-    // str_val need not end in NUL (ATTR_STR_MAX bytes exactly): handed to
-    // ArduinoJson as-is it read on into the stack, and the value on the wire
-    // became the previous push's own JSON text.
-    char sval[ATTR_STR_MAX + 1] = {};
-    if (z.val_type == VAL_STR) memcpy(sval, z.str_val, ATTR_STR_MAX);
+    // str_val need not end in NUL (ATTR_STR_MAX bytes exactly): device_shadow_text
+    // stops there, and gives a long text whole (C10) -- or nothing, then no push.
+    ShadowText sval;
+    if (z.val_type == VAL_STR && !device_shadow_text(z.ieee, z.key, z.str_val, &sval)) return;
     switch (z.val_type) {
         case VAL_INT:
         case VAL_BOOL:  d["value"] = z.int_val; break;
-        case VAL_STR:   d["value"] = sval; break;
+        case VAL_STR:   d["value"] = sval.s; break;
         case VAL_FLOAT: d["value"] = static_cast<float>(z.int_val) / 100.0f; break;  // stored x100
         default: break;
     }
@@ -2215,11 +2220,17 @@ static void on_zcl_attr(const Event& e) {
     // The web UI takes this as the device's "last seen". Left out while the
     // clock is unset, so the UI keeps the value it has.
     if (const uint32_t t = esp_zigbee_backend_wall_clock_s()) d["ts"] = t;
-    char buf[512];   // a 47-character key and a 95-byte text with room for escapes
-    const size_t n = serializeJson(d, buf, sizeof(buf));
-    if (n == 0 || n >= sizeof(buf)) return;        // truncated JSON helps nobody
+    // A 47-character key and a 95-byte text with room for escapes on the stack; a long text (up to 1023 bytes,
+    // escapes doubling it) in PSRAM sized to it, not on the event bus pump's stack.
+    char small[512];
+    const size_t need = measureJson(d) + 1;
+    char* buf = need <= sizeof(small) ? small : static_cast<char*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
+    if (!buf) return;
+    const size_t cap = need <= sizeof(small) ? sizeof(small) : need;
+    const size_t n = serializeJson(d, buf, cap);
     // A keypad PIN reaches the hub page with its press, never the cloud: it disarms the alarm.
-    push_event("attr.changed", buf, n, !zcl_attr_key_is_secret(z.key));
+    if (n > 0 && n < cap) push_event("attr.changed", buf, n, !zcl_attr_key_is_secret(z.key));   // never cut JSON
+    if (buf != small) heap_caps_free(buf);
 }
 
 static void on_device_join(const Event& e) {

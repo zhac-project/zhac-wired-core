@@ -126,7 +126,11 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
             switch (sa[j].val_type) {
                 case VAL_INT:
                 case VAL_BOOL: attrs[sa[j].key] = sa[j].int_val; break;
-                case VAL_STR: { char sv[ATTR_STR_MAX + 1] = {}; memcpy(sv, sa[j].str_val, ATTR_STR_MAX); attrs[sa[j].key] = sv; break; }   // str_val need not end in NUL
+                case VAL_STR: {   // a long text whole (C10); one whose text is gone is left out
+                    ShadowText t;
+                    if (device_shadow_text(d.ieee_addr, sa[j].key, sa[j].str_val, &t)) attrs[sa[j].key] = t.s;
+                    break;
+                }
                 // Decimals are stored x100 (zcl_attribute.h); the WS list divides,
                 // this one did not, so REST showed 2150 for 21.5.
                 case VAL_FLOAT: attrs[sa[j].key] = static_cast<float>(sa[j].int_val) / 100.0f; break;
@@ -303,8 +307,12 @@ static esp_err_t handle_permit_join(httpd_req_t* req) {
 // color_temp, …) accept their full range. `transition` is a light's fade for
 // this command in seconds (0..6553.4); without it the device's option applies.
 static esp_err_t handle_device_state(httpd_req_t* req) {
-    char buf[256];
-    int n = http_read_body(req, buf, sizeof(buf));
+    // A value up to ZHAC_TEXT_MAX - 1 bytes (a schedule, an object as JSON text; C10), its escapes doubling it,
+    // with the rest of the body: in PSRAM, not on the httpd task's stack.
+    constexpr size_t kBodyCap = 2 * ZHAC_TEXT_MAX + 256;
+    struct Body { char* p; ~Body() { heap_caps_free(p); } } body{static_cast<char*>(heap_caps_malloc(kBodyCap, MALLOC_CAP_SPIRAM))};
+    char* buf = body.p;
+    int n = buf ? http_read_body(req, buf, kBodyCap) : -1;
     if (n <= 0) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body");
         return ESP_FAIL;
@@ -331,7 +339,8 @@ static esp_err_t handle_device_state(httpd_req_t* req) {
     // One attribute-set path for every transport (device_cmd): pool snapshot,
     // value dispatch, optimistic shadow and the result words live there.
     DevCmdValue val;
-    if (!device_cmd_value_from_json(doc["value"], &val)) {
+    DevCmdText  text;   // an object or array value goes to the converter as its JSON text (C10)
+    if (!device_cmd_value_from_json(doc["value"], &val, &text)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, device_cmd_result_str(DEVCMD_BAD_VALUE));
         return ESP_FAIL;
     }

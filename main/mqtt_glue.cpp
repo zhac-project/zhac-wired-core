@@ -55,16 +55,18 @@ bool value_json(uint8_t type, int32_t int_val, const char* str_val, char* out, s
 
 // The shadow's values as members of `obj`, without "_" bookkeeping keys and,
 // with `state_only`, without what a retained state must not hold: secrets and
-// the momentary action (ha::state_retained).
-void add_attrs(JsonObject obj, const ShadowAttr* sa, uint8_t n, bool state_only) {
+// the momentary action (ha::state_retained). A text whole, a long one too (C10;
+// one whose text is gone is left out).
+void add_attrs(JsonObject obj, uint64_t ieee, const ShadowAttr* sa, uint8_t n, bool state_only) {
     for (uint8_t j = 0; j < n; j++) {
-        char v[2 * ATTR_STR_MAX + 8];                  // a text of up to 95 bytes as JSON, escapes doubling it
-        char s[ATTR_STR_MAX + 1] = {};                 // str_val need not end in NUL
-        if (sa[j].val_type == VAL_STR) memcpy(s, sa[j].str_val, ATTR_STR_MAX);
-        if (sa[j].key[0] == '_' || (state_only && !ha::state_retained(sa[j].key)) ||
-            !value_json(sa[j].val_type, sa[j].int_val, s, v, sizeof(v)))
+        if (sa[j].key[0] == '_' || (state_only && !ha::state_retained(sa[j].key))) continue;
+        if (sa[j].val_type == VAL_STR) {
+            ShadowText t;
+            if (device_shadow_text(ieee, sa[j].key, sa[j].str_val, &t)) obj[sa[j].key] = t.s;
             continue;
-        obj[sa[j].key] = serialized(v);
+        }
+        char v[32];                                    // a number: "-21474836.48" at most
+        if (value_json(sa[j].val_type, sa[j].int_val, nullptr, v, sizeof(v))) obj[sa[j].key] = serialized(v);
     }
 }
 
@@ -95,7 +97,7 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     uint8_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(ieee, &nsa);   // PSRAM: every key, not a stack array
     JsonDocument a(psram_json());                            // up to 255 keys, ~40 KB: not internal RAM
-    add_attrs(a.to<JsonObject>(), sa, nsa, false);           // keeps pointers to sa's keys: freed after
+    add_attrs(a.to<JsonObject>(), ieee, sa, nsa, false);     // keeps pointers to sa's keys: freed after
     char* attrs = nullptr;
     const size_t alen = json_out(a, &attrs);
     free(sa);
@@ -172,7 +174,7 @@ size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint8_t n, const char* ke
     snprintf(id, sizeof(id), "0x%016llX", (unsigned long long)ieee);
     d["ieee"] = id;
     JsonObject a = d["attrs"].to<JsonObject>();
-    add_attrs(a, sa, n, true);
+    add_attrs(a, ieee, sa, n, true);
     if (key) a[key] = serialized(val);
     return json_out(d, out);
 }
@@ -201,10 +203,20 @@ void publish_state(uint64_t ieee, const char* key, const char* val, bool retain)
 // the broker never replays it.
 void on_attr(const Event& e) {
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
-    char v[2 * ATTR_STR_MAX + 8];   // a text of up to 95 bytes as JSON, escapes doubling it
-    char s[ATTR_STR_MAX + 1] = {};
-    if (z.val_type == VAL_STR) memcpy(s, z.str_val, ATTR_STR_MAX);
-    const bool have = value_json(z.val_type, z.int_val, s, v, sizeof(v));
+    // A text as JSON, escapes doubling it: up to 95 bytes on the stack, a long one (C10, up to 1023; a control
+    // character takes 6) in PSRAM, not on the event bus pump's stack. A long text that is gone: nothing for its key,
+    // the state still goes.
+    ShadowText s;
+    const bool text_ok = z.val_type != VAL_STR || device_shadow_text(z.ieee, z.key, z.str_val, &s);
+    char small[2 * ATTR_STR_MAX + 8];
+    struct Big { char* p; ~Big() { heap_caps_free(p); } } big{nullptr};
+    char*  v   = small;
+    size_t cap = sizeof(small);
+    if (z.val_type == VAL_STR && s.len >= ATTR_STR_MAX) {
+        cap = 6 * s.len + 8;
+        v = big.p = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
+    }
+    const bool have = text_ok && v && value_json(z.val_type, z.int_val, s.s, v, cap);
     if (have) ha_bridge_publish_state(z.ieee, z.key, v);   // Home Assistant topics, only while discovery is on
     if (!mqtt_gw_is_connected()) return;
     if (have && z.key[0] != '_' && !ha::state_retained(z.key)) publish_state(z.ieee, z.key, v, false);
