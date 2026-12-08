@@ -20,6 +20,7 @@ contents become the release-tag annotation at `just release`.
 
 - **One set message of several keys** (SLS round W6-T2; zhac-components `device_cmd_set_json`). REST `POST /api/device/attr/set` and WebSocket `device.attr.set` take `values: {key: value, ...}` instead of `key` / `value`; MQTT takes z2m's device topic `<root>/devices/<IEEE>/set` with a JSON object (`transition` in it is the fade). The keys reach the converters together (Hue gradient + gradient_style is one frame) and a converter's extra frames go out with it. The answer is the first key that failed.
   - **Fix round 1:** the MQTT device topic also takes z2m's plain words (`ON`, `OFF`, `TOGGLE`, …) as `{"state": word}`; a state OFF with a brightness only turns the light off. The console logs the stack high-water of the tasks the set path runs on (TaskEventBus and rule_cron, 10 KB; dtimer and alarm, 8 KB) once a minute when one drops 64 B; TaskEventBus is 10 KB now (+2 KB internal RAM on the P4).
+  - **Phase C:** REST `POST /api/device_state` (and `/api/device/attr/set`) answers 503 (not 500) when the hub had no memory for the message (`DEVCMD_NO_MEMORY`, nothing sent): try again. With zhac-components / embedded-zhc phase C, `{state: "ON", brightness}` to a generic light is one frame, and the level is mirrored as z2m publishes it.
 - **Devices with up to 320 keys** (Danfoss Icon2: 276): the device page, the REST list, MQTT state and Home Assistant attributes carry all of them.
 
 ### Changed

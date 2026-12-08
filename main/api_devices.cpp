@@ -341,9 +341,13 @@ static esp_err_t handle_device_state(httpd_req_t* req) {
     if (r == DEVCMD_BAD_COLOUR || r == DEVCMD_BAD_VALUE || r == DEVCMD_BAD_ARGS || r == DEVCMD_TIMER_ORDER ||
         r == DEVCMD_TOO_LONG) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, device_cmd_result_str(r)); return ESP_FAIL; }
     // A conflict with the hub's own state: no room for one more timer, or for one more kept value (the shadow's
-    // table full, DEVCMD_NOT_KEPT; C10 review M9). No HTTPD_409 in httpd_err_code_t: the same reply by hand.
-    if (r == DEVCMD_TIMER_FULL || r == DEVCMD_NOT_KEPT) {
-        httpd_resp_set_status(req, "409 Conflict");
+    // table full, DEVCMD_NOT_KEPT; C10 review M9): 409. The hub out of memory for the message (DEVCMD_NO_MEMORY,
+    // nothing sent; W6-T2): 503, try again. Neither is in httpd_err_code_t: the same reply by hand.
+    const char* const status = (r == DEVCMD_TIMER_FULL || r == DEVCMD_NOT_KEPT) ? "409 Conflict"
+                             : r == DEVCMD_NO_MEMORY                          ? "503 Service Unavailable"
+                                                                             : nullptr;
+    if (status) {
+        httpd_resp_set_status(req, status);
         httpd_resp_set_type(req, HTTPD_TYPE_TEXT);
         httpd_resp_sendstr(req, device_cmd_result_str(r));
         return ESP_FAIL;
