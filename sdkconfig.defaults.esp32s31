@@ -123,3 +123,13 @@ CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY=y
 CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
 CONFIG_MQTT_BUFFERS_ON_EXTERNAL_MEMORY=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# NVS keeps, for as long as a partition is mounted, a Page object per flash
+# page (84 B) and 128-byte hash-list blocks for the items on each page. malloc
+# put everything under 4 KB (SPIRAM_MALLOC_ALWAYSINTERNAL) in internal RAM:
+# the nvs and zb_storage page arrays (1.3 + 2.7 KB) and every hash-list block,
+# about 136 B per 29 items of the device store, the shadow cache and
+# ha_bridge's discovery lists (round 2026-12-07 C8 fix round 1, review M1).
+# In PSRAM instead. Safe: the firmware runs from PSRAM, so a flash operation
+# leaves the cache on, and esp_flash_read / esp_flash_write copy a buffer
+# outside DRAM through an internal one outside the cache-off window anyway.
+CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y

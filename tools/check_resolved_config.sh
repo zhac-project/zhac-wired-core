@@ -86,6 +86,8 @@ if [ "$TARGET" = "esp32s31" ]; then
     # the board in a reset loop after an unrelated change.
     expect CONFIG_SPIRAM_XIP_FROM_PSRAM y \
         "Required whenever any .bss lives in PSRAM on this SoC -- see main/psram_bss.lf."
+    expect CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM y \
+        "NVS's page objects and hash lists in PSRAM, not internal RAM (round 2026-12-07 C8 fix round 1). An old local sdkconfig keeps them internal: delete it so sdkconfig.defaults.esp32s31 applies."
     expect CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY y \
         "Opens app.lf's extram_bss branch; without it main/psram_bss.lf silently does nothing and Ethernet dies for want of DMA descriptors."
     expect CONFIG_ZB_RADIO_NATIVE y "S31 has its own 802.15.4; the RCP path is the P4 configuration."
