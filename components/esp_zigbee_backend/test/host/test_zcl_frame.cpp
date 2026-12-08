@@ -245,6 +245,30 @@ int main() {
         const uint8_t other[] = {0x18, 0x45, 0x0A, 0x00, 0x00, 0x30, 0x01};   // a report, not the answer
         expect_eq("ias state: a report is not the read's answer", parse_ias_state(other, sizeof(other), &st), false);
     }
+    {   // The interview's read sniffer (C11 fix round 1, M-1): which frame answers the armed read.
+        const Sniff ias{0x1234, 0x0500, 2, 0x42};
+        const uint8_t rsp[] = {0x18, 0x42, 0x01, 0x00, 0x00, 0x00, 0x30, 0x01};
+        expect_eq("sniff: the IAS read's answer", sniff_accepts(ias, 0x1234, 0x0500, 2, rsp, sizeof(rsp)), true);
+        expect_eq("sniff: not armed", sniff_accepts(Sniff{0, 0x0500, 2, 0x42}, 0x1234, 0x0500, 2, rsp, sizeof(rsp)), false);
+        expect_eq("sniff: another device", sniff_accepts(ias, 0x9999, 0x0500, 2, rsp, sizeof(rsp)), false);
+        expect_eq("sniff: another cluster", sniff_accepts(ias, 0x1234, 0x0001, 2, rsp, sizeof(rsp)), false);
+        expect_eq("sniff: another endpoint's answer", sniff_accepts(ias, 0x1234, 0x0500, 1, rsp, sizeof(rsp)), false);
+        const uint8_t late[] = {0x18, 0x41, 0x01, 0x00, 0x00, 0x00, 0x30, 0x01};
+        expect_eq("sniff: a late answer to an earlier read (TSN)", sniff_accepts(ias, 0x1234, 0x0500, 2, late, sizeof(late)), false);
+        const uint8_t report[] = {0x18, 0x42, 0x0A, 0x02, 0x00, 0x19, 0x01, 0x00};
+        expect_eq("sniff: an IAS report", sniff_accepts(ias, 0x1234, 0x0500, 2, report, sizeof(report)), false);
+        const uint8_t enroll_req[] = {0x19, 0x42, 0x01, 0x15, 0x00, 0x00, 0x00};
+        expect_eq("sniff: a Zone Enroll Request (cluster-specific 0x01)",
+                  sniff_accepts(ias, 0x1234, 0x0500, 2, enroll_req, sizeof(enroll_req)), false);
+        const Sniff basic{0x1234, 0x0000, 1, 0x10};
+        const uint8_t basic_rsp[] = {0x18, 0x10, 0x01, 0x05, 0x00, 0x00, 0x42, 0x01, 'X'};
+        const uint8_t basic_rep[] = {0x18, 0x77, 0x0A, 0x05, 0x00, 0x42, 0x01, 'X'};
+        expect_eq("sniff: Basic read answer", sniff_accepts(basic, 0x1234, 0x0000, 1, basic_rsp, sizeof(basic_rsp)), true);
+        expect_eq("sniff: Basic report (identity from any endpoint and TSN)",
+                  sniff_accepts(basic, 0x1234, 0x0000, 3, basic_rep, sizeof(basic_rep)), true);
+        const uint8_t basic_cs[] = {0x19, 0x10, 0x01, 0x00};
+        expect_eq("sniff: Basic cluster-specific frame", sniff_accepts(basic, 0x1234, 0x0000, 1, basic_cs, sizeof(basic_cs)), false);
+    }
     // ── Get Group Membership Response body: capacity | count | ids (LE)
     {
         uint16_t ids[4]; uint8_t cnt = 99;

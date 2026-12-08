@@ -27,6 +27,7 @@
 #include "esp_zigbee_backend.h"
 #include "esp_zb_boot_guard.h"
 #include "esp_zb_configure_kick.h"
+#include "esp_zb_ias_enroll.h"
 #include "esp_zb_bcast_budget.h"
 #include "esp_zb_send_retry.h"
 #include "esp_zb_tx_track.h"
@@ -1039,30 +1040,32 @@ uint64_t esp_zb_stale_bind_target() { return s_stale_bind_target.load(); }
 
 // The parts of that repair that need the device awake, as it is now (a frame
 // just came from it). FIX_CIE: write IAS_CIE_Address, then an unsolicited
-// enroll response, as zigbee-herdsman does at interview (also set by the
-// interview for an IAS zone that did not end enrolled, C11). FIX_BINDS ends once
-// configure has run (the stale binds go in cfg_bind). Runs on the stack task:
-// the sends never wait, and `dev` (the caller's copy) is reused for the save,
-// because this frame path has little stack to spare (review ZR-04).
+// enroll response, to every IAS zone endpoint, as zigbee-herdsman does at
+// interview (also set by the interview for a zone that did not end enrolled,
+// for a device with no identity yet, and on a rejoin after a leave, C11).
+// FIX_BINDS ends once configure has run (the stale binds go in cfg_bind). Runs
+// on the stack task: the sends never wait, and `dev` (the caller's copy) is
+// reused for the save, because this frame path has little stack to spare
+// (review ZR-04).
 static void coordinator_repair_on_frame(uint64_t ieee, uint16_t nwk, ZapDevice& dev) {
     uint8_t clear = 0;
     if (dev.flags & ZAP_DEV_FIX_CIE) {
-        uint8_t ep = 0;
-        for (uint8_t e = 0; e < dev.endpoint_count && e < 8 && !ep; e++)
-            for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP && !ep; c++)
-                if (dev.clusters[e][c] == 0x0500) ep = dev.endpoints[e];
         const uint64_t coord = s_coord_ieee.load();
-        uint8_t f[16];
-        const size_t n = (ep && coord) ? zhc_zcl::write_cie_address(f, sizeof(f), zcl_seq_next(), coord) : 0;
-        if (!ep) {
-            clear |= ZAP_DEV_FIX_CIE;                       // no IAS endpoint after all
-        } else if (n && esp_zb_af_send(nwk, ep, 0x0500, f, n)) {
-            const size_t m = zhc_zcl::zone_enroll_response(f, sizeof(f), zcl_seq_next(), zhc_zcl::kIasZoneId);
-            esp_zb_af_send(nwk, ep, 0x0500, f, m);
-            clear |= ZAP_DEV_FIX_CIE;
-            ESP_LOGI(TAG, "%016llx: IAS CIE address set to %016llx", (unsigned long long)ieee,
+        const zhc_ias::Repair r = zhc_ias::repair_cie(dev,
+            [&](uint8_t ep) {
+                uint8_t f[16];
+                const size_t n = coord ? zhc_zcl::write_cie_address(f, sizeof(f), zcl_seq_next(), coord) : 0;
+                return n && esp_zb_af_send(nwk, ep, 0x0500, f, n);
+            },
+            [&](uint8_t ep) {
+                uint8_t f[8];
+                const size_t n = zhc_zcl::zone_enroll_response(f, sizeof(f), zcl_seq_next(), zhc_zcl::kIasZoneId);
+                return n && esp_zb_af_send(nwk, ep, 0x0500, f, n);
+            });
+        if (r != zhc_ias::Repair::Retry) clear |= ZAP_DEV_FIX_CIE;   // done, or no IAS endpoint after all
+        if (r == zhc_ias::Repair::Done)
+            ESP_LOGI(TAG, "%016llx: IAS CIE address set to %016llx on every zone", (unsigned long long)ieee,
                      (unsigned long long)coord);
-        }
     }
     if ((dev.flags & ZAP_DEV_FIX_BINDS) &&
         dev.configure_state == static_cast<uint8_t>(ConfigureState::DONE)) clear |= ZAP_DEV_FIX_BINDS;

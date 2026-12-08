@@ -239,6 +239,20 @@ inline size_t read_ias_state(uint8_t* buf, size_t cap, uint8_t tsn) {
     return read_attributes(buf, cap, tsn, kAttrs, 2, 0);
 }
 
+// The interview's read sniffer (esp_zb_interview.cpp): whether a frame from `nwk` answers the armed read. Basic: a
+// Read Attributes Response or a Report from any endpoint (both carry the identity). ssIasZone: only the Read
+// Attributes Response to this read (its TSN, from its endpoint), so a late answer to an earlier endpoint's read, a
+// report or a Zone Enroll Request (cluster-specific 0x01) is never taken for it. Profile-wide frames only.
+struct Sniff { uint16_t nwk; uint16_t cluster; uint8_t ep; uint8_t tsn; };   // nwk 0 = not armed
+inline bool sniff_accepts(const Sniff& want, uint16_t nwk, uint16_t cluster, uint8_t src_ep, const uint8_t* zcl,
+                          size_t len) {
+    Header h;
+    if (want.nwk == 0 || nwk != want.nwk || cluster != want.cluster || !parse_header(zcl, len, &h) ||
+        (h.fc & 0x03) != 0x00) return false;
+    if (cluster == 0x0000) return h.cmd == 0x01 || h.cmd == 0x0A;
+    return h.cmd == 0x01 && h.tsn == want.tsn && src_ep == want.ep;
+}
+
 // Its answer (a Read Attributes Response, records in any order): the CIE address and the zone state, 0 for
 // either when the device did not give it (an unsupported attribute reads as not enrolled). False for any other
 // frame.

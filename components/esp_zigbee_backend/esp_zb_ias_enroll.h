@@ -16,6 +16,8 @@
 
 #include <cstdint>
 
+#include "zap_common.h"
+
 namespace zhc_ias {
 
 constexpr uint8_t  kZoneId       = 23;    // herdsman's, auto enroll and answers alike
@@ -52,6 +54,51 @@ Result enroll(uint64_t coordinator, Read&& read, WriteCie&& write_cie, EnrollRsp
         if (after.zone_state == 1) return Result::Enrolled;
     }
     return Result::NotEnrolled;
+}
+
+// Every endpoint with an ssIasZone input cluster, in endpoint order (herdsman enrols each: device.ts:1115 runs inside
+// the endpoint loop). Returns the count; `out` holds up to 8.
+inline uint8_t ias_endpoints(const ZapDevice& d, uint8_t out[8]) {
+    uint8_t n = 0;
+    for (uint8_t e = 0; e < d.endpoint_count && e < 8; e++)
+        for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; c++)
+            if (d.clusters[e][c] == 0x0500) { out[n++] = d.endpoints[e]; break; }
+    return n;
+}
+
+// The interview's step 6 over the device's zones: enroll_ep(ep) -> Result (enroll() on that endpoint);
+// preempted() -> bool (another device announced). True = hand the device to the repair at its next frame (FIX_CIE).
+// Not awake (no identity: the Basic read went unanswered) or no coordinator address yet: nothing is sent, the repair
+// does it (herdsman enrols whatever the Basic read gave, device.ts:1108-1116). Another device's announce stops the
+// loop only once this device stopped answering: an awake device finishes its zones.
+template <class EnrollEp, class Preempted>
+bool enroll_all(const ZapDevice& d, uint64_t coordinator, bool awake, EnrollEp&& enroll_ep, Preempted&& preempted) {
+    uint8_t eps[8];
+    const uint8_t n = ias_endpoints(d, eps);
+    if (!n) return false;
+    if (!awake || !coordinator) return true;
+    bool repair = false;
+    for (uint8_t i = 0; i < n; i++) {
+        const Result r = enroll_ep(eps[i]);
+        if (r != Result::AlreadyEnrolled && r != Result::Enrolled) repair = true;
+        if (r == Result::NoAnswer && preempted()) break;
+    }
+    return repair;
+}
+
+// The repair at the device's next frame (FIX_CIE), on every zone: write_cie(ep) and enroll_rsp(ep) -> bool (queued;
+// they never wait: the stack task runs this). Done = every send queued, drop the flag; Retry = keep it.
+enum class Repair : uint8_t { NoZone, Done, Retry };
+template <class WriteCie, class EnrollRsp>
+Repair repair_cie(const ZapDevice& d, WriteCie&& write_cie, EnrollRsp&& enroll_rsp) {
+    uint8_t eps[8];
+    const uint8_t n = ias_endpoints(d, eps);
+    if (!n) return Repair::NoZone;
+    bool all = true;
+    for (uint8_t i = 0; i < n; i++) {   // a write not queued: no response to that zone
+        if (!write_cie(eps[i]) || !enroll_rsp(eps[i])) all = false;
+    }
+    return all ? Repair::Done : Repair::Retry;
 }
 
 }  // namespace zhc_ias

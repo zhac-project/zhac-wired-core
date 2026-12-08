@@ -39,6 +39,6 @@ void sys_diag_fill_resources(JsonObject d, SysDiagCpuSlot cpu_ctx_slot);
 // reconnect, so CPU% would sit on whatever value it had when the tab opened.
 void sys_diag_push_tick();
 
-// The stack high-water of the 8 KB tasks the set path runs on (TaskEventBus, rule_cron, dtimer, alarm), logged at
+// The stack high-water of the tasks the set path runs on (TaskEventBus, rule_cron, dtimer, alarm), logged at
 // INFO when one drops 64 B below its last line. Sampled: the main loop calls it once a minute.
 void sys_diag_log_stacks();

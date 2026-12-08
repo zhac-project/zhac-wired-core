@@ -91,7 +91,7 @@ static const char* TAG = "sys_diag";
 
 void sys_diag_log_stacks() {
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY
-    // The 8 KB tasks the set path runs on (W6-T2 fix round 1, review I3): rules, device timers, the alarm.
+    // The tasks the set path runs on (W6-T2 fix round 1, review I3): rules, device timers, the alarm.
     static constexpr const char* kNames[] = {"TaskEventBus", "rule_cron", "dtimer", "alarm"};
     static uint32_t s_logged[sizeof(kNames) / sizeof(kNames[0])] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
     const UBaseType_t n = uxTaskGetNumberOfTasks();
