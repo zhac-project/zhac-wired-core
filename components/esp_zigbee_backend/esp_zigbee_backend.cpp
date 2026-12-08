@@ -1746,12 +1746,16 @@ static bool zb_write_attr(uint64_t ieee, uint8_t ep, const char* key, int32_t va
         return false;
     }
     const uint8_t dst_ep = ep ? ep : dev.endpoints[0];
-    return zhac_adapter_send_uint(ieee,
-                                  dev.model_id[0] ? dev.model_id : nullptr,
-                                  dev.manufacturer_name[0] ? dev.manufacturer_name : nullptr,
-                                  dev.nwk_addr, dst_ep, key,
-                                  static_cast<uint64_t>(val),
-                                  ZHAC_TRANSITION_UNSET);   // a raw write: no fade
+    zhac_set_item_t it{};
+    it.key = key;
+    if (val >= 0) { it.kind = ZHAC_VAL_UINT; it.u = static_cast<uint64_t>(val); }
+    else          { it.kind = ZHAC_VAL_INT;  it.i = val; }
+    zhac_set_outcome_t out{};
+    zhac_adapter_send_message(ieee, dev.model_id[0] ? dev.model_id : nullptr,
+                              dev.manufacturer_name[0] ? dev.manufacturer_name : nullptr,
+                              dev.nwk_addr, dst_ep, &it, 1,
+                              ZHAC_TRANSITION_UNSET, &out);   // a raw write: no fade
+    return out.status != ZHAC_SET_FAILED;
 }
 
 static DeviceBackend s_backend = {

@@ -248,7 +248,7 @@ bool zigbee_pool_snapshot(uint64_t ieee, ZapDevice* out) {
     return true;
 }
 bool zap_store_save_device(const ZapDevice*) { OUTSIDE_LOCK("zap_store_save_device"); return true; }
-ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count) {
+ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint16_t* count) {
     OUTSIDE_LOCK("device_shadow_copy_attrs");
     h::seed_reads++;
     std::vector<ShadowAttr> v;

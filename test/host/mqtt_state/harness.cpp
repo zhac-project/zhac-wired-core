@@ -26,8 +26,8 @@
 [[maybe_unused]] static const char* TAG = "mqtt_glue";
 
 static std::vector<ShadowAttr> g_shadow;
-ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
-    *count = static_cast<uint8_t>(g_shadow.size());
+ShadowAttr* device_shadow_copy_attrs(uint64_t, uint16_t* count) {
+    *count = static_cast<uint16_t>(g_shadow.size());
     if (g_shadow.empty()) return nullptr;
     auto* out = static_cast<ShadowAttr*>(std::malloc(g_shadow.size() * sizeof(ShadowAttr)));
     std::memcpy(out, g_shadow.data(), g_shadow.size() * sizeof(ShadowAttr));
@@ -221,7 +221,7 @@ int main() {
         g_shadow = keep;
     }
 
-    // A device at the cap: 255 keys of 47 characters with 95-byte texts, ~40 KB. The retained state and Home
+    // A device at the cap: 320 keys of 47 characters with 95-byte texts, ~50 KB (255 before W6-T2). The retained state and Home
     // Assistant's attributes carry all of it; out of memory, nothing goes out -- never JSON cut at a buffer.
     {
         const std::vector<ShadowAttr> keep = g_shadow;
@@ -236,18 +236,19 @@ int main() {
         g_pubs.clear();
         on_attr(report("battery", VAL_INT, 80, false));
         JsonDocument d = g_pubs.size() == 1 ? parse(g_pubs[0]) : JsonDocument{};
-        expect("255 keys: the retained state goes out whole",
-               g_pubs.size() == 1 && g_pubs[0].retain && d["attrs"].size() == 255 && d["attrs"][key_of(254)] == text);
+        expect("320 keys: the retained state goes out whole",
+               g_pubs.size() == 1 && g_pubs[0].retain && d["attrs"].size() == DEVICE_SHADOW_ATTR_MAX &&
+                   d["attrs"][key_of(DEVICE_SHADOW_ATTR_MAX - 1)] == text);
         struct Got { bool called = false; size_t keys = 0; std::string last; } got;
         const bool ok = with_device(kIeee, [](const HaDeviceSnapshot& s, void* c) {
             auto& g = *static_cast<Got*>(c);
             JsonDocument a;
             g.called = s.attrs && !deserializeJson(a, s.attrs);
             g.keys = a.size();
-            g.last = a["k254_" + std::string(ATTR_KEY_MAX - 1 - 5, 'x')] | "";
+            g.last = a["k319_" + std::string(ATTR_KEY_MAX - 1 - 5, 'x')] | "";
         }, &got);
-        expect("255 keys: Home Assistant gets all the attributes",
-               ok && got.called && got.keys == 255 && got.last == text);
+        expect("320 keys: Home Assistant gets all the attributes",
+               ok && got.called && got.keys == DEVICE_SHADOW_ATTR_MAX && got.last == text);
         g_stub_spiram_fail = true;
         g_pubs.clear();
         on_attr(report("battery", VAL_INT, 79, false));

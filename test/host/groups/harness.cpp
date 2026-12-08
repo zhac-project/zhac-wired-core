@@ -46,6 +46,13 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t, uint8_t, const char* key, const De
 DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v) {
     return device_cmd_set_attr_ex(ieee, ep, key, v, -1);
 }
+// device_cmd_json.cpp's set message (W6-T2) links against it; no group command sends one.
+DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue* kv, size_t n, int32_t transition_ds,
+                                 DevCmdResult*) {
+    DevCmdResult r = DEVCMD_OK;
+    for (size_t i = 0; i < n; ++i) if (r == DEVCMD_OK) r = device_cmd_set_attr_ex(ieee, ep, kv[i].key, &kv[i].v, transition_ds);
+    return r;
+}
 const char* device_cmd_result_str(DevCmdResult) { return "value must be bool / number / string"; }
 // The members' own fade option (device_shadow_set_transition_ds): 0xFFFF = none.
 static uint64_t g_fading = 0;   // the member that has one

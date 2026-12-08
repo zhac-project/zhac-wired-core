@@ -11,6 +11,15 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **One set message of several keys** (SLS round W6-T2; zhac-components `device_cmd_set_json`). REST `POST /api/device/attr/set` and WebSocket `device.attr.set` take `values: {key: value, ...}` instead of `key` / `value`; MQTT takes z2m's device topic `<root>/devices/<IEEE>/set` with a JSON object (`transition` in it is the fade). The keys reach the converters together (Hue gradient + gradient_style is one frame) and a converter's extra frames go out with it. The answer is the first key that failed.
+- **Devices with up to 320 keys** (Danfoss Icon2: 276): the device page, the REST list, MQTT state and Home Assistant attributes carry all of them.
+
+### Changed
+
+- **REST: a value the hub cannot keep answers 409** (`DEVCMD_NOT_KEPT`, the shadow's table full), as "Too many timers" does; it was 500.
+
 ### Security
 
 - **"Cloud control" and "Allow the cloud to disarm the alarm"** (review 2026-11-26 HL-03, HL-02). The hub page sets how far the cloud reaches, `view`, `devices` or `full` (NVS `sys_cfg/remote_level`), and whether the cloud may do more to the Alarm device than arm it while no other profile is armed (`sys_cfg/remote_alarm`, off on every hub; arming one intrusion profile stops the others, so an arm that would replace Away is refused). The first start of this firmware writes the level once: `full` for a hub that already stores a cloud token, `view` for every other one, also after a storage reset or when linked later. `POST /api/settings` and WS `settings.set` take `remote_level` (`"view"|"devices"|"full"`) and `remote_alarm` (bool); the cloud relay may not change either. A lowering applies at once and a raise only once saved, and a failed save answers an error. `/api/status`, `status.get` and `hub.caps` carry `remote_level` and `remote_alarm`. Every cloud write to the Alarm device the hub takes, and every cloud rule save, `rule.run` or enabling `rule.enable` that writes to it, raises an alert, `Set to <value> from the cloud (<key>) by <account id>` (kind `alarm_changed_by_cloud`, also on Telegram and in the hub log); with the switch off, `rule.run` or an enabling `rule.enable` of a stored rule that writes to it is refused.

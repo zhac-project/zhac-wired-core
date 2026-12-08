@@ -729,8 +729,8 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
         }
     }
 
-    // Every key the shadow holds (up to 255, 152 B each): a PSRAM copy, not a stack array.
-    uint8_t nsa = 0;
+    // Every key the shadow holds (up to 320, 152 B each): a PSRAM copy, not a stack array.
+    uint16_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(dev->ieee_addr, &nsa);
     shadow_attrs_json(D["attrs"].to<JsonObject>(), dev->ieee_addr, sa, nsa);   // as the REST list (json_text.h)
     free(sa);
@@ -829,10 +829,8 @@ static void cmd_device_delete(int fd, uint32_t id, JsonDocument& doc) {
 
 // ── device.attr.set ──────────────────────────────────────────────────
 //
-// Dispatches by JSON value type:
-//   bool   → zhac_adapter_send_bool
-//   uint   → zhac_adapter_send_uint
-//   string → zhac_adapter_send_string
+// Values by JSON type, through device_cmd (one message, zhac_adapter_send_message):
+//   bool / number / string as such
 //   object / array → its JSON text, as a string (z2m composite writes; C10)
 // An optional args.transition (seconds, 0..6553.4) is the command's fade (z2m
 // `transition`); without it the device's own `transition` option applies.
@@ -858,15 +856,23 @@ bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v,
     return r == DEVCMD_OK;
 }
 
+// args.values {key: value, ...} instead of key / value: ONE set message of several keys (z2m's
+// {"gradient": [...], "gradient_style": "linear"}, W6-T2), device_cmd_set_json; the reply is the first failure.
 static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     const char* key    = doc["args"]["key"]  | (const char*)nullptr;
-    if (!ieee_s || !key) { send_err(fd, id, "missing ieee or key"); return; }
+    const JsonVariantConst values = doc["args"]["values"];
+    if (!ieee_s || (!key && !values.is<JsonObjectConst>())) { send_err(fd, id, "missing ieee or key"); return; }
     uint64_t ieee = parse_ieee(ieee_s);
     if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
     int32_t transition_ds;   // args.transition, seconds 0..6553.4; absent or null: the device's option
     if (!transition_arg(doc["args"]["transition"], &transition_ds)) {
         send_err(fd, id, device_cmd_result_str(DEVCMD_BAD_VALUE));
+        return;
+    }
+    if (!key) {
+        const DevCmdResult r = device_cmd_set_json(ieee, values, transition_ds);
+        reply_ok_or_err(fd, id, r == DEVCMD_OK, device_cmd_result_str(r));
         return;
     }
     const char* err = nullptr;

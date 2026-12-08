@@ -49,8 +49,8 @@ template <class Dst> void set_shadow_text(Dst dst, const ShadowText& t) {
 // A device's shadow attributes as members of `attrs`, the way the hub page and REST show them: no "_" bookkeeping
 // keys; numbers as numbers, decimals unscaled (kept x100), texts whole (a long one too; one whose text is gone is
 // left out), a JSON-marked text as JSON. One builder for WS device.get and the REST device list (C10 fix round 2).
-inline void shadow_attrs_json(JsonObject attrs, uint64_t ieee, const ShadowAttr* sa, uint8_t n) {
-    for (uint8_t j = 0; sa && j < n; j++) {
+inline void shadow_attrs_json(JsonObject attrs, uint64_t ieee, const ShadowAttr* sa, uint16_t n) {
+    for (uint16_t j = 0; sa && j < n; j++) {
         // As const char*, not the const char[48] it is: ArduinoJson 7 keeps a const array by pointer (it takes it
         // for a literal), and `sa` is freed before the document is written (memory note: const char[N] by pointer).
         const char* key = sa[j].key;

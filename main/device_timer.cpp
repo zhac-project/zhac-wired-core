@@ -190,7 +190,7 @@ void fire(const dtimer::Out& o) {
     ESP_LOGI(TAG, "0x%016" PRIX64 " %s %s: %s", o.gang.ieee, o.gang.key, on ? "ON" : "OFF", device_cmd_result_str(r));
     if (o.last) ESP_LOGW(TAG, "0x%016" PRIX64 " %s: no confirming report after 5 min, giving up", o.gang.ieee, o.gang.key);
     // A device gone from the pool is the only failure that lasts. NO_CONVERTER also means the radio refused the
-    // frame (zhc_adapter dispatch_and_send), so that one keeps its resends.
+    // frame (zhac_adapter_send_message), so that one keeps its resends.
     if (r == DEVCMD_NOT_FOUND) {
         Lock l;
         s_core.on_send_failed_permanent(o.gang, o.act);

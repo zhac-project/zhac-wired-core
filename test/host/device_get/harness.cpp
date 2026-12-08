@@ -41,8 +41,8 @@ ZapDevice* pool_find_by_ieee(uint64_t ieee) { return ieee == kIeee ? &g_dev : nu
 
 // The shadow: g_attrs, handed out as device_shadow_copy_attrs does (a buffer the caller frees with free()).
 static std::vector<ShadowAttr> g_attrs;
-ShadowAttr* device_shadow_copy_attrs(uint64_t, uint8_t* count) {
-    *count = static_cast<uint8_t>(g_attrs.size());
+ShadowAttr* device_shadow_copy_attrs(uint64_t, uint16_t* count) {
+    *count = static_cast<uint16_t>(g_attrs.size());
     if (g_attrs.empty()) return nullptr;
     auto* out = static_cast<ShadowAttr*>(std::malloc(g_attrs.size() * sizeof(ShadowAttr)));
     std::memcpy(out, g_attrs.data(), g_attrs.size() * sizeof(ShadowAttr));
@@ -117,16 +117,16 @@ int main() {
         g_attrs.push_back(a);
     }
 
-    // 255 keys of 47 characters with 95-byte texts: the whole document.
+    // 320 keys (DEVICE_SHADOW_ATTR_MAX; 255 before W6-T2) of 47 characters with 95-byte texts: the whole document.
     {
         const std::string r = get();
         JsonDocument d;
         const bool parsed = !deserializeJson(d, r);
-        CHECK(parsed, "a 255-key device: the reply is whole JSON");
+        CHECK(parsed, "a 320-key device: the reply is whole JSON");
         CHECK(parsed && d["id"] == 42 && d["ok"] == true, "  the answer to that request");
-        CHECK(parsed && d["data"]["attrs"].size() == 255, "  with all 255 keys");
-        CHECK(parsed && d["data"]["attrs"][key_of(254)] == text, "  and the last one whole");
-        std::printf("device.get of a 255-key device: %zu bytes\n", r.size());
+        CHECK(parsed && d["data"]["attrs"].size() == DEVICE_SHADOW_ATTR_MAX, "  with all 320 keys");
+        CHECK(parsed && d["data"]["attrs"][key_of(DEVICE_SHADOW_ATTR_MAX - 1)] == text, "  and the last one whole");
+        std::printf("device.get of a 320-key device: %zu bytes\n", r.size());
     }
 
     // Exposes over 2 KB (per-channel keys, settings, 60-value enums; round 2026-12-07 C4): on the page whole. They

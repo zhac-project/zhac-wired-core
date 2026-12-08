@@ -782,9 +782,9 @@ void user_io_attach_device() { reconcile_device(false); }
 
 void user_io_start() {
     // Values restored for pins that are not configured now (a row dropped at boot) leave the device.
-    uint8_t na = 0;
+    uint16_t na = 0;
     if (auto* attrs = device_shadow_copy_attrs(kHubIoIeee, &na)) {   // PSRAM, every key
-        for (uint8_t k = 0; k < na; k++) {
+        for (uint16_t k = 0; k < na; k++) {
             bool configured;
             {
                 Lock l;

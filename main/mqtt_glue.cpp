@@ -18,6 +18,7 @@
 #include "eth.h"
 #include "event_bus.h"
 #include "device_shadow.h"
+#include "device_cmd_json.h"   // device_cmd_set_json: an object set message (W6-T2)
 #include "device_timer.h"
 #include "ha_bridge.h"
 #include "mqtt_gw.h"
@@ -27,6 +28,7 @@
 #include "json_text.h"
 #include "nvs.h"
 #include "sdkconfig.h"
+#include "transition_arg.h"
 #include "ws_bridge.h"
 #include "zap_common.h"
 #include "zcl_attribute.h"   // zcl_attr_key_is_secret
@@ -58,8 +60,8 @@ bool value_json(uint8_t type, int32_t int_val, const char* str_val, char* out, s
 // with `state_only`, without what a retained state must not hold: secrets and
 // the momentary action (ha::state_retained). A text whole, a long one too (C10;
 // one whose text is gone is left out).
-void add_attrs(JsonObject obj, uint64_t ieee, const ShadowAttr* sa, uint8_t n, bool state_only) {
-    for (uint8_t j = 0; j < n; j++) {
+void add_attrs(JsonObject obj, uint64_t ieee, const ShadowAttr* sa, uint16_t n, bool state_only) {
+    for (uint16_t j = 0; j < n; j++) {
         if (sa[j].key[0] == '_' || (state_only && !ha::state_retained(sa[j].key))) continue;
         if (sa[j].val_type == VAL_STR) {
             ShadowText t;
@@ -95,9 +97,9 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     // entities. None (out of memory): the device is not sent this time, never sent empty.
     char* exposes = zhac_adapter_exposes_json(ieee, dev.model_id, dev.manufacturer_name, nullptr);
     if (!exposes) return false;
-    uint8_t nsa = 0;
+    uint16_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(ieee, &nsa);   // PSRAM: every key, not a stack array
-    JsonDocument a(psram_json());                            // up to 255 keys, ~40 KB: not internal RAM
+    JsonDocument a(psram_json());                            // up to 320 keys, ~50 KB: not internal RAM
     add_attrs(a.to<JsonObject>(), ieee, sa, nsa, false);     // keeps pointers to sa's keys: freed after
     char* attrs = nullptr;
     const size_t alen = json_out(a, &attrs);
@@ -148,6 +150,14 @@ void for_each_device(HaDeviceCb cb, void* ctx) {
 bool set_attr(uint64_t ieee, const char* key, const char* value_json_text) {
     JsonDocument v(psram_json());   // a value up to 1023 bytes: PSRAM (C10 fix round 1, M6)
     if (deserializeJson(v, value_json_text)) return false;
+    if (!key[0]) {   // <root>/devices/<IEEE>/set with an object: ONE message of its keys, `transition` its fade (W6-T2)
+        int32_t transition_ds;
+        const DevCmdResult r = transition_arg(v["transition"], &transition_ds)
+                                   ? device_cmd_set_json(ieee, v.as<JsonVariantConst>(), transition_ds)
+                                   : DEVCMD_BAD_VALUE;
+        if (r != DEVCMD_OK) ESP_LOGW(TAG, "MQTT set message: %s", device_cmd_result_str(r));
+        return r == DEVCMD_OK;
+    }
     const char* err = nullptr;
     const bool ok = ws_bridge_attr_set(ieee, key, v.as<JsonVariantConst>(), &err);
     if (!ok) ESP_LOGW(TAG, "HA command %s=%s: %s", key,
@@ -168,7 +178,7 @@ const HaBridgePlatform kPlatform = {
 // whole retained-safe state, plus `key`=`val` (a press) when given, in a PSRAM
 // buffer sized to it (*out, the caller frees it with heap_caps_free). Length,
 // or 0 when memory runs out.
-size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint8_t n, const char* key, const char* val,
+size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint16_t n, const char* key, const char* val,
                   char** out) {
     JsonDocument d(psram_json());
     char id[19];
@@ -187,7 +197,7 @@ void publish_state(uint64_t ieee, const char* key, const char* val, bool retain)
     char suffix[48], topic[96];
     snprintf(suffix, sizeof(suffix), "devices/%016llX/state", (unsigned long long)ieee);
     if (mqtt_gw_format_topic(topic, sizeof(topic), suffix) <= 0) return;
-    uint8_t n = 0;
+    uint16_t n = 0;
     auto* sa = device_shadow_copy_attrs(ieee, &n);   // null with n 0: a state of the press alone
     char* out = nullptr;
     const size_t len = state_json(ieee, sa, n, key, val, &out);
