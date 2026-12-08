@@ -25,6 +25,9 @@ enable_testing()
 add_executable(zcl_frame_tests test_zcl_frame.cpp)
 add_test(NAME zcl_frame COMMAND zcl_frame_tests)
 
+add_executable(send_retry_tests test_send_retry.cpp)
+add_test(NAME send_retry COMMAND send_retry_tests)
+
 add_executable(lqi_tests test_lqi.cpp)
 add_test(NAME lqi COMMAND lqi_tests)
 

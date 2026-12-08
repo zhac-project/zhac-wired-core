@@ -72,7 +72,7 @@ int main() {
                                     /*min=*/60, /*max=*/3600, /*change=*/15,
                                     /*manu=*/0);
         expect_bytes("cfg_report genTime time (UTC, 4-byte change)", b, n,
-                     {0x00, 0x12, 0x06,
+                     {0x10, 0x12, 0x06,
                       0x00,               // direction
                       0x00, 0x00,         // attr 0x0000
                       0xE2,               // UTC
@@ -88,7 +88,7 @@ int main() {
                                     /*min=*/0, /*max=*/300, /*change=*/0,
                                     /*manu=*/0);
         expect_bytes("cfg_report onOff (discrete, no change field)", b, n,
-                     {0x00, 0x11, 0x06,
+                     {0x10, 0x11, 0x06,
                       0x00,               // direction
                       0x00, 0x00,         // attr 0x0000
                       0x10,               // bool
@@ -102,7 +102,7 @@ int main() {
         size_t n = configure_report(b, sizeof(b), 0x12, 0x0000, 0x29,
                                     10, 600, 50, 0);
         expect_bytes("cfg_report temperature (s16, 2-byte change)", b, n,
-                     {0x00, 0x12, 0x06,
+                     {0x10, 0x12, 0x06,
                       0x00,
                       0x00, 0x00,
                       0x29,
@@ -117,7 +117,7 @@ int main() {
         size_t n = configure_report(b, sizeof(b), 0x13, 0x0055, 0x23,
                                     1, 60, 0x00000100, 0x115F);
         expect_bytes("cfg_report manu-specific (u32, 4-byte change)", b, n,
-                     {0x04, 0x5F, 0x11, 0x13, 0x06,
+                     {0x14, 0x5F, 0x11, 0x13, 0x06,
                       0x00,
                       0x55, 0x00,
                       0x23,
@@ -135,7 +135,7 @@ int main() {
         const uint8_t attrs[] = {0x04, 0x00, 0x05, 0x00};
         size_t n = read_attributes(b, sizeof(b), 0x20, attrs, 2, 0);
         expect_bytes("read_attributes basic identity", b, n,
-                     {0x00, 0x20, 0x00, 0x04, 0x00, 0x05, 0x00});
+                     {0x10, 0x20, 0x00, 0x04, 0x00, 0x05, 0x00});
     }
 
     // ── Write Attributes, manufacturer-specific (the Aqara 0xFCC0 shape).
@@ -144,7 +144,7 @@ int main() {
         size_t n = write_attribute(b, sizeof(b), 0x21, 0x0009, 0x20, val, 1,
                                    0x115F);
         expect_bytes("write_attribute lumi manu-specific", b, n,
-                     {0x04, 0x5F, 0x11, 0x21, 0x02,
+                     {0x14, 0x5F, 0x11, 0x21, 0x02,
                       0x09, 0x00, 0x20, 0x01});
     }
 
@@ -160,6 +160,9 @@ int main() {
         expect_bytes("cluster_command no payload, default response on", b, n,
                      {0x01, 0x23, 0x00});
     }
+
+    // Read / Write / Configure Reporting go out with the default response off, as herdsman's endpoint.read /
+    // write / configureReporting send them (getOptionsWithDefaults(options, true, ...): FC bit 4; C9 review M5).
 
     // ── The reply path (C9): what a definition's reply asks for reaches the frame control.
     {
@@ -291,7 +294,7 @@ int main() {
 
     n = write_cie_address(b, sizeof(b), 0x41, 0x30EDA0FFFEF43DD6ull);
     expect_bytes("write IAS_CIE_Address", b, n,
-                 {0x00, 0x41, 0x02, 0x10, 0x00, 0xF0, 0xD6, 0x3D, 0xF4, 0xFE, 0xFF, 0xA0, 0xED, 0x30});
+                 {0x10, 0x41, 0x02, 0x10, 0x00, 0xF0, 0xD6, 0x3D, 0xF4, 0xFE, 0xFF, 0xA0, 0xED, 0x30});
 
     if (g_fail) {
         std::printf("\n%d FAILURE(S)\n", g_fail);

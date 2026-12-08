@@ -93,7 +93,7 @@ inline size_t configure_report(uint8_t* buf, size_t cap, uint8_t tsn,
     if (cap < need) return 0;
 
     size_t p = hdr(buf, manu, tsn, 0x06, /*cluster_specific=*/false,
-                   /*disable_default_rsp=*/false);
+                   /*disable_default_rsp=*/true);   // herdsman configureReporting
     buf[p++] = 0x00;
     buf[p++] = static_cast<uint8_t>(attr_id & 0xFF);
     buf[p++] = static_cast<uint8_t>((attr_id >> 8) & 0xFF);
@@ -115,7 +115,7 @@ inline size_t read_attributes(uint8_t* buf, size_t cap, uint8_t tsn,
     if (!attr_ids_le || count == 0) return 0;
     const size_t n = static_cast<size_t>(count) * 2;
     if (cap < (manu ? 5u : 3u) + n) return 0;
-    size_t p = hdr(buf, manu, tsn, 0x00, false, false);
+    size_t p = hdr(buf, manu, tsn, 0x00, false, true);   // default response off, as herdsman's read
     std::memcpy(buf + p, attr_ids_le, n);
     return p + n;
 }
@@ -127,7 +127,7 @@ inline size_t write_attribute(uint8_t* buf, size_t cap, uint8_t tsn,
                               const uint8_t* val, uint8_t len, uint16_t manu) {
     if (len && !val) return 0;
     if (cap < (manu ? 5u : 3u) + 3u + len) return 0;
-    size_t p = hdr(buf, manu, tsn, 0x02, false, false);
+    size_t p = hdr(buf, manu, tsn, 0x02, false, true);   // default response off, as herdsman's write
     buf[p++] = static_cast<uint8_t>(attr_id & 0xFF);
     buf[p++] = static_cast<uint8_t>((attr_id >> 8) & 0xFF);
     buf[p++] = attr_type;

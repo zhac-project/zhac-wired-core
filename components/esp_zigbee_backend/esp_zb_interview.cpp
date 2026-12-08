@@ -57,6 +57,7 @@
 #include "task_stacks.h"
 #include "zap_common.h"
 #include "zap_store.h"
+#include "esp_zb_zcl_frame.h"
 #include "zhc_adapter.h"
 #include "zigbee_interview_utils.h"
 #include "zigbee_configure_queue.h"
@@ -313,8 +314,9 @@ bool req_simple_desc(uint16_t nwk, uint8_t ep) {
 
 // ── Basic-cluster identity read ───────────────────────────────────────────
 
-// Profile-wide Read Attributes on cluster 0x0000.
-//   [0] frame control 0x00 -- profile-wide, client->server, no mfg code
+// Profile-wide Read Attributes on cluster 0x0000 (zhc_zcl::read_attributes).
+//   [0] frame control 0x10 -- profile-wide, client->server, no mfg code,
+//       default response off (herdsman's interview reads; C9 review M5)
 //   [1] transaction sequence number
 //   [2] command 0x00 = Read Attributes
 //   [3..] attribute ids, little endian
@@ -331,10 +333,7 @@ bool read_basic_once(uint16_t nwk, uint8_t ep, uint8_t tsn) {
         0x07, 0x00,   // 0x0007 powerSource -- ignored by the helper, harmless
     };
     uint8_t frame[3 + sizeof(kAttrs)];
-    frame[0] = 0x00;
-    frame[1] = tsn;
-    frame[2] = 0x00;
-    std::memcpy(frame + 3, kAttrs, sizeof(kAttrs));
+    zhc_zcl::read_attributes(frame, sizeof(frame), tsn, kAttrs, sizeof(kAttrs) / 2, 0);
 
     s_basic_len = 0;
     xSemaphoreTake(s_basic_sem, 0);

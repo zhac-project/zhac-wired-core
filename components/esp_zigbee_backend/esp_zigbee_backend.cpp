@@ -28,6 +28,7 @@
 #include "esp_zb_boot_guard.h"
 #include "esp_zb_configure_kick.h"
 #include "esp_zb_bcast_budget.h"
+#include "esp_zb_send_retry.h"
 #include "esp_zb_tx_track.h"
 #include "nvs_raw.h"
 #include "esp_zb_interview.h"
@@ -132,44 +133,16 @@ static void feed_late_identity(uint16_t nwk, uint16_t cluster_id,
 // attribute 0x0007 (LocalTime) from the coordinator right after joining and
 // keep asking until they get a real value; the remotes gate their button
 // reporting on it. Nothing on our endpoint serves the Time cluster, so answer
-// here the way the ZNP path's zigbee_respond_gen_time does: UTC seconds since
-// 2000 once the clock is synced, UNSUPPORTED_ATTRIBUTE for everything else
-// (and for the time itself before NTP) so the device stops probing.
+// here as herdsman does (zhac_adapter_gen_time_read_rsp): every genTime
+// attribute asked for from the hub clock and time zone, LocalTime with the
+// zone and DST (C9 review M8); all UNSUPPORTED_ATTRIBUTE before NTP.
 static void respond_gen_time(uint16_t nwk, uint8_t dst_ep, const uint8_t* zcl, uint16_t len) {
-    zhc_zcl::Header h;
-    if (nwk == 0 || !zhc_zcl::parse_header(zcl, len, &h)) return;
-    if ((h.fc & 0x03) != 0x00) return;                        // profile-wide frames only
-    if (h.cmd != 0x00) return;                                 // Read Attributes
-    const size_t  hdr = h.hdr_len;
-    const uint8_t tsn = h.tsn;
-    constexpr uint32_t kEpoch2000 = 946684800u;             // 1970 -> 2000 in seconds
-    const uint32_t now_unix = static_cast<uint32_t>(time(nullptr));
-    const bool     clock_ok = now_unix > kEpoch2000;
-    const uint32_t utc_2000 = clock_ok ? now_unix - kEpoch2000 : 0;
-    uint8_t body[80];
-    body[0] = 0x18;   // profile-wide, server -> client, default response off
-    body[1] = tsn;
-    body[2] = 0x01;   // Read Attributes Response
-    size_t n = 3;
-    for (size_t i = hdr; i + 1 < len && n + 8 <= sizeof(body); i += 2) {
-        const uint16_t attr = static_cast<uint16_t>(zcl[i] | (static_cast<uint16_t>(zcl[i + 1]) << 8));
-        body[n++] = zcl[i];
-        body[n++] = zcl[i + 1];
-        if ((attr == 0x0007 || attr == 0x0000) && clock_ok) {   // LocalTime / Time
-            body[n++] = 0x00;   // SUCCESS
-            body[n++] = 0xE2;   // UTC time
-            body[n++] = static_cast<uint8_t>(utc_2000);
-            body[n++] = static_cast<uint8_t>(utc_2000 >> 8);
-            body[n++] = static_cast<uint8_t>(utc_2000 >> 16);
-            body[n++] = static_cast<uint8_t>(utc_2000 >> 24);
-        } else {
-            body[n++] = 0x86;   // UNSUPPORTED_ATTRIBUTE
-        }
-    }
+    uint8_t body[96];   // header + the ten genTime attributes
+    const size_t n = nwk ? zhac_adapter_gen_time_read_rsp(zcl, len, body, sizeof(body)) : 0;
+    if (n == 0) return;
     const bool sent = esp_zb_af_send(nwk, dst_ep, 0x000A, body, n);
-    ESP_LOGI(TAG, "genTime read-resp -> nwk 0x%04x ep %u utc2000=%lu%s%s", nwk, dst_ep,
-             static_cast<unsigned long>(utc_2000),
-             clock_ok ? "" : " (clock not synced: UNSUPPORTED)", sent ? "" : " SEND FAILED");
+    ESP_LOGI(TAG, "genTime read-resp -> nwk 0x%04x ep %u, %u bytes%s%s", nwk, dst_ep, (unsigned)n,
+             time(nullptr) > 946684800 ? "" : " (clock not synced: UNSUPPORTED)", sent ? "" : " SEND FAILED");
 }
 
 // Does this device switch its radio off between polls? The adapter holds
@@ -442,7 +415,14 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
             return false;
         send_default_response_if_needed(nwk, ind->src_endpoint, ind->cluster_id, ind->asdu, ind->asdu_length);
         if (zcl_is_retry(nwk, ind->cluster_id, ind->asdu, ind->asdu_length)) {
-            ESP_LOGD(TAG, "retry of a command from nwk 0x%04x cluster 0x%04x dropped", nwk, ind->cluster_id);
+            // Published once; but its answer may be what was lost (a Salus syncRequest, a keypad's arm frame):
+            // herdsman hands every frame to the converters, so the definition runs again for its replies.
+            ESP_LOGD(TAG, "retry of a command from nwk 0x%04x cluster 0x%04x: replies only", nwk, ind->cluster_id);
+            if (ieee && snap.ieee_addr == ieee && snap.model_id[0]) {
+                zhac_adapter_set_runtime_addr(ieee, nwk);
+                zhac_adapter_replay(ieee, snap.model_id, snap.manufacturer_name[0] ? snap.manufacturer_name : nullptr,
+                                    group_id, ind->cluster_id, ind->src_endpoint, 0, ind->asdu, ind->asdu_length);
+            }
             return false;
         }
     }
@@ -736,19 +716,18 @@ static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
     // every bind, read and DATA_QUERY, so nothing reached it even when awake.
     // From a task, wait for the pool to drain a little instead of failing
     // at once; from the stack's own callback context never block.
-    const bool can_wait = xTaskGetCurrentTaskHandle() != zb_lock::stack_task();
-    ezb_err_t err = 0;
-    for (int attempt = 0; attempt < 8; attempt++) {
-        {
+    // (esp_zb_send_retry.h; host test send_retry). A definition's reply from the decode runs here on the stack task.
+    constexpr int kLockFailed = -1;
+    const int err = zb_send::request_with_retry(
+        xTaskGetCurrentTaskHandle() == zb_lock::stack_task(),
+        [&req]() -> int {
             zb_lock::Guard g;
-            if (!g) {
-                untrack();
-                return false;
-            }
-            err = ezb_apsde_data_request(&req);
-        }
-        if (err != EZB_ERR_NO_MEM || !can_wait) break;
-        vTaskDelay(pdMS_TO_TICKS(500));
+            return g ? static_cast<int>(ezb_apsde_data_request(&req)) : kLockFailed;
+        },
+        [](unsigned ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }, static_cast<int>(EZB_ERR_NO_MEM));
+    if (err == kLockFailed) {
+        untrack();
+        return false;
     }
     if (err != 0) {
         untrack();

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../../esp_zb_bcast_budget.h"
+#include "../../esp_zb_send_retry.h"
 #include "../../esp_zb_tx_track.h"
 
 // ── ESP-IDF and FreeRTOS, as far as the slice uses them ─────────────────────
