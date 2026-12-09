@@ -77,6 +77,14 @@
 # patched here. `extram_bss` cannot help: .data needs its flash-image copy
 # applied before PSRAM is mapped.
 #
+# INERT ON THE P4 (W6 HW 1, 2026-12-09): the `extram_bss` scheme below is defined
+# by esp_wifi's linker.lf, which the S31 build links and the P4 build does not,
+# so on the P4 ldgen maps nothing and zhc_adapter's .bss stays in internal RAM
+# (16 KB, build.p4rev3x map). The big buffers now carry EXT_RAM_BSS_ATTR at the source:
+# g_pool / g_kept / the wake queues in zhc_adapter, embedded-zhc's converter
+# scratch through ZHC_PSRAM_BSS (zhc/config.hpp). A scheme of our own would move
+# the atomics and mutex handles too; not done.
+#
 # APPLIES TO BOTH TARGETS. P4 has far more headroom, but the tables are just as
 # idle there, and keeping one placement policy avoids a target-specific
 # divergence nobody would remember to re-test.
