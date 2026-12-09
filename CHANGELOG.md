@@ -16,6 +16,8 @@ contents become the release-tag annotation at `just release`.
 - **Endpoint 11 binds, fix 2** (W6-H4): a bind to the hub's endpoint 11 first drops the device's bind of the same
   cluster to endpoint 1 (a valve configured before reported twice); when the stack refused endpoint 11 at boot the
   bind goes to endpoint 1 with a warning. A reply from endpoint 11 is flag 0x80 (`kStepFlagSrcEndpoint11`).
+  Fix 3: the endpoint-1 bind is dropped only after the endpoint-11 bind succeeded, so the device always keeps one;
+  the flag is `ZHAC_CMD_FLAG_SRC_EP11` (zhc_adapter.h, static_assert-ed to the library's).
 - **Binds to endpoint 11 and replies from it** (W6-H4 fix 1): the esp-zigbee backend registers
   `zhac_adapter_register_configure_bind_to` (a definition's `bind_dst_endpoint`: Schneider EER53000 binds its
   genBasic / genPowerCfg / hvacThermostat to the hub's endpoint 11, as z2m), and a converter's reply with
