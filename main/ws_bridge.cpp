@@ -485,6 +485,13 @@ static void reply_ok_or_err(int fd, uint32_t id, bool ok, const char* err) {
     ws_server_reply(fd, buf, n);
 }
 
+// A set taken but not done (DEVCMD_QUEUED: a Shelly RPC setting the hub sends in the background; W6-B fix round 4).
+static void reply_queued(int fd, uint32_t id) {
+    char buf[80];
+    const int n = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"status\":\"queued\"}}", id);
+    ws_server_reply(fd, buf, n);
+}
+
 // ── device.reinterview ────────────────────────────────────────────────
 //
 // SPA action: re-run the full ZNP interview (Active EP / Simple Desc /
@@ -842,7 +849,8 @@ static void cmd_device_delete(int fd, uint32_t id, JsonDocument& doc) {
 // command below and Home Assistant commands arriving over MQTT (ha_glue.cpp).
 // On failure `*err` names the reason in the same words the WS reply uses.
 bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v,
-                        const char** err, int32_t transition_ds) {
+                        const char** err, int32_t transition_ds, bool* queued) {
+    if (queued) *queued = false;
     const char* e = nullptr;
     const char** err_out = err ? err : &e;
     DevCmdValue val;
@@ -852,12 +860,15 @@ bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v,
         return false;
     }
     const DevCmdResult r = device_cmd_set_attr_ex(ieee, 0, key, &val, transition_ds);
-    if (r != DEVCMD_OK) *err_out = device_cmd_result_str(r);
-    return r == DEVCMD_OK;
+    if (!device_cmd_accepted(r)) *err_out = device_cmd_result_str(r);
+    if (queued) *queued = r == DEVCMD_QUEUED;
+    return device_cmd_accepted(r);
 }
 
 // args.values {key: value, ...} instead of key / value: ONE set message of several keys (z2m's
-// {"gradient": [...], "gradient_style": "linear"}, W6-T2), device_cmd_set_json; the reply is the first failure.
+// {"gradient": [...], "gradient_style": "linear"}, W6-T2), device_cmd_set_json; the reply is the first failure, naming
+// the keys queued all the same (m-g). A queued set (a Shelly RPC setting, W6-B fix round 4) replies
+// {"ok":true,"data":{"status":"queued"}}: sent, shown once the device confirms.
 static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     const char* key    = doc["args"]["key"]  | (const char*)nullptr;
@@ -871,13 +882,20 @@ static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
         return;
     }
     if (!key) {
-        const DevCmdResult r = device_cmd_set_json(ieee, values, transition_ds);
-        reply_ok_or_err(fd, id, r == DEVCMD_OK, device_cmd_result_str(r));
+        char queued[96];
+        const DevCmdResult r = device_cmd_set_json(ieee, values, transition_ds, queued, sizeof(queued));
+        if (r == DEVCMD_QUEUED) { reply_queued(fd, id); return; }
+        char err[192];
+        std::snprintf(err, sizeof(err), "%s%s%s", device_cmd_result_str(r), queued[0] ? "; queued, will still apply: " : "",
+                      queued);
+        reply_ok_or_err(fd, id, r == DEVCMD_OK, err);
         return;
     }
     const char* err = nullptr;
-    if (ws_bridge_attr_set(ieee, key, doc["args"]["value"], &err, transition_ds)) {
-        reply_ok_or_err(fd, id, true, nullptr);
+    bool queued = false;
+    if (ws_bridge_attr_set(ieee, key, doc["args"]["value"], &err, transition_ds, &queued)) {
+        if (queued) reply_queued(fd, id);
+        else reply_ok_or_err(fd, id, true, nullptr);
     } else {
         send_err(fd, id, err ? err : "failed");
     }

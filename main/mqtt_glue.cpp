@@ -157,8 +157,8 @@ bool set_attr(uint64_t ieee, const char* key, const char* value_json_text) {
         const DevCmdResult r = transition_arg(v["transition"], &transition_ds)
                                    ? device_cmd_set_json(ieee, v.as<JsonVariantConst>(), transition_ds)
                                    : DEVCMD_BAD_VALUE;
-        if (r != DEVCMD_OK) ESP_LOGW(TAG, "MQTT set message: %s", device_cmd_result_str(r));
-        return r == DEVCMD_OK;
+        if (!device_cmd_accepted(r)) ESP_LOGW(TAG, "MQTT set message: %s", device_cmd_result_str(r));
+        return device_cmd_accepted(r);   // queued too: HA's state follows once the device confirms
     }
     const char* err = nullptr;
     const bool ok = ws_bridge_attr_set(ieee, key, v.as<JsonVariantConst>(), &err);

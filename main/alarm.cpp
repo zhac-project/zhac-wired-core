@@ -296,7 +296,7 @@ void notify(const char* kind, uint64_t ieee, const char* profile, const char* me
 
 void set(uint64_t ieee, const char* key, const DevCmdValue& v) {
     const DevCmdResult r = device_cmd_set_attr(ieee, 0, key, &v);
-    if (r != DEVCMD_OK) ESP_LOGW(TAG, "output 0x%016" PRIX64 " %s: %s", ieee, key, device_cmd_result_str(r));
+    if (!device_cmd_accepted(r)) ESP_LOGW(TAG, "output 0x%016" PRIX64 " %s: %s", ieee, key, device_cmd_result_str(r));
 }
 
 bool exposes_of(uint64_t ieee, JsonDocument& doc) {

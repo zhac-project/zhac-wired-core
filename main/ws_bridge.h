@@ -14,9 +14,10 @@ void ws_bridge_install();
 // core, also used for Home Assistant commands). `v`: bool, integer or string.
 // `transition_ds`: this command's fade in tenths of a second, or -1 for the
 // device's own option (device_cmd_set_attr_ex; HA and MQTT leave it at -1).
-// On failure `*err` (if given) names the reason.
+// True when taken (done or queued); `*queued` (if given) true for a Shelly RPC setting the hub sends in the
+// background, shown once the device confirms (W6-B fix round 4). On failure `*err` (if given) names the reason.
 bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v, const char** err,
-                        int32_t transition_ds = -1);
+                        int32_t transition_ds = -1, bool* queued = nullptr);
 
 // Broadcast a push event to all WS clients (+ relay mirror).
 // data is the payload that becomes {"event": event, "data": data}.

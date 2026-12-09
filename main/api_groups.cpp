@@ -205,7 +205,7 @@ size_t group_cmd(const char* body, size_t len, char* out, size_t cap) {
 
     uint8_t sent = 0, failed = 0;
     for (uint8_t i = 0; i < r.member_count; i++) {
-        if (device_cmd_set_attr_ex(r.members[i].ieee, r.members[i].ep, key, &val, transition_ds) == DEVCMD_OK)
+        if (device_cmd_accepted(device_cmd_set_attr_ex(r.members[i].ieee, r.members[i].ep, key, &val, transition_ds)))
             sent++;
         else
             failed++;
