@@ -624,6 +624,10 @@ bool esp_zb_af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
                     const uint8_t* zcl_data, size_t zcl_len) {
     return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false);
 }
+bool esp_zb_af_send_from(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
+                         const uint8_t* zcl_data, size_t zcl_len, uint8_t src_ep) {
+    return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false, 0x0104, src_ep ? src_ep : 1);
+}
 // The same with the frame's APS profile (a converter's TzDispatchResult::profile_id, Shelly Gen4 RPC 0xC001; W6-B2 H3)
 // and the hub's endpoint it goes from (TzDispatchResult::src_endpoint, Schneider EER53000 11; W6-H4); 0 = 0x0104 / 1.
 static bool esp_zb_af_send_profile(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,

@@ -13,6 +13,10 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **Binds to endpoint 11 and replies from it** (W6-H4 fix 1): the esp-zigbee backend registers
+  `zhac_adapter_register_configure_bind_to` (a definition's `bind_dst_endpoint`: Schneider EER53000 binds its
+  genBasic / genPowerCfg / hvacThermostat to the hub's endpoint 11, as z2m), and a converter's reply with
+  `kStepFlagSrcEndpoint11` (EER53000's read responses) goes from endpoint 11 (`esp_zb_af_send_from`).
 - **Coordinator endpoint 11, and frames sent from it** (SLS round W6-H4, with embedded-zhc / zhac-components W6-H4).
   The hub registers a second endpoint, 11 (Home Automation, Basic server only, as endpoint 1's device id), next to
   endpoint 1; a converter that sends from it (Schneider EER53000's queued settings, z2m `srcEndpoint: 11`) now goes

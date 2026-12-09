@@ -94,6 +94,10 @@ bool zb_groups_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,
 // the apsde request plumbing.
 bool esp_zb_af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
                     const uint8_t* zcl_data, size_t zcl_len);
+// The same from the hub's endpoint `src_ep` (0 = 1): a reply a converter sends from endpoint 11 (Schneider EER53000's
+// read responses, kStepFlagSrcEndpoint11; W6-H4 fix 1).
+bool esp_zb_af_send_from(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
+                         const uint8_t* zcl_data, size_t zcl_len, uint8_t src_ep);
 
 // Defined in esp_zigbee_backend.cpp: the radio's factory address when the
 // network runs under a different (pinned) one, else 0. Binds made to it before

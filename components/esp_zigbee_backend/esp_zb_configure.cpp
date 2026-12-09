@@ -205,7 +205,9 @@ bool fix_binds(uint64_t ieee) {
 
 // ── Transports registered with zhc_adapter ────────────────────────────────
 
-bool cfg_bind(uint64_t ieee, uint8_t ep, uint16_t cluster) {
+// Bind the device's (ep, cluster) to the hub's endpoint `dst` (a definition's bind_dst_endpoint: EER53000 11; the
+// default endpoint 1 otherwise).
+bool bind_to_hub(uint64_t ieee, uint8_t ep, uint16_t cluster, uint8_t dst) {
     uint16_t nwk = 0;
     if (!nwk_of(ieee, &nwk)) {
         ESP_LOGW(TAG, "bind: unknown ieee %016llx", (unsigned long long)ieee);
@@ -222,12 +224,18 @@ bool cfg_bind(uint64_t ieee, uint8_t ep, uint16_t cluster) {
     if (const uint64_t stale = esp_zb_stale_bind_target(); stale && stale != coord && fix_binds(ieee)) {
         unbind_no_wait(nwk, ieee, ep, cluster, stale, 1);
     }
-    // Destination is always the coordinator's endpoint 1 -- that is the
-    // endpoint this firmware registers and the one reports must land on.
-    const bool ok = do_bind(nwk, ieee, ep, cluster, coord, 1, /*unbind=*/false);
-    ESP_LOGI(TAG, "bind %016llx ep %u cluster 0x%04x -> coordinator: %s",
-             (unsigned long long)ieee, ep, cluster, ok ? "ok" : "FAILED");
+    // Destination: the coordinator's endpoint 1 -- the endpoint reports land on -- unless the definition names
+    // another one this firmware registers (11, W6-H4).
+    const bool ok = do_bind(nwk, ieee, ep, cluster, coord, dst, /*unbind=*/false);
+    ESP_LOGI(TAG, "bind %016llx ep %u cluster 0x%04x -> coordinator ep %u: %s",
+             (unsigned long long)ieee, ep, cluster, dst, ok ? "ok" : "FAILED");
     return ok;
+}
+
+bool cfg_bind(uint64_t ieee, uint8_t ep, uint16_t cluster) { return bind_to_hub(ieee, ep, cluster, 1); }
+
+bool cfg_bind_to(uint64_t ieee, uint8_t ep, uint16_t cluster, uint8_t dst) {
+    return bind_to_hub(ieee, ep, cluster, dst ? dst : 1);
 }
 
 bool cfg_report(uint64_t ieee, uint8_t ep, uint16_t cluster, uint16_t attr_id,
@@ -309,7 +317,8 @@ bool cfg_cmd(uint64_t /*ieee*/, uint16_t nwk, uint8_t ep, uint16_t cluster,
     const size_t p = zhc_zcl::cluster_command(f, sizeof(f), seq,
                                               cmd_id, payload, payload_len, flags, manu);
     if (p == 0) return false;
-    return esp_zb_af_send(nwk, ep, cluster, f, p);
+    // kStepFlagSrcEndpoint11: from the hub's endpoint 11 (EER53000's read responses, W6-H4 fix 1).
+    return esp_zb_af_send_from(nwk, ep, cluster, f, p, (flags & 0x40) ? 11 : 1);
 }
 
 bool cfg_read(uint64_t /*ieee*/, uint16_t nwk, uint8_t ep, uint16_t cluster,
@@ -362,6 +371,7 @@ void esp_zb_configure_register() {
         return;
     }
     zhac_adapter_register_configure(&cfg_bind, &cfg_report);
+    zhac_adapter_register_configure_bind_to(&cfg_bind_to);
     zhac_adapter_register_configure_ex(&cfg_cmd, &cfg_read, &cfg_sleep);
     zhac_adapter_register_configure_write(&cfg_write);
     ESP_LOGI(TAG, "configure transports registered (bind/report/cmd/read/write)");
