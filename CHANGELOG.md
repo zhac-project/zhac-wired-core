@@ -41,6 +41,7 @@ contents become the release-tag annotation at `just release`.
 
 ### Changed
 
+- **CI size gate raised to 95 % of the 6 MB app slot** (`tools/check_app_fits.sh`; owner 2026-12-09). The z2m-parity round brings the images to about 94 % (P4 rev3x 5.94 MB, S31 5.88 MB) after deduplicating the definition tables; the gate still fails a build while about 300 KB are left.
 - **REST: a value the hub cannot keep answers 409** (`DEVCMD_NOT_KEPT`, the shadow's table full), as "Too many timers" does; it was 500.
 
 ### Fixed

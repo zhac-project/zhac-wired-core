@@ -4,7 +4,7 @@
 #
 # An installed hub keeps the partition table it was flashed with, so an app image that outgrows its OTA slot
 # can no longer be installed over the network (review 2026-10-24 PB-07). Fail while there is room to act:
-# past 90 % of the smallest app partition in partitions.csv.
+# past 95 % of the smallest app partition in partitions.csv.
 #   tools/check_app_fits.sh build [build.s31 ...]      build directories, relative to the repo root
 set -e
 cd "$(dirname "$0")/.."
@@ -25,8 +25,8 @@ for d in sys.argv[1:]:
     img = os.path.join(d, "zhac-wired-core.bin")
     n = os.path.getsize(img)
     pct = 100.0 * n / slot
-    ok = pct <= 90.0
-    print(f"{'OK' if ok else 'FAIL'}: {img} is {n:,} B, {pct:.1f} % of the {slot // 1024} KB app slot (limit 90 %)",
+    ok = pct <= 95.0
+    print(f"{'OK' if ok else 'FAIL'}: {img} is {n:,} B, {pct:.1f} % of the {slot // 1024} KB app slot (limit 95 %)",
           file=sys.stdout if ok else sys.stderr)
     fails += not ok
 sys.exit(fails)
