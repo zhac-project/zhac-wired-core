@@ -24,6 +24,11 @@ static ZapDevice before() {   // the record when the interview took its snapshot
 }
 
 int main() {
+    // W6-B fix round 2 (I-B): a known device whose applicationVersion the hub does not keep is read again.
+    expect("no identity: Basic read", interview_reads_basic(false, -1) && interview_reads_basic(false, 145));
+    expect("identity but no version kept: Basic read (re-interview, late identity)", interview_reads_basic(true, -1));
+    expect("identity and version kept: no read", !interview_reads_basic(true, 145));
+
     // The interview's result: topology and identity read from the device.
     ZapDevice iv = before();
     iv.device_type = 2;

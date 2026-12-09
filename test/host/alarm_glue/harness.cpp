@@ -67,6 +67,8 @@ const std::string big_siren = [] {
 std::map<uint64_t, Dev> devs = {
     {0x6, {"Big door", big_exposes.c_str()}},
     {0x13, {"Big siren", big_siren.c_str()}},
+    // W6-B fix round 2 (review m-5): a duration with fractional bounds (the hub's value_decimals).
+    {0x14, {"Frac siren", R"([{"name":"duration","type":"numeric","access":3,"unit":"s","value_min":0.5,"value_max":1799.5}])"}},
     {0x1, {"Front door", R"([{"name":"contact","type":"binary","access":1}])"}},
     {0x2, {"Hall motion", R"([{"name":"occupancy","type":"binary","access":1}])"}},
     {0x3, {"Kitchen leak", R"([{"name":"water_leak","type":"binary","access":1}])"}},
@@ -724,6 +726,13 @@ int main_flow() {
         tuya_siren_setup(o, 60);
         CHECK(g_all_cmds.size() == cmds + 1 && g_all_cmds.back() == "cmd:13:melody=5", "a Tuya siren with a big list gets its melody");
         CHECK(psram_asks() > 0, "  its list parsed into PSRAM");
+        AlarmOutput f{};
+        f.ieee = 0x14;
+        f.kind = AlarmOutKind::ALARM;
+        tuya_siren_setup(f, 3600);
+        CHECK(g_all_cmds.back() == "cmd:14:duration=1799", "fractional bounds: the duration is clamped to 1799 (max 1799.5)");
+        tuya_siren_setup(f, 0);
+        CHECK(g_all_cmds.back() == "cmd:14:duration=1", "  and raised to 1 (min 0.5)");
         CHECK(has_sensor_key(h::big_exposes.c_str(), h::big_exposes.size()) && psram_asks() > 0,
               "a sensor's big list: its contact found, the names kept in PSRAM");
         CHECK(alarm_output_misfit(AlarmOutKind::STATE, h::big_exposes.c_str(), h::big_exposes.size(), psram_json()) &&

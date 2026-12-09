@@ -570,9 +570,13 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
     // by the APS hook) or an earlier attempt. Reading it again only queues
     // more frames for a sleeping device, and a miss used to downgrade a
     // MATCHED device to UNKNOWN. Keep what we have.
+    // A known device is read again when the hub keeps no applicationVersion for it (a re-interview of one paired
+    // before the version was kept, or an identity from the late path): definition matching needs it (W6-B fix
+    // round 2, I-B). Its identity stays whatever that read brings.
     const bool known_identity = work.model_id[0] || work.manufacturer_name[0];
     s_basic_send_failed = false;
-    const bool have_identity = known_identity || read_basic(&work, nwk);
+    const bool read = interview_reads_basic(known_identity, zhac_adapter_app_version(ieee));
+    const bool have_identity = (read && read_basic(&work, nwk)) || known_identity;
     work.interview_state = static_cast<uint8_t>(
         have_identity ? InterviewState::IDENTITY_READY : InterviewState::IDENTITY_PENDING);
 

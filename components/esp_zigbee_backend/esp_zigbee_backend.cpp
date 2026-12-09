@@ -71,6 +71,7 @@
 #include "zap_common.h"
 #include "zap_store.h"
 #include "zhc_adapter.h"
+#include "zigbee_interview_utils.h"   // zigbee_parse_app_version
 #include "zigbee_diagnostics.h"
 #include "zigbee_configure_queue.h"
 #include "zigbee_identity.h"
@@ -481,6 +482,10 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
     esp_zb_cfg_feed_zcl(nwk, ind->cluster_id, ind->src_endpoint, ind->asdu,
                         static_cast<uint8_t>(ind->asdu_length));
     feed_late_identity(nwk, ind->cluster_id, ind->asdu, ind->asdu_length);
+    // Basic's applicationVersion, from whatever Basic answer or report comes by (the interview's own read, a late
+    // one): definition matching keeps it (W6-B fix round 2, I-B; -1 = not in this frame, ignored).
+    if (ind->cluster_id == 0x0000 && ind->asdu && ind->asdu_length <= 0xFF)
+        zhac_adapter_set_app_version(ieee, zigbee_parse_app_version(ind->asdu, static_cast<uint8_t>(ind->asdu_length)));
 
     // Identity strings for the matcher, straight from the pool snapshot (the
     // static record above; every use below is behind `have`).

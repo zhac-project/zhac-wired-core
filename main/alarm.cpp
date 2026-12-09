@@ -8,6 +8,7 @@
 // network: the state records, notifications, the Alarm device, rule events, outputs, the page.
 #include "alarm.h"
 
+#include <cmath>
 #include <atomic>
 #include <cinttypes>
 #include <cstdio>
@@ -335,8 +336,9 @@ void tuya_siren_setup(const AlarmOutput& s, uint16_t secs) {
     if (const JsonObjectConst e = expose(ex, "volume"); s.volume[0] && !e.isNull()) set_label(s.ieee, "volume", e, s.volume);
     if (const JsonObjectConst e = expose(ex, "duration"); !e.isNull()) {
         long v = std::strcmp(e["unit"] | "", "min") == 0 ? (secs + 59) / 60 : secs;
-        if (e["value_max"].is<long>() && v > e["value_max"].as<long>()) v = e["value_max"].as<long>();
-        if (e["value_min"].is<long>() && v < e["value_min"].as<long>()) v = e["value_min"].as<long>();
+        // Bounds may be fractional (the hub's value_decimals): the whole number inside them (W6-B fix round 2, m-5).
+        if (e["value_max"].is<double>() && v > e["value_max"].as<double>()) v = static_cast<long>(std::floor(e["value_max"].as<double>()));
+        if (e["value_min"].is<double>() && v < e["value_min"].as<double>()) v = static_cast<long>(std::ceil(e["value_min"].as<double>()));
         set(s.ieee, "duration", device_cmd_int(v));
     }
 }

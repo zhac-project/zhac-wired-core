@@ -16,6 +16,14 @@
 
 #include "zap_common.h"
 
+// Whether this interview reads the device's Basic cluster: when it has no identity yet, and also when it has one but
+// the hub keeps no applicationVersion for it (a re-interview of a device paired before the version was kept, or an
+// identity that came by the late path): definition matching needs it (HOBEIAN ZG-101Z vs ZG-101ZD; W6-B fix round 2,
+// I-B). `app_version`: zhac_adapter_app_version, -1 none.
+inline bool interview_reads_basic(bool known_identity, int app_version) {
+    return !known_identity || app_version < 0;
+}
+
 inline void interview_merge(ZapDevice* live, const ZapDevice& iv) {
     // Topology: this interview just read it.
     live->device_type       = iv.device_type;
