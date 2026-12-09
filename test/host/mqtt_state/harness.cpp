@@ -187,6 +187,16 @@ int main() {
            g_pubs.size() == 1 && g_pubs[0].retain && parse(g_pubs[0])["attrs"]["notificationComplete"].isNull());
     g_shadow.pop_back();
 
+    // Re-grade by effect: a gang's action (action_1) is a press too (z2m state.ts never caches action_.*): at once,
+    // not retained, and never in a later retained state, so a new subscriber is not handed an old press.
+    g_shadow.push_back(attr("action_1", VAL_STR, 0, "single"));
+    g_pubs.clear();
+    on_attr(report("action_1", VAL_STR, 0, false, "single"));
+    expect("action_1: the press not retained, then a retained state without it",
+           g_pubs.size() == 2 && !g_pubs[0].retain && parse(g_pubs[0])["attrs"]["action_1"] == "single" &&
+               g_pubs[1].retain && parse(g_pubs[1])["attrs"]["action_1"].isNull());
+    g_shadow.pop_back();
+
     // A bookkeeping key ending a report still ends it.
     g_pubs.clear();
     on_attr(report("_since", VAL_INT, 6, false));

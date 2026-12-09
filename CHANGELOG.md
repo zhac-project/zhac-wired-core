@@ -30,6 +30,7 @@ contents become the release-tag annotation at `just release`.
 ### Fixed
 
 - **Inovelli `notificationComplete` on `<root>/devices/<IEEE>/state` is an event** (`mqtt_glue.cpp`, SLS W6-B fix round 1, I-2). Like a press: published once with the state, not retained, and left out of every later retained state message. It stayed in the retained state JSON, so every later report of the switch (power, energy) repeated the last completion to an MQTT consumer written for z2m, which publishes `""` right after it.
+- **A gang's `action_<x>` on `<root>/devices/<IEEE>/state` is a press** (via zhac-components `ha::state_retained`, SLS W6-B fix round 1 re-grade): published once with the state, not retained, never in a later retained state. z2m never caches `action_.*`, so a new subscriber no longer gets an old press. `click` / `event` / `scene` stay in the state, as in z2m.
 - **A frame over 82 bytes is refused with a clear log line** (`esp_zigbee_backend`, SLS W6-B fix round 1). esp-zigbee takes at most 82 bytes in one APS frame without APS security or fragmentation (its `aps_get_max_asdu`; over it the request fails with APS status 0xA0, ASDU_TOO_LONG, logged only as error 928). The backend now refuses such a frame before the stack: "frame to 0x… cluster 0x… not sent: N bytes, one Zigbee frame carries 82 at most". The hub's encoder already stops at 82 (zhac-components W6-B1), so this guards the backend's own callers.
 
 ### Security
