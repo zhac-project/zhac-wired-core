@@ -416,6 +416,27 @@ int main() {
         g_sent.resize(before);
     }
 
+    // W6-B2 H3: a frame sent with the converter's APS profile (Shelly Gen4 RPC 0xC001) carries it, and so does its
+    // resend after the address lookup; the plain send stays Home Automation (0x0104).
+    {
+        later();
+        g_aps_err = 0;
+        g_zdo_err = 0;
+        g_pool = {{kPlug, 0x1234, false}, {kSensor, 0x2222, true}};
+        g_map = {{0x1234, kPlug}, {0x2222, kSensor}};
+        const std::uint8_t on[3] = {0x01, 0x77, 0x01};
+        expect("a frame with profile 0xC001 goes with it",
+               esp_zb_af_send_profile(0x1234, 239, 0x0006, on, sizeof(on), 0xC001) && g_sent.back().profile == 0xC001 &&
+                   g_sent.back().ep == 239);
+        const std::size_t sent_before = g_sent.size();
+        confirm(0x1234, Bytes(on, on + sizeof(on)), kNoAck);
+        last_lookup_ends(kPlug, 0x1234);
+        expect("  its resend after the address lookup too",
+               g_sent.size() == sent_before + 1 && g_sent.back().profile == 0xC001);
+        expect("  a plain send stays Home Automation", esp_zb_af_send(0x1234, 1, 0x0006, on, sizeof(on)) &&
+                                                         g_sent.back().profile == 0x0104);
+    }
+
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

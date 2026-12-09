@@ -586,13 +586,18 @@ uint32_t ms_now() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 }  // namespace
 
 static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                    const uint8_t* zcl_data, size_t zcl_len, bool resend);
+                    const uint8_t* zcl_data, size_t zcl_len, bool resend, uint16_t profile_id = 0x0104);
 
 // Non-static: esp_zb_interview.cpp sends its Basic-cluster reads through this
 // rather than duplicating the apsde plumbing (declared in esp_zb_interview.h).
 bool esp_zb_af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
                     const uint8_t* zcl_data, size_t zcl_len) {
     return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false);
+}
+// The same with the frame's APS profile (a converter's TzDispatchResult::profile_id, Shelly Gen4 RPC 0xC001; W6-B2 H3).
+static bool esp_zb_af_send_profile(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
+                                   const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id) {
+    return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false, profile_id ? profile_id : 0x0104);
 }
 
 // The lookup after a failed send ended (stack task).
@@ -629,7 +634,7 @@ static void on_nwk_addr(const ezb_zdo_nwk_addr_req_result_t* r, void* ctx) {
         ESP_LOGI(TAG, "%016llx: cluster 0x%04x not sent again", (unsigned long long)ieee, s_resend.cluster);
         return;
     }
-    af_send(nwk, s_resend.ep, s_resend.cluster, s_resend.data, s_resend.len, true);
+    af_send(nwk, s_resend.ep, s_resend.cluster, s_resend.data, s_resend.len, true, s_resend.profile);
 }
 
 // The stack's APSDE-DATA.confirm for a frame sent by af_send (stack task).
@@ -682,7 +687,7 @@ static void on_apsde_confirm(const ezb_apsde_data_confirm_t* c) {
 }
 
 static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                    const uint8_t* zcl_data, size_t zcl_len, bool resend) {
+                    const uint8_t* zcl_data, size_t zcl_len, bool resend, uint16_t profile_id) {
     if (!zcl_data || zcl_len == 0) return false;
     // esp-zigbee takes at most 82 bytes in one APS frame without APS security or fragmentation (its
     // aps_get_max_asdu; over it, the request fails with APS status 0xA0, ASDU_TOO_LONG); the hub sends no
@@ -700,7 +705,7 @@ static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
     req.src_endpoint = 1;
     req.dst_endpoint = dst_ep ? dst_ep : 1;
     req.cluster_id   = cluster_id;
-    req.profile_id   = 0x0104;   // Home Automation
+    req.profile_id   = profile_id;   // Home Automation unless a converter names another (Shelly RPC 0xC001)
     req.radius       = 0;
     req.tx_options   = EZB_APSDE_TX_OPT_ACK_TX;
     req.asdu_length  = static_cast<uint16_t>(zcl_len);
@@ -714,6 +719,7 @@ static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
         s_stage.ep = req.dst_endpoint;
         s_stage.cluster = cluster_id;
         s_stage.len = static_cast<uint8_t>(zcl_len);
+        s_stage.profile = profile_id;
         std::memcpy(s_stage.data, zcl_data, zcl_len);
         token = s_tx.sent(s_stage, resend, now);   // before the request: its confirm can come first
         taskEXIT_CRITICAL(&s_tx_mux);
@@ -811,7 +817,7 @@ static bool from_self(const ezb_address_t& src) {
 // Returns the TSN it put on the air (zcl_seq_next(): 1..255), or 0 when the frame did not go out. The
 // adapter keeps it with a held write: the device's Write Attributes Response echoes it (zhac_af_send_fn_t).
 static uint8_t esp_zb_adapter_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                                   const uint8_t* zcl_data, size_t zcl_len) {
+                                   const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id) {
     uint8_t f[128];
     if (!zcl_data || zcl_len > sizeof(f)) return 0;
     const size_t tsn_at = (zcl_data[0] & 0x04) ? 3 : 1;   // manufacturer code sits before it
@@ -819,7 +825,7 @@ static uint8_t esp_zb_adapter_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t c
     std::memcpy(f, zcl_data, zcl_len);
     const uint8_t tsn = zcl_seq_next();
     f[tsn_at] = tsn;
-    return esp_zb_af_send(nwk_addr, dst_ep, cluster_id, f, zcl_len) ? tsn : 0;
+    return esp_zb_af_send_profile(nwk_addr, dst_ep, cluster_id, f, zcl_len, profile_id) ? tsn : 0;
 }
 
 // ── Coordinator address pin ──────────────────────────────────────────────

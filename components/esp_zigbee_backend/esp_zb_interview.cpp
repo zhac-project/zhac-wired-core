@@ -331,7 +331,7 @@ bool s_basic_send_failed = false;
 
 bool read_basic_once(uint16_t nwk, uint8_t ep, uint8_t tsn) {
     static const uint8_t kAttrs[] = {
-        0x01, 0x00,   // 0x0001 manufacturerCode (parsed by the shared helper)
+        0x01, 0x00,   // 0x0001 applicationVersion (definition matching, zhac_adapter_set_app_version)
         0x04, 0x00,   // 0x0004 manufacturerName
         0x05, 0x00,   // 0x0005 modelIdentifier
         0x07, 0x00,   // 0x0007 powerSource -- ignored by the helper, harmless
@@ -421,6 +421,8 @@ bool read_basic(ZapDevice* work, uint16_t nwk) {
         if (const uint8_t ps = parse_power_source(s_basic_buf, s_basic_len)) {
             work->power_source = ps;
         }
+        // z2m fingerprints may name it (HOBEIAN ZG-101Z: 145); kept with the device's values (W6-B2 H6).
+        zhac_adapter_set_app_version(work->ieee_addr, zigbee_parse_app_version(s_basic_buf, s_basic_len));
         if (any) {
             work->manufacturer_code = mfg_code;
             if (work->model_id[0] || work->manufacturer_name[0]) return true;
