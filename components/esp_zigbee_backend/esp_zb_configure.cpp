@@ -226,6 +226,18 @@ bool bind_to_hub(uint64_t ieee, uint8_t ep, uint16_t cluster, uint8_t dst) {
     }
     // Destination: the coordinator's endpoint 1 -- the endpoint reports land on -- unless the definition names
     // another one this firmware registers (11, W6-H4).
+    if (dst != 1) {
+        // The stack refused endpoint 11 at boot (esp_zigbee_backend.cpp): bind where the hub listens (W6-H4 fix 2).
+        if (dst == 11 && !esp_zb_endpoint11_registered()) {
+            ESP_LOGW(TAG, "bind %016llx ep %u cluster 0x%04x: hub endpoint 11 is not registered -- bound to endpoint 1",
+                     (unsigned long long)ieee, ep, cluster);
+            dst = 1;
+        } else {
+            // A device configured before (EER53000 before W6-H4) is bound to endpoint 1 too: drop that bind, or every
+            // report comes twice (W6-H4 fix 2). Its answer does not matter.
+            unbind_no_wait(nwk, ieee, ep, cluster, coord, 1);
+        }
+    }
     const bool ok = do_bind(nwk, ieee, ep, cluster, coord, dst, /*unbind=*/false);
     ESP_LOGI(TAG, "bind %016llx ep %u cluster 0x%04x -> coordinator ep %u: %s",
              (unsigned long long)ieee, ep, cluster, dst, ok ? "ok" : "FAILED");
@@ -317,8 +329,8 @@ bool cfg_cmd(uint64_t /*ieee*/, uint16_t nwk, uint8_t ep, uint16_t cluster,
     const size_t p = zhc_zcl::cluster_command(f, sizeof(f), seq,
                                               cmd_id, payload, payload_len, flags, manu);
     if (p == 0) return false;
-    // kStepFlagSrcEndpoint11: from the hub's endpoint 11 (EER53000's read responses, W6-H4 fix 1).
-    return esp_zb_af_send_from(nwk, ep, cluster, f, p, (flags & 0x40) ? 11 : 1);
+    // kStepFlagSrcEndpoint11 (0x80): from the hub's endpoint 11 (EER53000's read responses, W6-H4 fix 1 / fix 2).
+    return esp_zb_af_send_from(nwk, ep, cluster, f, p, (flags & 0x80) ? 11 : 1);
 }
 
 bool cfg_read(uint64_t /*ieee*/, uint16_t nwk, uint8_t ep, uint16_t cluster,

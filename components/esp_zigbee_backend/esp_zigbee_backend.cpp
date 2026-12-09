@@ -186,6 +186,9 @@ static void pool_set_nwk(uint64_t ieee, uint16_t nwk) {
 // Part B) -- this is the esp-zigbee "rank 1" path from that document.
 static constexpr uint16_t kDefaultGroups[] = {101, 102, 103, 104, 105, 106, 107, 108};
 
+static bool s_ep11_registered = false;
+bool esp_zb_endpoint11_registered() { return s_ep11_registered; }
+
 static void register_coordinator_endpoint() {
     ezb_af_ep_config_t cfg{};
     cfg.ep_id              = 1;
@@ -235,9 +238,9 @@ static void register_coordinator_endpoint() {
         ep11 = false;
         e = ezb_af_device_desc_register(dev);
     }
+    s_ep11_registered = e == 0 && ep11 && ezb_af_get_simple_desc(11);
     ESP_LOGI(TAG, "coordinator endpoint 1 (Basic + Groups + OTA server): %s (%d); endpoint 11 (Basic): %s",
-             e == 0 ? "registered" : "FAILED", (int)e,
-             e == 0 && ep11 && ezb_af_get_simple_desc(11) ? "registered" : "not registered");
+             e == 0 ? "registered" : "FAILED", (int)e, s_ep11_registered ? "registered" : "not registered");
 }
 
 // The stack's own Groups server calls this to add an endpoint to a group (it
