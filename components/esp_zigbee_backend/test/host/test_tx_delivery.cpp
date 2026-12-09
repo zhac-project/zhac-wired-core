@@ -445,9 +445,9 @@ int main() {
         g_zdo_err = 0;
         g_pool = {{kPlug, 0x1234, false}, {kSensor, 0x2222, true}};
         g_map = {{0x1234, kPlug}, {0x2222, kSensor}};
-        const std::uint8_t cal[5] = {0x15, 0x5E, 0x10, 0x78, 0xE2};
+        const std::uint8_t cal[5] = {0x15, 0x5E, 0x10, 0x78, 0xE2};   // (on genOnOff: the stub confirms that cluster)
         expect("a frame from endpoint 11 goes from it (Home Automation)",
-               esp_zb_af_send_profile(0x1234, 11, 0x0201, cal, sizeof(cal), 0, 11) && g_sent.back().src_ep == 11 &&
+               esp_zb_af_send_profile(0x1234, 11, 0x0006, cal, sizeof(cal), 0, 11) && g_sent.back().src_ep == 11 &&
                    g_sent.back().ep == 11 && g_sent.back().profile == 0x0104);
         confirm(0x1234, Bytes(cal, cal + sizeof(cal)), kNoAck);
         const std::size_t sent_before = g_sent.size();

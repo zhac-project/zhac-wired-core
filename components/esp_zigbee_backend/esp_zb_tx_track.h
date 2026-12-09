@@ -46,6 +46,7 @@ struct Frame {
     std::uint8_t  len;
     std::uint8_t  data[kFrameMax];
     std::uint16_t profile;   // APS profile it went with (0x0104, or a converter's: Shelly Gen4 RPC 0xC001)
+    std::uint8_t  src_ep;    // the hub's endpoint it went from (1, or a converter's: Schneider EER53000 11; W6-H4)
 };
 
 // A cluster command from the hub to the device: its command id. -1 for global

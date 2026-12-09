@@ -211,9 +211,33 @@ static void register_coordinator_endpoint() {
     ota_cfg.ota_upgrade_file_table_size = 1;
     ezb_af_endpoint_add_cluster_desc(ep, ezb_zcl_ota_upgrade_create_cluster_desc(&ota_cfg, EZB_ZCL_CLUSTER_SERVER));
     ezb_af_device_add_endpoint_desc(dev, ep);
-    const ezb_err_t e = ezb_af_device_desc_register(dev);
-    ESP_LOGI(TAG, "coordinator endpoint 1 (Basic + Groups + OTA server): %s (%d)",
-             e == 0 ? "registered" : "FAILED", (int)e);
+    // Endpoint 11, Home Automation, the same device id: the hub's source endpoint for the frames a converter sends
+    // from it (z2m srcEndpoint 11: Schneider EER53000's queued settings; z-stack and herdsman register endpoint 11
+    // too). Basic server only, a cluster endpoint 1 answers as well: nothing new is taken in. Endpoint 1 keeps the
+    // groups, OTA and every frame the hub sends by default; when the stack refuses endpoint 11, endpoint 1 is
+    // registered alone, as before (W6-H4).
+    bool ep11 = false;
+    if (ezb_af_dev_get_max_endpoint_num() < 2) {
+        const ezb_err_t m = ezb_af_dev_set_max_endpoint_num(2);
+        ESP_LOGI(TAG, "coordinator: room for 2 endpoints: %s (%d)", m == 0 ? "ok" : "FAILED", (int)m);
+    }
+    ezb_af_ep_config_t cfg11 = cfg;
+    cfg11.ep_id = 11;
+    ezb_af_ep_desc_t ep_11 = ezb_af_create_endpoint_desc(&cfg11);
+    if (ep_11 != EZB_INVALID_AF_EP_DESC) {
+        ezb_af_endpoint_add_cluster_desc(ep_11, ezb_zcl_basic_create_cluster_desc(nullptr, EZB_ZCL_CLUSTER_SERVER));
+        ep11 = ezb_af_device_add_endpoint_desc(dev, ep_11) == 0;
+    }
+    ezb_err_t e = ezb_af_device_desc_register(dev);
+    if (e != 0 && ep11) {
+        ESP_LOGW(TAG, "coordinator endpoints 1 + 11 refused (%d) -- endpoint 1 alone", (int)e);
+        ezb_af_device_remove_endpoint_desc(dev, 11);
+        ep11 = false;
+        e = ezb_af_device_desc_register(dev);
+    }
+    ESP_LOGI(TAG, "coordinator endpoint 1 (Basic + Groups + OTA server): %s (%d); endpoint 11 (Basic): %s",
+             e == 0 ? "registered" : "FAILED", (int)e,
+             e == 0 && ep11 && ezb_af_get_simple_desc(11) ? "registered" : "not registered");
 }
 
 // The stack's own Groups server calls this to add an endpoint to a group (it
@@ -591,7 +615,8 @@ uint32_t ms_now() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 }  // namespace
 
 static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                    const uint8_t* zcl_data, size_t zcl_len, bool resend, uint16_t profile_id = 0x0104);
+                    const uint8_t* zcl_data, size_t zcl_len, bool resend, uint16_t profile_id = 0x0104,
+                    uint8_t src_ep = 1);
 
 // Non-static: esp_zb_interview.cpp sends its Basic-cluster reads through this
 // rather than duplicating the apsde plumbing (declared in esp_zb_interview.h).
@@ -599,10 +624,12 @@ bool esp_zb_af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
                     const uint8_t* zcl_data, size_t zcl_len) {
     return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false);
 }
-// The same with the frame's APS profile (a converter's TzDispatchResult::profile_id, Shelly Gen4 RPC 0xC001; W6-B2 H3).
+// The same with the frame's APS profile (a converter's TzDispatchResult::profile_id, Shelly Gen4 RPC 0xC001; W6-B2 H3)
+// and the hub's endpoint it goes from (TzDispatchResult::src_endpoint, Schneider EER53000 11; W6-H4); 0 = 0x0104 / 1.
 static bool esp_zb_af_send_profile(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                                   const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id) {
-    return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false, profile_id ? profile_id : 0x0104);
+                                   const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id, uint8_t src_ep = 0) {
+    return af_send(nwk_addr, dst_ep, cluster_id, zcl_data, zcl_len, false, profile_id ? profile_id : 0x0104,
+                   src_ep ? src_ep : 1);
 }
 
 // The lookup after a failed send ended (stack task).
@@ -639,7 +666,8 @@ static void on_nwk_addr(const ezb_zdo_nwk_addr_req_result_t* r, void* ctx) {
         ESP_LOGI(TAG, "%016llx: cluster 0x%04x not sent again", (unsigned long long)ieee, s_resend.cluster);
         return;
     }
-    af_send(nwk, s_resend.ep, s_resend.cluster, s_resend.data, s_resend.len, true, s_resend.profile);
+    af_send(nwk, s_resend.ep, s_resend.cluster, s_resend.data, s_resend.len, true, s_resend.profile,
+            s_resend.src_ep ? s_resend.src_ep : 1);
 }
 
 // The stack's APSDE-DATA.confirm for a frame sent by af_send (stack task).
@@ -692,7 +720,7 @@ static void on_apsde_confirm(const ezb_apsde_data_confirm_t* c) {
 }
 
 static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                    const uint8_t* zcl_data, size_t zcl_len, bool resend, uint16_t profile_id) {
+                    const uint8_t* zcl_data, size_t zcl_len, bool resend, uint16_t profile_id, uint8_t src_ep) {
     if (!zcl_data || zcl_len == 0) return false;
     // esp-zigbee takes at most 82 bytes in one APS frame without APS security or fragmentation (its
     // aps_get_max_asdu; over it, the request fails with APS status 0xA0, ASDU_TOO_LONG); the hub sends no
@@ -707,7 +735,7 @@ static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
     ezb_apsde_data_req_t req{};
     req.dst_address.addr_mode   = EZB_ADDR_MODE_SHORT;
     req.dst_address.u.short_addr = nwk_addr;
-    req.src_endpoint = 1;
+    req.src_endpoint = src_ep;       // 1, or a converter's (EER53000: 11, registered at start; W6-H4)
     req.dst_endpoint = dst_ep ? dst_ep : 1;
     req.cluster_id   = cluster_id;
     req.profile_id   = profile_id;   // Home Automation unless a converter names another (Shelly RPC 0xC001)
@@ -725,6 +753,7 @@ static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
         s_stage.cluster = cluster_id;
         s_stage.len = static_cast<uint8_t>(zcl_len);
         s_stage.profile = profile_id;
+        s_stage.src_ep = src_ep;
         std::memcpy(s_stage.data, zcl_data, zcl_len);
         token = s_tx.sent(s_stage, resend, now);   // before the request: its confirm can come first
         taskEXIT_CRITICAL(&s_tx_mux);
@@ -822,7 +851,7 @@ static bool from_self(const ezb_address_t& src) {
 // Returns the TSN it put on the air (zcl_seq_next(): 1..255), or 0 when the frame did not go out. The
 // adapter keeps it with a held write: the device's Write Attributes Response echoes it (zhac_af_send_fn_t).
 static uint8_t esp_zb_adapter_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
-                                   const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id) {
+                                   const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id, uint8_t src_ep) {
     uint8_t f[128];
     if (!zcl_data || zcl_len > sizeof(f)) return 0;
     const size_t tsn_at = (zcl_data[0] & 0x04) ? 3 : 1;   // manufacturer code sits before it
@@ -830,7 +859,7 @@ static uint8_t esp_zb_adapter_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t c
     std::memcpy(f, zcl_data, zcl_len);
     const uint8_t tsn = zcl_seq_next();
     f[tsn_at] = tsn;
-    return esp_zb_af_send_profile(nwk_addr, dst_ep, cluster_id, f, zcl_len, profile_id) ? tsn : 0;
+    return esp_zb_af_send_profile(nwk_addr, dst_ep, cluster_id, f, zcl_len, profile_id, src_ep) ? tsn : 0;
 }
 
 // ── Coordinator address pin ──────────────────────────────────────────────
