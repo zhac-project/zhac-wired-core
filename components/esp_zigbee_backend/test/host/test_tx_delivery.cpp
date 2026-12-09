@@ -398,6 +398,25 @@ int main() {
     expect("  the hub's IEEE not known yet: no IEEE source is taken for it", !from_self(src));
     g_coord = kCoord;
 
+    // SLS W6-B fix round 1: esp-zigbee takes at most 82 bytes in one APS frame without APS security or fragmentation
+    // (its aps_get_max_asdu); a longer frame is refused here with a clear log line, before the stack sees it. A
+    // Slacky 10-transition schedule (66 bytes) and an 82-byte frame go.
+    {
+        g_aps_err = 0;
+        std::vector<std::uint8_t> big(83, 0x11);
+        const std::size_t before = g_sent.size();
+        expect("an 83-byte frame: refused, nothing handed to the stack",
+               !esp_zb_af_send(0x1234, 1, 0xEF00, big.data(), big.size()) && g_sent.size() == before);
+        big.resize(82);
+        expect("an 82-byte frame goes", esp_zb_af_send(0x1234, 1, 0xEF00, big.data(), big.size()) &&
+                                            g_sent.size() == before + 1 && g_sent.back().bytes.size() == 82);
+        big.resize(66);
+        expect("a 66-byte Slacky schedule goes", esp_zb_af_send(0x1234, 1, 0xEF00, big.data(), big.size()) &&
+                                                     g_sent.size() == before + 2);
+        g_sent.resize(before);
+    }
+
+
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

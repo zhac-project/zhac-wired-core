@@ -57,12 +57,14 @@ bool value_json(uint8_t type, int32_t int_val, const char* str_val, char* out, s
 }
 
 // The shadow's values as members of `obj`, without "_" bookkeeping keys and,
-// with `state_only`, without what a retained state must not hold: secrets and
-// the momentary action (ha::state_retained). A text whole, a long one too (C10;
-// one whose text is gone is left out).
+// with `state_only`, without what a retained state must not hold: secrets, the
+// momentary action (ha::state_retained) and an event z2m clears at once
+// (notificationComplete, ha::state_cleared_after; SLS W6-B fix round 1, I-2).
+// A text whole, a long one too (C10; one whose text is gone is left out).
 void add_attrs(JsonObject obj, uint64_t ieee, const ShadowAttr* sa, uint16_t n, bool state_only) {
     for (uint16_t j = 0; j < n; j++) {
-        if (sa[j].key[0] == '_' || (state_only && !ha::state_retained(sa[j].key))) continue;
+        if (sa[j].key[0] == '_' ||
+            (state_only && (!ha::state_retained(sa[j].key) || ha::state_cleared_after(sa[j].key)))) continue;
         if (sa[j].val_type == VAL_STR) {
             ShadowText t;
             if (device_shadow_text(ieee, sa[j].key, sa[j].str_val, &t)) set_shadow_text(obj[sa[j].key], t);
@@ -237,7 +239,8 @@ void on_attr(const Event& e) {
     }
     if (have) ha_bridge_publish_state(z.ieee, z.key, v);   // Home Assistant topics, only while discovery is on
     if (!mqtt_gw_is_connected()) return;
-    if (have && z.key[0] != '_' && !ha::state_retained(z.key)) publish_state(z.ieee, z.key, v, false);
+    if (have && z.key[0] != '_' && (!ha::state_retained(z.key) || ha::state_cleared_after(z.key)))
+        publish_state(z.ieee, z.key, v, false);
     // Retained only with discovery off: with it on, this topic is also the own topic of a value called `state`,
     // which Home Assistant reads bare -- a retained JSON would replace the retained 1/0 there.
     if (!z.more) publish_state(z.ieee, nullptr, nullptr, !ha_bridge_enabled());

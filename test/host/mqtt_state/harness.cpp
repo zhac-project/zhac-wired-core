@@ -169,6 +169,24 @@ int main() {
     on_attr(report("battery", VAL_INT, 89, false));
     expect("  and the report's state after its last attr", g_pubs.size() == 2 && g_pubs[1].retain);
 
+    // SLS W6-B fix round 1 (I-2): Inovelli's notificationComplete is an event, as z2m publishes it (the value, then
+    // "" on the next tick): at once, with the state, not retained; never in a later retained state.
+    g_shadow.push_back(attr("notificationComplete", VAL_STR, 0, "ALL_LEDS"));
+    g_pubs.clear();
+    on_attr(report("notificationComplete", VAL_STR, 0, false, "ALL_LEDS"));
+    expect("notificationComplete: two messages", g_pubs.size() == 2);
+    if (g_pubs.size() == 2) {
+        JsonDocument d0 = parse(g_pubs[0]), d1 = parse(g_pubs[1]);
+        expect("  the completion first, not retained, with the state",
+               !g_pubs[0].retain && d0["attrs"]["notificationComplete"] == "ALL_LEDS" && d0["attrs"]["battery"] == 90);
+        expect("  then the state, retained, without it", g_pubs[1].retain && d1["attrs"]["notificationComplete"].isNull());
+    }
+    g_pubs.clear();
+    on_attr(report("battery", VAL_INT, 90, false));
+    expect("  a later report's retained state does not repeat it (the shadow still holds it)",
+           g_pubs.size() == 1 && g_pubs[0].retain && parse(g_pubs[0])["attrs"]["notificationComplete"].isNull());
+    g_shadow.pop_back();
+
     // A bookkeeping key ending a report still ends it.
     g_pubs.clear();
     on_attr(report("_since", VAL_INT, 6, false));

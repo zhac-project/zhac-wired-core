@@ -684,6 +684,15 @@ static void on_apsde_confirm(const ezb_apsde_data_confirm_t* c) {
 static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
                     const uint8_t* zcl_data, size_t zcl_len, bool resend) {
     if (!zcl_data || zcl_len == 0) return false;
+    // esp-zigbee takes at most 82 bytes in one APS frame without APS security or fragmentation (its
+    // aps_get_max_asdu; over it, the request fails with APS status 0xA0, ASDU_TOO_LONG); the hub sends no
+    // fragmented frames, as z2m. Refused here, said plainly (SLS W6-B fix round 1).
+    constexpr size_t kMaxAsdu = 82;
+    if (zcl_len > kMaxAsdu) {
+        ESP_LOGW(TAG, "frame to 0x%04x cluster 0x%04x not sent: %u bytes, one Zigbee frame carries %u at most",
+                 nwk_addr, cluster_id, static_cast<unsigned>(zcl_len), static_cast<unsigned>(kMaxAsdu));
+        return false;
+    }
 
     ezb_apsde_data_req_t req{};
     req.dst_address.addr_mode   = EZB_ADDR_MODE_SHORT;
