@@ -118,7 +118,7 @@ bool do_bind(uint16_t nwk, uint64_t src_ieee, uint8_t src_ep, uint16_t cluster,
         return false;
     }
     const bool ok = do_bind_owned(nwk, src_ieee, src_ep, cluster, dst_ieee, dst_ep, unbind);
-    if (acked) *acked = s_bind_ok;
+    if (acked) *acked = ok && s_bind_ok;   // not sent (no lock) leaves s_bind_ok from the previous bind
     xSemaphoreGive(s_bind_op);
     return ok;
 }
