@@ -55,8 +55,12 @@ inline int command(const Frame& f) {
     return f.len >= 3 && (f.data[0] & 0x0F) == 0x01 ? f.data[2] : -1;
 }
 
-// Doing it twice is the same as once.
+// Doing it twice is the same as once. Never a frame with a converter's own APS profile (Shelly Gen4 RPC, 0xC001): one
+// part of an RPC whose frames the adapter's RPC task sends in order, each answered before the next; resent alone after
+// the address lookup it could land inside the next RPC and corrupt the JSON the device assembles (W6-B fix round 3,
+// m-a). The RPC task has failed it already (no answer); the user sets it again.
 inline bool repeatable(const Frame& f) {
+    if (f.profile != 0 && f.profile != 0x0104) return false;
     const int c = command(f);
     switch (f.cluster) {
     case 0x0006: return c != 0x02;                                                     // Toggle

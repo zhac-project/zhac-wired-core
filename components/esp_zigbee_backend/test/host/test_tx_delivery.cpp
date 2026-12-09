@@ -416,8 +416,9 @@ int main() {
         g_sent.resize(before);
     }
 
-    // W6-B2 H3: a frame sent with the converter's APS profile (Shelly Gen4 RPC 0xC001) carries it, and so does its
-    // resend after the address lookup; the plain send stays Home Automation (0x0104).
+    // W6-B2 H3: a frame sent with the converter's APS profile (Shelly Gen4 RPC 0xC001) carries it; the plain send stays
+    // Home Automation (0x0104). W6-B fix round 3 (m-a): such a frame is one part of an RPC, never resent alone after
+    // the address lookup (it could land inside the next RPC).
     {
         later();
         g_aps_err = 0;
@@ -431,8 +432,7 @@ int main() {
         const std::size_t sent_before = g_sent.size();
         confirm(0x1234, Bytes(on, on + sizeof(on)), kNoAck);
         last_lookup_ends(kPlug, 0x1234);
-        expect("  its resend after the address lookup too",
-               g_sent.size() == sent_before + 1 && g_sent.back().profile == 0xC001);
+        expect("  not resent after the address lookup", g_sent.size() == sent_before);
         expect("  a plain send stays Home Automation", esp_zb_af_send(0x1234, 1, 0x0006, on, sizeof(on)) &&
                                                          g_sent.back().profile == 0x0104);
     }

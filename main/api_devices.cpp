@@ -342,10 +342,11 @@ static esp_err_t handle_device_state(httpd_req_t* req) {
         r == DEVCMD_TOO_LONG) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, device_cmd_result_str(r)); return ESP_FAIL; }
     // A conflict with the hub's own state: no room for one more timer, or for one more kept value (the shadow's
     // table full, DEVCMD_NOT_KEPT; C10 review M9): 409. The hub out of memory for the message (DEVCMD_NO_MEMORY,
-    // nothing sent; W6-T2): 503, try again. Neither is in httpd_err_code_t: the same reply by hand.
-    const char* const status = (r == DEVCMD_TIMER_FULL || r == DEVCMD_NOT_KEPT) ? "409 Conflict"
-                             : r == DEVCMD_NO_MEMORY                          ? "503 Service Unavailable"
-                                                                             : nullptr;
+    // nothing sent; W6-T2), or busy with four Shelly RPC settings already (DEVCMD_BUSY; W6-B fix round 3): 503, try
+    // again. Neither is in httpd_err_code_t: the same reply by hand.
+    const char* const status = (r == DEVCMD_TIMER_FULL || r == DEVCMD_NOT_KEPT)  ? "409 Conflict"
+                             : (r == DEVCMD_NO_MEMORY || r == DEVCMD_BUSY)       ? "503 Service Unavailable"
+                                                                                 : nullptr;
     if (status) {
         httpd_resp_set_status(req, status);
         httpd_resp_set_type(req, HTTPD_TYPE_TEXT);

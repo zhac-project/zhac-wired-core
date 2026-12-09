@@ -222,6 +222,15 @@ int main() {
         const Frame mfr = raw(0x0006, {0x05, 0x34, 0x02, 3, 0x02});   // manufacturer 0x0234, its own command ids
         t.sent(mfr, false, 20);
         expect("a manufacturer-specific command: sent again, as before", sent_again(t, mfr));
+        // W6-B fix round 3 (m-a): one frame of a Shelly RPC (its own profile) is never sent again on its own.
+        Frame chunk = raw(0xFC01, {0x14, 0x26, 0x12, 9, 0x02, 0x00, 0x00, 0x42, 2, '{', '}'}, 239);
+        chunk.profile = 0xC001;
+        t.sent(chunk, false, 30);
+        expect("an RPC chunk (profile 0xC001): looked up, never sent again alone", !sent_again(t, chunk));
+        Frame ha = raw(0x0006, {0x01, 3, 0x01});
+        ha.profile = 0x0104;
+        t.sent(ha, false, 40);
+        expect("  a Home Automation frame naming its profile: sent again", sent_again(t, ha));
     }
     {   // A newer command to the same endpoint and cluster makes an older one out of date.
         Table t;
