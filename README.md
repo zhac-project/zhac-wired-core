@@ -10,7 +10,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
 
 ZHAC is a Zigbee hub that runs entirely on one ESP32 board: the coordinator, a device library
-of more than 5,200 device definitions (ported from zigbee2mqtt's converter library), rules, Lua
+of more than 5,400 device definitions (ported from zigbee2mqtt's converter library), rules, Lua
 scripts, MQTT, Home Assistant discovery and the web UI. No Linux box, no Docker, no cloud account.
 
 ![The Devices page of the hub's own web UI](https://zhac.org/assets/hub-devices.webp)
@@ -29,7 +29,7 @@ scripts, MQTT, Home Assistant discovery and the web UI. No Linux box, no Docker,
 - **It keeps working when everything else is down.** Devices, rules, timers and scripts run on
   the hub itself, so the lights still switch without the internet and without a server. There
   is no account to create.
-- **More than 5,200 device definitions from over 430 manufacturers**, ported from zigbee2mqtt's
+- **More than 5,400 device definitions from over 450 manufacturers**, ported from zigbee2mqtt's
   converter library. [Look up your exact model](https://zhac.org/devices/) before you buy.
 - **Automations at every level.** Rules from ready recipes, device timers that need no rule at
   all, and Lua scripts written in the browser when a rule is not enough.
