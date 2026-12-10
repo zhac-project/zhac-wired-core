@@ -57,7 +57,7 @@ idf.py merge-bin -o c6-rcp-installer-merged.bin     # fallback only, see below
 
 The installer uses **the same `partitions.csv`** as zhac-wired-core (table at `0xC000`,
 bootloader at `0x2000`, `nvs` at `0xD000` 64K, `otadata` at `0x1D000` 8K, `ota_0` at
-`0x20000` 6M). Write only the app into `ota_0`, and erase only `otadata` so the bootloader
+`0x20000`, 7M; 6M on hubs installed before 2026-12). Write only the app into `ota_0`, and erase only `otadata` so the bootloader
 already on the board picks `ota_0`. Do not write the bootloader, the partition table or
 NVS.
 

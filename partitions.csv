@@ -4,8 +4,13 @@
 # zhac-wired-core partitions — 16 MB flash, two OTA app slots.
 # The web UI is embedded in the app image (tools/pack_spa.py), so an OTA
 # update replaces firmware and UI together; there is no `spa` partition.
-# Changing this layout needs one full USB flash (erase), which the browser
-# flasher does anyway.
+# 7 MB app slots since 2026-12 (were 6 MB; scripts moved from 0xC20000, 2M,
+# to the flash tail). nvs, zb_storage and zhac_data keep the addresses every
+# earlier table had, so the browser flasher's write (bootloader, this table,
+# otadata, app at 0x20000; no erase) moves a hub to this layout with its data;
+# lua_engine copies the old scripts over once (lua_script_migrate.cpp). An
+# installed hub keeps its table until then: over the network it can take only
+# images that fit 6 MB (ota_update.cpp refuses a larger one up front).
 # No phy_init: that partition stores WiFi PHY calibration data, and this
 # build has no radio on the host at all.
 # The table itself sits at 0xC000 (CONFIG_PARTITION_TABLE_OFFSET), which gives
@@ -13,9 +18,8 @@
 # Name,         Type,  SubType,  Offset,  Size
 nvs,            data,  nvs,      0xD000,  64K
 otadata,        data,  ota,      ,        8K
-ota_0,          app,   ota_0,    0x20000, 6M
-ota_1,          app,   ota_1,    ,        6M
-scripts,        data,  spiffs,   ,        2M
+ota_0,          app,   ota_0,    0x20000, 7M
+ota_1,          app,   ota_1,    0x720000, 7M
 # Zigbee datasets. MUST be subtype `nvs`, NOT `fat`: esp-zigbee-lib v2.x opens
 # it with nvs_open_from_partition() and abort()s inside esp_zigbee_init if that
 # fails -- a boot loop with no error message. IDF's own bundled zigbee examples
@@ -31,5 +35,8 @@ zb_storage,     data,  nvs,      0xE20000, 128K
 # offset and size must never change.
 zhac_data,      data,  nvs,      0xE40000, 1M
 # Found by type, so it can sit anywhere; 0xE24000 on hubs flashed before
-# PB-07. 0xF50000-0xFFFFFF stays free for later.
+# PB-07.
 coredump,       data,  coredump, 0xF40000, 64K
+# Lua scripts (SPIFFS, found by label): 16 x 16 KB plus their .bak copies at
+# most, 512 KB. Last, so the app slots before it could grow.
+scripts,        data,  spiffs,   0xF50000, 704K

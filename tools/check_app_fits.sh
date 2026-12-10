@@ -4,7 +4,8 @@
 #
 # An installed hub keeps the partition table it was flashed with, so an app image that outgrows its OTA slot
 # can no longer be installed over the network (review 2026-10-24 PB-07). Fail while there is room to act:
-# past 95 % of the smallest app partition in partitions.csv.
+# past 95 % of the smallest app partition in partitions.csv. Hubs installed before the 7 MB slots (2026-12) keep
+# 6 MB ones: an image over that is only noted (they move with one reinstall from the browser flasher).
 #   tools/check_app_fits.sh build [build.s31 ...]      build directories, relative to the repo root
 set -e
 cd "$(dirname "$0")/.."
@@ -20,6 +21,7 @@ def size(s):
 
 rows = [r for r in csv.reader(open("partitions.csv")) if r and not r[0].lstrip().startswith("#")]
 slot = min(size(r[4]) for r in rows if r[1].strip() == "app")
+OLD_SLOT = 6 * 1024 * 1024
 fails = 0
 for d in sys.argv[1:]:
     img = os.path.join(d, "zhac-wired-core.bin")
@@ -29,5 +31,8 @@ for d in sys.argv[1:]:
     print(f"{'OK' if ok else 'FAIL'}: {img} is {n:,} B, {pct:.1f} % of the {slot // 1024} KB app slot (limit 95 %)",
           file=sys.stdout if ok else sys.stderr)
     fails += not ok
+    if n > OLD_SLOT:
+        print(f"NOTE: {img} is over the 6 MB slot of hubs installed before 2026-12: they need one reinstall "
+              f"from the browser flasher to take it")
 sys.exit(fails)
 PY

@@ -344,6 +344,20 @@ void run(const char* url) {
     }
     int total = esp_https_ota_get_image_size(h);
     if (total < 0) total = 0;
+    // A hub keeps the partition table it was installed with: one from before the 7 MB slots (2026-12) has 6 MB
+    // ones, which a newer image may outgrow. Say so before the first erase instead of failing half-way.
+    const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
+    if (next && total > 0 && static_cast<uint32_t>(total) > next->size) {
+        char why[192];
+        snprintf(why, sizeof(why),
+                 "the image (%.2f MB) does not fit this hub's %.2f MB firmware slot: reinstall once from "
+                 "zhac.org/flash (devices, network and rules are kept)",
+                 total / 1048576.0, next->size / 1048576.0);
+        esp_https_ota_abort(h);
+        ESP_LOGE(TAG, "update refused: %s", why);
+        event("ota.complete", true, false, 0, total, why);
+        return;
+    }
     int last_pct = -1;
     while ((ret = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
         const int got = esp_https_ota_get_image_len_read(h);

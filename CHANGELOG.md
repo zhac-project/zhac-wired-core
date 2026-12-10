@@ -11,6 +11,25 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Changed
+- **7 MB firmware slots** (`partitions.csv`, both boards). `ota_0` and `ota_1` grow from 6 MB to 7 MB; `scripts`
+  moves from 0xC20000 (2 MB) to the flash tail at 0xF50000 (704 KB: 16 scripts of 16 KB with their backups take
+  512 KB at most). `nvs`, `zb_storage` and `zhac_data` keep the addresses every earlier table had, so the
+  browser flasher (which writes bootloader, table, otadata and the app, and erases nothing) moves an installed
+  hub to the new layout with its network, devices, rules and settings; the old scripts are copied over on the
+  first boot (zhac-components lua_engine). Until then a hub keeps its 6 MB slots and takes network updates
+  that fit them. `tools/check_app_fits.sh` gates at 95 % of 7 MB and notes an image over 6 MB.
+- **A full-backup restore leaves out scripts of another size** instead of refusing the file (`backup_format.h`
+  `skipped()`, `backup_core.h` `apply()`, host test). A backup of the 6 MB layout restores onto the 7 MB one
+  without its scripts; the boot log says "scripts not restored".
+
+### Fixed
+- **An update that does not fit the hub's firmware slot is refused before anything is erased**
+  (`ota_update.cpp`), with "the image (X MB) does not fit this hub's Y MB firmware slot: reinstall once from
+  zhac.org/flash (devices, network and rules are kept)". It used to fail half-way through the download.
+
+## [v2026121001] - 2026-12-10
+
 The Zigbee2MQTT parity release: device definitions follow zigbee-herdsman-converters v26.139.0 (embedded-zhc),
 with the hub changes they need (zhac-components and this repo). Everything applies to both boards (ESP32-S31
 and ESP32-P4 + C6) unless a line says otherwise. The summary comes first; the detail follows. Device-level
