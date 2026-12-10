@@ -185,14 +185,23 @@ enum class Applied { Nothing, Done, AlreadyDone, BadSha, Parts, Flash };
 // At boot, before anything opens the storage: an armed stage in `slot` is written over this hub's partitions
 // (`find` gives one by name). Every partition and the data's SHA-256 are checked before the first erase; a check
 // that fails disarms the stage and keeps the storage. A flash error leaves it armed: the next boot starts over.
-// Done and AlreadyDone fill `st` (its fc_target). `tmp` holds kPiece bytes.
-inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), void* ctx, uint8_t* tmp, Stage* st) {
+// Done and AlreadyDone fill `st` (its fc_target). `tmp` holds kPiece bytes. `scripts_skipped`, when given, tells
+// whether a scripts partition of another size was left as it was (see skipped()).
+inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), void* ctx, uint8_t* tmp, Stage* st,
+                     bool* scripts_skipped = nullptr) {
     uint8_t b[kStageLen];
     if (!slot.read(0, b, kStageLen) || !parse(b, st)) return Applied::Nothing;
     if (st->applied == 0) return Applied::AlreadyDone;
     Flash* dst[kMaxParts] = {};
+    bool skip = false;
     for (uint16_t i = 0; i < st->n_parts; i++) {
         dst[i] = find(st->parts[i].name, ctx);
+        if (dst[i] && skipped(st->parts[i].name, st->parts[i].size, dst[i]->size()) &&
+            static_cast<uint64_t>(st->parts[i].offset) + st->parts[i].size <= slot.size()) {
+            dst[i] = nullptr;   // checked by the SHA below with the rest, never written
+            skip = true;
+            continue;
+        }
         if (!dst[i] || !fits(st->parts[i].name, st->parts[i].size, dst[i]->size()) ||
             static_cast<uint64_t>(st->parts[i].offset) + st->parts[i].size > slot.size()) {
             slot.erase(0, kSector);
@@ -213,6 +222,7 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
         return Applied::BadSha;
     }
     for (uint16_t i = 0; i < st->n_parts; i++) {
+        if (!dst[i]) continue;
         if (!dst[i]->erase(0, dst[i]->size())) return Applied::Flash;   // all of it: a larger one's rest is free
         for (uint32_t off = 0; off < st->parts[i].size; off += kPiece) {
             if (!slot.read(st->parts[i].offset + off, tmp, kPiece) || !dst[i]->write(off, tmp, kPiece)) return Applied::Flash;
@@ -221,6 +231,7 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
     static const uint8_t kZero[4] = {0, 0, 0, 0};
     if (!slot.write(8, kZero, sizeof kZero)) return Applied::Flash;
     st->applied = 0;
+    if (scripts_skipped) *scripts_skipped = skip;
     return Applied::Done;
 }
 

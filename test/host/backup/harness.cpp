@@ -204,13 +204,16 @@ static void test_parts_match() {
     const char* why = nullptr;
     CHECK(parts_match(h, hub, 4, &why), "the same four partitions match");
     // Hubs installed before 2026-10-25 have a 16 KB zb_storage, later ones 128 KB (wired 2d23a0e): an NVS
-    // partition may be larger here, never smaller; scripts (SPIFFS) only the same size (review P5 I2).
+    // partition may be larger here, never smaller. Scripts (SPIFFS) of another size are skipped, not refused: a
+    // backup of the 6 MB-slot layout (2 MB scripts) restores onto the 7 MB one (704 KB) without its scripts.
     Header x = h; x.parts[1].size = 0x4000;
     CHECK(parts_match(x, hub, 4, &why), "a smaller NVS partition in the file (old 16 KB zb_storage): fits");
     x = h; x.parts[2].size = 0x200000;
     CHECK(!parts_match(x, hub, 4, &why) && why && strcmp(why, "zhac_data") == 0, "a larger one in the file: refused, named");
     x = h; x.parts[3].size = 0x100000;
-    CHECK(!parts_match(x, hub, 4, &why) && why && strcmp(why, "scripts") == 0, "scripts of another size: refused");
+    CHECK(parts_match(x, hub, 4, &why), "scripts of another size: accepted (skipped at apply)");
+    CHECK(skipped("scripts", 0x200000, 0xB0000) && skipped("scripts", 0xB0000, 0x200000) &&
+          !skipped("scripts", 0xB0000, 0xB0000) && !skipped("zhac_data", 0x200000, 0x100000), "only scripts are skipped");
     x = h; strcpy(x.parts[0].name, "phy_init");
     CHECK(!parts_match(x, hub, 4, &why) && why && strcmp(why, "phy_init") == 0, "a partition this hub lacks: refused");
     x = h; strcpy(x.parts[3].name, "nvs"); x.parts[3].size = 0x10000;
@@ -494,6 +497,29 @@ static void test_round_trip() {
     CHECK(apply(empty, Hub::find, &dst, tmp.data(), &got) == Applied::Nothing, "an erased slot: nothing to do");
 }
 
+static void test_old_layout_scripts() {
+    printf("restore a backup of the 6 MB-slot layout onto the 7 MB one: everything but scripts\n");
+    Hub src(1), dst(9);
+    dst.p[3] = Fake(kSizes[3] / 2, 0x77);   // the new, smaller scripts partition, holding its own scripts
+    dst.list[3].size = kSizes[3] / 2;
+    Fake slot(0x50000, 0x00);
+    CHECK(stage(make_file(src), slot, dst, kPw, 4096) == Err::None, "staged");
+    Stage got{};
+    std::vector<uint8_t> tmp(kPiece);
+    bool skip = false;
+    CHECK(apply(slot, Hub::find, &dst, tmp.data(), &got, &skip) == Applied::Done && skip, "applied, scripts skipped");
+    CHECK(dst.p[0].m == src.p[0].m && dst.p[1].m == src.p[1].m && dst.p[2].m == src.p[2].m, "the other three restored");
+    bool kept = dst.p[3].m.size() == kSizes[3] / 2 && dst.p[3].erases == 0;
+    for (uint8_t b : dst.p[3].m) kept = kept && b == 0x77;
+    CHECK(kept, "this hub's scripts untouched");
+    Hub same_size(9);
+    Fake slot2(0x50000, 0x00);
+    skip = true;
+    CHECK(stage(make_file(src), slot2, same_size, kPw, 4096) == Err::None &&
+          apply(slot2, Hub::find, &same_size, tmp.data(), &got, &skip) == Applied::Done && !skip && same(src, same_size),
+          "the same layout: all four restored, nothing skipped");
+}
+
 static void test_larger_target() {
     printf("restore onto a hub with a larger NVS partition\n");
     Hub src(1), big(9);
@@ -640,9 +666,9 @@ static void test_boot_checks() {
         const Hub orig(9);
         Fake slot(0x50000, 0x00);
         stage(file, slot, dst, kPw, 4096);
-        dst.p[3].m.resize(0x10000);   // the last partition is smaller now
+        dst.p[2].m.resize(0x8000);    // zhac_data is smaller now
         CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::Parts && !parse(slot.m.data(), &st) &&
-              dst.p[0].m == orig.p[0].m && dst.p[1].m == orig.p[1].m && dst.p[2].m == orig.p[2].m,
+              dst.p[0].m == orig.p[0].m && dst.p[1].m == orig.p[1].m && dst.p[3].m == orig.p[3].m,
               "a partition no longer fits: nothing written (not even the ones before it), disarmed");
     }
 }
@@ -739,6 +765,7 @@ int main(int argc, char** argv) {
     test_snapshot();
     test_round_trip();
     test_larger_target();
+    test_old_layout_scripts();
     test_refusals();
     test_power_cuts();
     test_boot_checks();

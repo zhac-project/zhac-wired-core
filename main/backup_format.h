@@ -199,12 +199,19 @@ inline bool fits(const char* name, uint32_t file_size, uint32_t hub_size) {
     return hub_size == file_size || (strcmp(name, "scripts") != 0 && hub_size > file_size);
 }
 
+// Scripts of another size are left out of a restore rather than refusing the file: the 7 MB-slot layout
+// (2026-12) has a 704 KB scripts partition, a backup of the 6 MB one carries 2 MB. The hub keeps its own.
+inline bool skipped(const char* name, uint32_t file_size, uint32_t hub_size) {
+    return strcmp(name, "scripts") == 0 && hub_size != file_size;
+}
+
 // Every partition in the file must exist on this hub, once, and fit. `why` names the first that does not.
 inline bool parts_match(const Header& h, const Part* hub, size_t n, const char** why) {
     for (uint16_t i = 0; i < h.n_parts; i++) {
         *why = h.parts[i].name;
         bool found = false;
-        for (size_t j = 0; j < n; j++) found = found || (strcmp(hub[j].name, h.parts[i].name) == 0 && fits(h.parts[i].name, h.parts[i].size, hub[j].size));
+        for (size_t j = 0; j < n; j++) found = found || (strcmp(hub[j].name, h.parts[i].name) == 0 && (fits(h.parts[i].name, h.parts[i].size, hub[j].size) ||
+                                                                         skipped(h.parts[i].name, h.parts[i].size, hub[j].size)));
         for (uint16_t k = 0; k < i; k++) found = found && strcmp(h.parts[k].name, h.parts[i].name) != 0;
         if (!found) return false;
     }

@@ -380,11 +380,13 @@ uint32_t backup_apply_pending() {
         return 0;
     }
     Stage st{};
-    switch (apply(slot, Storage::find, &hub, tmp.get(), &st)) {
+    bool scripts_skipped = false;
+    switch (apply(slot, Storage::find, &hub, tmp.get(), &st, &scripts_skipped)) {
     case Applied::Nothing: return 0;
     case Applied::AlreadyDone: return st.fc_target;
     case Applied::Done:
-        snprintf(s_outcome, sizeof s_outcome, "storage restored from the full backup of %s (%s)", st.host, st.fw);
+        snprintf(s_outcome, sizeof s_outcome, "storage restored from the full backup of %s (%s)%s", st.host, st.fw,
+                 scripts_skipped ? "; scripts not restored (a backup of the earlier flash layout)" : "");
         ESP_LOGW(TAG, "%s", s_outcome);
         return st.fc_target;
     case Applied::BadSha:
