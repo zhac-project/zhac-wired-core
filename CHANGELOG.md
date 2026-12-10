@@ -11,6 +11,40 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026121101] - 2026-12-11
+
+SONOFF and MiBoxer at Zigbee2MQTT parity. Every SONOFF and MiBoxer device z2m v26.139.0 knows (77 definitions) was
+checked by hand against z2m's code, not only by property names; 280 differences were found and closed, except a
+few history / record values the hub cannot show. Both boards.
+
+### Summary
+
+- **SONOFF S60ZBTPF / S60ZBTPG plugs:** current, voltage and power decode again (they come on the eWeLink cluster
+  0xFC11), 0 while the plug is off; energy today / yesterday / month, inching, child lock, overload protection,
+  network indicator.
+- **SONOFF buttons and sensors:** SNZB-01 click types fixed (single / double / long were swapped); SNZB-04 door
+  sensors publish `contact`; SNZB-03P and MG1_5RZ publish occupancy; SNZB-01-KF and SNZB-01M are buttons; S61SZBTPB
+  energy is no longer ~1000× too large; SWV valves accept `irrigation_plan_remove` as z2m sends it.
+- **SONOFF temperature / humidity sensors:** screen and comfort settings, calibration, dew point and VPD (SNZB-02B,
+  02M, 02UL), SNZB-02DR2 remote temperature source, SNZB-02UL remote sensors and weather.
+- **SONOFF relays, switches, dimmer, curtain, valves, TRVs:** the eWeLink settings z2m has (inching per channel,
+  detach relay, external trigger, delayed power-on, turbo, motor calibration, protection limits), on/off reporting
+  as z2m, power source, fractional TRV bounds.
+- **MiBoxer:** FUT035Z+ / E2-ZR / PZ2 and FUT036Z with effects, Tuya brightness and z2m's configure order (magic
+  packet first); the FUT035Z+ RF variant no longer shows a bogus colour temperature; FUT037Z / FUT038Z colour
+  lights, PIR1-ZB motion sensor and FUT089Z remote as z2m.
+- **Breaking (rules and automations):** SNZB-01 / SBTZB-110 `action` values; SNZB-04 `alarm` → `contact` (true =
+  closed); remotes' colour keys are now `action_color_temperature` / `action_hue` / `action_saturation` (FUT089Z
+  and ~60 other remotes, as z2m); vendor "Sonoff" → "SONOFF", "Miboxer" → "MiBoxer"; ZBMINIR2 units show model
+  ZBMINIR2; TS0501B has no `color_temp`; some devices drop `voltage` / `state` z2m does not have. Full list:
+  embedded-zhc CHANGELOG.
+
+Siblings: embedded-zhc e8a0f473, zhac-components 67592b6, www-spa c2d61a8, zhac-docs 890b868.
+
+### Changed
+- `release-manifest.json`: embedded-zhc 8e4c6253 → e8a0f473 (SONOFF + MiBoxer parity round; no firmware source
+  change in this repo).
+
 ## [v2026121002] - 2026-12-10
 
 Room to grow: 7 MB firmware slots and a much smaller web UI. Both boards.
