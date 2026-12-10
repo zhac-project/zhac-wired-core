@@ -11,6 +11,23 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026121002] - 2026-12-10
+
+Room to grow: 7 MB firmware slots and a much smaller web UI. Both boards.
+
+### Summary
+
+- **7 MB firmware slots** instead of 6 MB; Lua scripts move to the end of the flash. A hub installed earlier keeps
+  its 6 MB slots and updates over the network as before while the image fits them (this one does: P4 5.81 MB,
+  S31 5.75 MB). Once a release needs more, the update says so and the hub is reinstalled once from the browser
+  flasher with **Erase** unticked: network, devices, rules, settings and sign-in stay, scripts are copied over.
+- **Light script editor** (www-spa): a plain field with Lua highlighting, line numbers and the hub's syntax
+  check; no completions. The web UI packed into the image shrinks from ~251 KB to ~121 KB.
+- **Full backups of the old layout** restore everything but the Lua scripts.
+
+Siblings: zhac-components 67592b6, embedded-zhc 8e4c6253 (tests and CI only since a50c2e25), www-spa c2d61a8,
+zhac-docs 890b868.
+
 ### Changed
 - **7 MB firmware slots** (`partitions.csv`, both boards). `ota_0` and `ota_1` grow from 6 MB to 7 MB; `scripts`
   moves from 0xC20000 (2 MB) to the flash tail at 0xF50000 (704 KB: 16 scripts of 16 KB with their backups take
