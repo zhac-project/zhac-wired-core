@@ -13,6 +13,7 @@
 #include "http_body.h"
 #include "api_devices.h"
 #include "device_options.h"
+#include "devlist_page.h"      // kDeviceLabelCap
 #include "transition_arg.h"
 #include "esp_http_server.h"
 #include "esp_heap_caps.h"
@@ -88,11 +89,11 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
         // Friendly definition labels with raw fallback, matching the WS
         // device.list contract — the SPA's device table reads `vendor`, so a
         // row carrying only `manufacturer` renders that column as "—".
-        char vendor_buf[32] = {};
-        char model_buf[32]  = {};
+        char vendor_buf[kDeviceLabelCap] = {};
+        char model_buf[kDeviceLabelCap]  = {};
         zhac_adapter_resolve_labels(d.model_id, d.manufacturer_name,
                                     vendor_buf, sizeof(vendor_buf),
-                                    model_buf,  sizeof(model_buf));
+                                    model_buf,  sizeof(model_buf), d.ieee_addr);
         doc["model"]        = model_buf[0] ? (const char*)model_buf
                                            : (const char*)d.model_id;
         doc["vendor"]       = vendor_buf[0] ? (const char*)vendor_buf

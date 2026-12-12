@@ -14,6 +14,7 @@
 
 #include "device_shadow.h"   // ShadowAttr (FreeRTOS from the shadow's host stubs)
 #include "device_timer.h"    // kDeviceTimerMaxGangs (main/)
+#include "devlist_page.h"    // kDeviceLabelCap (main/)
 #include "esp_heap_caps.h"   // the same stubs: malloc; g_stub_spiram_fail makes PSRAM allocations fail
 #include "event_bus.h"       // Event, ZclAttrEvent
 #include "ha_bridge.h"       // HaDeviceSnapshot (with_device)
@@ -78,7 +79,7 @@ void ha_bridge_device_online(uint64_t ieee, bool online) { g_online_calls++; g_o
 // with_device's neighbours: one device, the exposes g_exposes, no gangs.
 static std::string g_exposes = "[]";
 bool zigbee_pool_snapshot(uint64_t ieee, ZapDevice* out) { *out = ZapDevice{}; out->ieee_addr = ieee; return true; }
-bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t) { v[0] = m[0] = 0; return false; }
+bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t, uint64_t) { v[0] = m[0] = 0; return false; }
 char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len) {
     auto* p = static_cast<char*>(heap_caps_malloc(g_exposes.size() + 1, MALLOC_CAP_SPIRAM));
     if (p) std::memcpy(p, g_exposes.c_str(), g_exposes.size() + 1);

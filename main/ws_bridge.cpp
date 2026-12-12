@@ -552,11 +552,11 @@ static void cmd_device_configure(int fd, uint32_t id, JsonDocument& doc) {
 // invalid, and the cloud's reconcile then stored no device at all.
 // Returns snprintf's length: <= 0 or >= cap means the row did not fit.
 static int format_device_row(const ZapDevice& d, bool first, char* row, size_t cap) {
-    char vendor_buf[32] = {};
-    char model_buf[32]  = {};
+    char vendor_buf[kDeviceLabelCap] = {};
+    char model_buf[kDeviceLabelCap]  = {};
     zhac_adapter_resolve_labels(d.model_id, d.manufacturer_name,
                                 vendor_buf, sizeof(vendor_buf),
-                                model_buf,  sizeof(model_buf));
+                                model_buf,  sizeof(model_buf), d.ieee_addr);
     const char* vendor_out = vendor_buf[0] ? vendor_buf : d.manufacturer_name;
     const char* model_out   = model_buf[0]  ? model_buf  : d.model_id;
     return devlist_row({d.ieee_addr, d.nwk_addr, d.friendly_name, model_out,
@@ -635,11 +635,11 @@ static void cmd_device_list(int fd, uint32_t id, JsonDocument& doc) {
         // The SPA's device table reads `vendor`, NOT `manufacturer`;
         // `manufacturer` stays the raw Basic 0x0004 value, which the detail
         // tab reads. Same contract as hap_json's device_list encoder.
-        char vendor_buf[32] = {};
-        char model_buf[32]  = {};
+        char vendor_buf[kDeviceLabelCap] = {};
+        char model_buf[kDeviceLabelCap]  = {};
         zhac_adapter_resolve_labels(d.model_id, d.manufacturer_name,
                                     vendor_buf, sizeof(vendor_buf),
-                                    model_buf,  sizeof(model_buf));
+                                    model_buf,  sizeof(model_buf), d.ieee_addr);
         char ieee[24];
         snprintf(ieee, sizeof(ieee), "0x%016" PRIX64, d.ieee_addr);
         JsonObject o = rows.add<JsonObject>();
@@ -703,11 +703,11 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     // `vendor` / `model` are the matched definition's friendly labels with the
     // raw values as fallback. The SPA reads different ones in different views
     // (list: vendor, detail: manufacturer), so both must be present.
-    char vendor_buf[32] = {};
-    char model_buf[32]  = {};
+    char vendor_buf[kDeviceLabelCap] = {};
+    char model_buf[kDeviceLabelCap]  = {};
     zhac_adapter_resolve_labels(dev->model_id, dev->manufacturer_name,
                                 vendor_buf, sizeof(vendor_buf),
-                                model_buf,  sizeof(model_buf));
+                                model_buf,  sizeof(model_buf), dev->ieee_addr);
     D["model"]       = model_buf[0] ? (const char*)model_buf
                                     : (const char*)dev->model_id;
     D["vendor"]      = vendor_buf[0] ? (const char*)vendor_buf

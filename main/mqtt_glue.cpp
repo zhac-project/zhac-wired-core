@@ -20,6 +20,7 @@
 #include "device_shadow.h"
 #include "device_cmd_json.h"   // device_cmd_set_json: an object set message (W6-T2)
 #include "device_timer.h"
+#include "devlist_page.h"      // kDeviceLabelCap
 #include "ha_bridge.h"
 #include "mqtt_gw.h"
 #include "mqtt_gw_cfg.h"
@@ -92,9 +93,9 @@ bool with_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     ZapDevice dev{};
     if (!zigbee_pool_snapshot(ieee, &dev) || zap_dev_is_removed(&dev)) return false;
 
-    char vendor[32] = {}, model[32] = {};
+    char vendor[kDeviceLabelCap] = {}, model[kDeviceLabelCap] = {};
     zhac_adapter_resolve_labels(dev.model_id, dev.manufacturer_name,
-                                vendor, sizeof(vendor), model, sizeof(model));
+                                vendor, sizeof(vendor), model, sizeof(model), ieee);
     // The whole list (round 2026-12-07 C4): a 2048-byte buffer sent "[]" for a longer one, and the device lost its
     // entities. None (out of memory): the device is not sent this time, never sent empty.
     char* exposes = zhac_adapter_exposes_json(ieee, dev.model_id, dev.manufacturer_name, nullptr);

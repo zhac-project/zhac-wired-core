@@ -11,6 +11,13 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Long model and vendor names:** the device list, the device page, REST, the cloud link and the Home Assistant
+  card cut a z2m model name of 32 characters or more (up to 48, e.g. `TS0601_illuminance_temperature_humidity_sensor_2`)
+  and the 35-character vendor `Dongguan Pinjia Technology Co.,LTD.`; they now show in full. The labels also follow the
+  device's application version (TLSR82xx remote, ZXB3-125, ZG-101Z/D).
+
 ## [v2026121101] - 2026-12-11
 
 SONOFF and MiBoxer at Zigbee2MQTT parity. Every SONOFF and MiBoxer device z2m v26.139.0 knows (77 definitions) was

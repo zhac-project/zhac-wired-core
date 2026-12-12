@@ -80,7 +80,17 @@ uint16_t device_shadow_get_transition_ds(uint64_t) { return 0xFFFF; }
 
 // The adapter and the timers: a plain device with the exposes g_exposes, no gangs.
 static std::string g_exposes = "[]";
-bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t, char* m, size_t) { v[0] = m[0] = 0; return false; }
+// The definition labels, copied like the real one (cut at the caller's cap); empty = no definition. g_label_ieee =
+// the device the last lookup was for.
+static std::string g_label_vendor, g_label_model;
+static uint64_t    g_label_ieee = 0;
+bool zhac_adapter_resolve_labels(const char*, const char*, char* v, size_t vcap, char* m, size_t mcap, uint64_t ieee) {
+    g_label_ieee = ieee;
+    if (g_label_model.empty()) { v[0] = m[0] = 0; return false; }
+    std::snprintf(v, vcap, "%s", g_label_vendor.c_str());
+    std::snprintf(m, mcap, "%s", g_label_model.c_str());
+    return true;
+}
 bool zhac_adapter_device_offline(uint64_t) { return false; }
 uint16_t zhac_adapter_occupancy_timeout_default(const char*, const char*) { return 0; }
 char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len) {
@@ -233,6 +243,23 @@ int main() {
               "  and one with a control character as its text, no raw control byte");
         g_long.clear();
         g_long_json.clear();
+        g_attrs = keep;
+    }
+
+    // Task 66: the definition's model / vendor labels come whole (a z2m model is up to 48 characters, a vendor 35),
+    // and the lookup is for this device (its ieee picks the definition by the kept application version).
+    {
+        const auto keep = g_attrs;
+        g_attrs.clear();
+        g_label_model  = "TS0601_illuminance_temperature_humidity_sensor_2";   // 48
+        g_label_vendor = "Dongguan Pinjia Technology Co.,LTD.";                // 35
+        JsonDocument d;
+        const bool parsed = !deserializeJson(d, get());
+        CHECK(parsed && d["data"]["model"] == g_label_model, "a 48-character model name: shown whole");
+        CHECK(parsed && d["data"]["vendor"] == g_label_vendor, "a 35-character vendor name: shown whole");
+        CHECK(g_label_ieee == kIeee, "the label lookup gets the device's ieee");
+        g_label_model.clear();
+        g_label_vendor.clear();
         g_attrs = keep;
     }
 

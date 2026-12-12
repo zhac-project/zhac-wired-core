@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"     // the stub here: allocations can fail
 #include "esp_log.h"
 #include "json_buf.h"
+#include "devlist_page.h"     // kDeviceLabelCap
 #include "psram_json.h"
 #include "json_text.h"
 #include "transition_arg.h"

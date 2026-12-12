@@ -181,6 +181,24 @@ static void test_worst_case_row() {
     CHECK(deserializeJson(doc, wrapped) == DeserializationError::Ok, "worst-case row is valid JSON");
 }
 
+// Task 66: the longest registered z2m model (48 characters) and vendor (35) come back whole in the row.
+static void test_long_labels() {
+    static_assert(sizeof("TS0601_illuminance_temperature_humidity_sensor_2") == 49 &&
+                  sizeof("Dongguan Pinjia Technology Co.,LTD.") == 36);
+    const char* model  = "TS0601_illuminance_temperature_humidity_sensor_2";
+    const char* vendor = "Dongguan Pinjia Technology Co.,LTD.";
+    DevlistRow r = row_of(0x00158D0000000001ull, "Sensor");
+    r.model = model;
+    r.vendor = vendor;
+    char row[kDevlistRowCap];
+    const int rn = devlist_row(r, true, row, sizeof(row));
+    JsonDocument doc;
+    CHECK(rn > 0 && rn < (int)sizeof(row) && deserializeJson(doc, row, rn) == DeserializationError::Ok,
+          "long labels: the row fits and parses");
+    CHECK(std::strcmp(doc["model"] | "", model) == 0, "a 48-character model name is not cut");
+    CHECK(std::strcmp(doc["vendor"] | "", vendor) == 0, "a 35-character vendor name is not cut");
+}
+
 int main() {
     test_walk_covers_all();
     test_removal_between_pages();
@@ -189,6 +207,7 @@ int main() {
     test_escape();
     test_page_round_trip();
     test_worst_case_row();
+    test_long_labels();
     std::printf(g_fail ? "%d FAILED\n" : "all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

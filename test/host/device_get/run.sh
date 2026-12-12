@@ -8,6 +8,7 @@
 # neighbours are fakes (harness.cpp). Under ASan/UBSan.
 #   sh run.sh                  build and run; exit code 0 = every check passed
 #   MUTANT=fixed_buffer sh run.sh   the reply serialised into a fixed 16 KB buffer, as before: must fail
+#   MUTANT=label32 sh run.sh        the model / vendor label buffers 32 bytes, as before Task 66: must fail
 # Needs the sibling zhac-components checkout next to this repo and g++.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
@@ -34,6 +35,10 @@ case "${MUTANT:-}" in
     fixed_buffer)
         cp "$W/ws_slice.inc" "$W/orig.inc"
         sed -i 's/^    const size_t cap = measureJson(out) + 1;$/    const size_t cap = 16 * 1024;/' "$W/ws_slice.inc"
+        if cmp -s "$W/ws_slice.inc" "$W/orig.inc"; then echo "mutant did not apply" >&2; exit 99; fi ;;
+    label32)
+        cp "$W/ws_slice.inc" "$W/orig.inc"
+        sed -i 's/kDeviceLabelCap\]/32]/g' "$W/ws_slice.inc"
         if cmp -s "$W/ws_slice.inc" "$W/orig.inc"; then echo "mutant did not apply" >&2; exit 99; fi ;;
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac

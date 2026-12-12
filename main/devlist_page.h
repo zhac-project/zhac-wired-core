@@ -69,6 +69,12 @@ inline size_t json_escape(const char* src, char* dst, size_t cap) {
     return n;
 }
 
+// Cap of a definition's friendly vendor / model label copied out of the registry (NUL included). A z2m model
+// name is up to 48 B today (TS0601_illuminance_temperature_humidity_sensor_N), a vendor 35 B (Dongguan Pinjia
+// Technology Co.,LTD.); a 32 B buffer cut them. Every label buffer on the hub uses this one constant.
+constexpr size_t kDeviceLabelCap = 64;
+static_assert(kDeviceLabelCap >= 48 + 1, "a label buffer must hold the longest registered model name and a NUL");
+
 // One device.list row. Strings are raw; devlist_row escapes them.
 struct DevlistRow {
     uint64_t    ieee;
@@ -89,6 +95,7 @@ struct DevlistRow {
 // pool) always fit; only names full of quotes or control characters, which
 // escaping grows up to 6×, get cut.
 constexpr size_t kDevlistFieldCap = 64;
+static_assert(kDevlistFieldCap >= kDeviceLabelCap, "an escaped label must not be cut shorter than its buffer");
 // A whole row with every field at its cap: ~208 B of keys and numbers plus
 // 6 × 63 B of strings (friendly is sent twice, as "friendly" and "name").
 constexpr size_t kDevlistRowCap = 640;
