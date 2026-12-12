@@ -5,9 +5,9 @@
     "esp32s31": "v6.1"
   },
   "siblings": {
-    "zhac-components": "67592b668a8c4f67010ca1afc7c3e2678ce67485",
-    "embedded-zhc": "e8a0f47324bd660ef85008d628e92a775d487c24",
-    "www-spa": "c2d61a8281ec7ea65594bada2efdc2b2b602b402",
+    "zhac-components": "e2921213a7d7855a5276a88b426395dde6b953b7",
+    "embedded-zhc": "ae0f03e1504e7072a4e21775d898c58610203772",
+    "www-spa": "f25a4ca104de66660f5418c2c8b397596c59810e",
     "zhac-docs": "890b868852e62df5cf06d0f743b0419b901fe7fe"
   }
 }
