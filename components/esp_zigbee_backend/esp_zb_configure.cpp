@@ -228,11 +228,11 @@ bool bind_to_hub(uint64_t ieee, uint8_t ep, uint16_t cluster, uint8_t dst) {
         unbind_no_wait(nwk, ieee, ep, cluster, stale, 1);
     }
     // Destination: the coordinator's endpoint 1 -- the endpoint reports land on -- unless the definition names
-    // another one this firmware registers (11, W6-H4).
-    // The stack refused endpoint 11 at boot (esp_zigbee_backend.cpp): bind where the hub listens (W6-H4 fix 2).
-    if (dst == 11 && !esp_zb_endpoint11_registered()) {
-        ESP_LOGW(TAG, "bind %016llx ep %u cluster 0x%04x: hub endpoint 11 is not registered -- bound to endpoint 1",
-                 (unsigned long long)ieee, ep, cluster);
+    // another one this firmware registers (11, W6-H4; 110).
+    // The stack refused endpoint 11 / 110 at boot (esp_zigbee_backend.cpp): bind where the hub listens (W6-H4 fix 2).
+    if ((dst == 11 && !esp_zb_endpoint11_registered()) || (dst == 110 && !esp_zb_endpoint110_registered())) {
+        ESP_LOGW(TAG, "bind %016llx ep %u cluster 0x%04x: hub endpoint %u is not registered -- bound to endpoint 1",
+                 (unsigned long long)ieee, ep, cluster, dst);
         dst = 1;
     }
     bool acked = false;

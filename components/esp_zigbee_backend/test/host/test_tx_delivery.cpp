@@ -459,6 +459,27 @@ int main() {
                                                        g_sent.back().src_ep == 1);
     }
 
+    // F1 2026-12-15: the same from endpoint 110 (Terncy's led_feedback_mode, z2m srcEndpoint 110 with a manufacturer
+    // code and the default response on: frame control 0x04 + code 0x1228), also on the resend after the address lookup.
+    {
+        later();
+        g_aps_err = 0;
+        g_zdo_err = 0;
+        g_pool = {{kPlug, 0x1234, false}, {kSensor, 0x2222, true}};
+        g_map = {{0x1234, kPlug}, {0x2222, kSensor}};
+        const std::uint8_t led[8] = {0x04, 0x28, 0x12, 0x78, 0x02, 0x1F, 0x00, 0x20};
+        expect("a frame from endpoint 110 goes from it (Home Automation)",
+               esp_zb_af_send_profile(0x1234, 2, 0x0006, led, sizeof(led), 0, 110) && g_sent.back().src_ep == 110 &&
+                   g_sent.back().ep == 2 && g_sent.back().profile == 0x0104);
+        confirm(0x1234, Bytes(led, led + sizeof(led)), kNoAck);
+        const std::size_t sent_before = g_sent.size();
+        last_lookup_ends(kPlug, 0x1234);
+        expect("  resent after the address lookup from endpoint 110 too",
+               g_sent.size() == sent_before + 1 && g_sent.back().src_ep == 110 && g_sent.back().bytes[7] == 0x20);
+        expect("  a send from endpoint 11 is not changed by it",
+               esp_zb_af_send_profile(0x1234, 11, 0x0006, led, sizeof(led), 0, 11) && g_sent.back().src_ep == 11);
+    }
+
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

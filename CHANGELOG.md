@@ -11,6 +11,14 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **Coordinator endpoint 110** (both boards): the hub registers a third endpoint beside 1 and 11 (Home Automation,
+  Basic server only), so a converter that sends from source endpoint 110 reaches the air, as Zigbee2MQTT does (Terncy
+  `led_feedback_mode`). If the stack refuses the set, the hub keeps 1 + 11, then 1 alone, and says so in the boot log
+  (`coordinator endpoint 110 (Basic): registered / not registered`); a bind to 110 without it goes to endpoint 1.
+  Nothing else changes for the devices already paired.
+
 ### Fixed
 
 - **Long model and vendor names:** the device list, the device page, REST, the cloud link and the Home Assistant

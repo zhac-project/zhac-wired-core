@@ -186,8 +186,11 @@ static void pool_set_nwk(uint64_t ieee, uint16_t nwk) {
 // Part B) -- this is the esp-zigbee "rank 1" path from that document.
 static constexpr uint16_t kDefaultGroups[] = {101, 102, 103, 104, 105, 106, 107, 108};
 
+// coord-endpoints begin (cut out by test/host/coord_endpoints)
 static bool s_ep11_registered = false;
 bool esp_zb_endpoint11_registered() { return s_ep11_registered; }
+static bool s_ep110_registered = false;
+bool esp_zb_endpoint110_registered() { return s_ep110_registered; }
 
 static void register_coordinator_endpoint() {
     ezb_af_ep_config_t cfg{};
@@ -219,10 +222,12 @@ static void register_coordinator_endpoint() {
     // too). Basic server only, a cluster endpoint 1 answers as well: nothing new is taken in. Endpoint 1 keeps the
     // groups, OTA and every frame the hub sends by default; when the stack refuses endpoint 11, endpoint 1 is
     // registered alone, as before (W6-H4).
-    bool ep11 = false;
-    if (ezb_af_dev_get_max_endpoint_num() < 2) {
-        const ezb_err_t m = ezb_af_dev_set_max_endpoint_num(2);
-        ESP_LOGI(TAG, "coordinator: room for 2 endpoints: %s (%d)", m == 0 ? "ok" : "FAILED", (int)m);
+    // Endpoint 110, the same: z2m's srcEndpoint 110 (Terncy's led_feedback_mode writes). Taken in last, dropped first:
+    // a stack that refuses all three keeps 1 + 11, then 1 alone.
+    bool ep11 = false, ep110 = false;
+    if (ezb_af_dev_get_max_endpoint_num() < 3) {
+        const ezb_err_t m = ezb_af_dev_set_max_endpoint_num(3);
+        ESP_LOGI(TAG, "coordinator: room for 3 endpoints: %s (%d)", m == 0 ? "ok" : "FAILED", (int)m);
     }
     ezb_af_ep_config_t cfg11 = cfg;
     cfg11.ep_id = 11;
@@ -231,7 +236,20 @@ static void register_coordinator_endpoint() {
         ezb_af_endpoint_add_cluster_desc(ep_11, ezb_zcl_basic_create_cluster_desc(nullptr, EZB_ZCL_CLUSTER_SERVER));
         ep11 = ezb_af_device_add_endpoint_desc(dev, ep_11) == 0;
     }
+    ezb_af_ep_config_t cfg110 = cfg;
+    cfg110.ep_id = 110;
+    ezb_af_ep_desc_t ep_110 = ezb_af_create_endpoint_desc(&cfg110);
+    if (ep_110 != EZB_INVALID_AF_EP_DESC) {
+        ezb_af_endpoint_add_cluster_desc(ep_110, ezb_zcl_basic_create_cluster_desc(nullptr, EZB_ZCL_CLUSTER_SERVER));
+        ep110 = ezb_af_device_add_endpoint_desc(dev, ep_110) == 0;
+    }
     ezb_err_t e = ezb_af_device_desc_register(dev);
+    if (e != 0 && ep110) {
+        ESP_LOGW(TAG, "coordinator endpoints 1 + 11 + 110 refused (%d) -- without endpoint 110", (int)e);
+        ezb_af_device_remove_endpoint_desc(dev, 110);
+        ep110 = false;
+        e = ezb_af_device_desc_register(dev);
+    }
     if (e != 0 && ep11) {
         ESP_LOGW(TAG, "coordinator endpoints 1 + 11 refused (%d) -- endpoint 1 alone", (int)e);
         ezb_af_device_remove_endpoint_desc(dev, 11);
@@ -239,9 +257,12 @@ static void register_coordinator_endpoint() {
         e = ezb_af_device_desc_register(dev);
     }
     s_ep11_registered = e == 0 && ep11 && ezb_af_get_simple_desc(11);
-    ESP_LOGI(TAG, "coordinator endpoint 1 (Basic + Groups + OTA server): %s (%d); endpoint 11 (Basic): %s",
-             e == 0 ? "registered" : "FAILED", (int)e, s_ep11_registered ? "registered" : "not registered");
+    s_ep110_registered = e == 0 && ep110 && ezb_af_get_simple_desc(110);
+    ESP_LOGI(TAG, "coordinator endpoint 1 (Basic + Groups + OTA server): %s (%d); endpoint 11 (Basic): %s; endpoint 110 (Basic): %s",
+             e == 0 ? "registered" : "FAILED", (int)e, s_ep11_registered ? "registered" : "not registered",
+             s_ep110_registered ? "registered" : "not registered");
 }
+// coord-endpoints end
 
 // The stack's own Groups server calls this to add an endpoint to a group (it
 // is what an incoming Add Group ends in): exported by libesp-zigbee-core but
@@ -742,7 +763,7 @@ static bool af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
     ezb_apsde_data_req_t req{};
     req.dst_address.addr_mode   = EZB_ADDR_MODE_SHORT;
     req.dst_address.u.short_addr = nwk_addr;
-    req.src_endpoint = src_ep;       // 1, or a converter's (EER53000: 11, registered at start; W6-H4)
+    req.src_endpoint = src_ep;       // 1, or a converter's (EER53000: 11; Terncy: 110; registered at start; W6-H4)
     req.dst_endpoint = dst_ep ? dst_ep : 1;
     req.cluster_id   = cluster_id;
     req.profile_id   = profile_id;   // Home Automation unless a converter names another (Shelly RPC 0xC001)

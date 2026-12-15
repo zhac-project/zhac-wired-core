@@ -89,3 +89,15 @@ add_executable(tx_delivery_tests test_tx_delivery.cpp ${DELIVERY_SLICE})
 target_include_directories(tx_delivery_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(tx_delivery_tests PRIVATE -Wno-unused-function)
 add_test(NAME tx_delivery COMMAND tx_delivery_tests)
+
+# The coordinator's endpoint registration (W6-H4: endpoints 1 + 11, F1 2026-12-15: + 110), cut out of the same file between
+# "coord-endpoints begin" and "coord-endpoints end" and run against a stub of esp-zigbee-lib's AF.
+set(COORD_SLICE ${CMAKE_CURRENT_BINARY_DIR}/coord_endpoints.inc)
+add_custom_command(
+    OUTPUT ${COORD_SLICE}
+    COMMAND sh -c "sed -n '/coord-endpoints begin/,/coord-endpoints end/p' \"$0\" > \"$1\"" ${BACKEND_CPP} ${COORD_SLICE}
+    DEPENDS ${BACKEND_CPP}
+    VERBATIM)
+add_executable(coord_endpoints_tests test_coord_endpoints.cpp ${COORD_SLICE})
+target_include_directories(coord_endpoints_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME coord_endpoints COMMAND coord_endpoints_tests)

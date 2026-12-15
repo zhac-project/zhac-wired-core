@@ -98,6 +98,8 @@ bool esp_zb_af_send(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
 // read responses, kStepFlagSrcEndpoint11; W6-H4 fix 1).
 // The stack took the hub's endpoint 11 at boot (register_coordinator_endpoint; W6-H4 fix 2).
 bool esp_zb_endpoint11_registered();
+// The same for endpoint 110 (Terncy's led_feedback_mode writes go from it, z2m srcEndpoint 110).
+bool esp_zb_endpoint110_registered();
 bool esp_zb_af_send_from(uint16_t nwk_addr, uint8_t dst_ep, uint16_t cluster_id,
                          const uint8_t* zcl_data, size_t zcl_len, uint8_t src_ep);
 
