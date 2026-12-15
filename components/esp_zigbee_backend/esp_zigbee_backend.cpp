@@ -192,6 +192,14 @@ bool esp_zb_endpoint11_registered() { return s_ep11_registered; }
 static bool s_ep110_registered = false;
 bool esp_zb_endpoint110_registered() { return s_ep110_registered; }
 
+// A fallback gives an endpoint up: the descriptor taken off the device is the caller's again and is freed (af.h: not while it is
+// on a device). ponytail: whether ezb_af_free_endpoint_desc also frees the cluster descriptors hung on the endpoint is the closed
+// libesp-zigbee-core's business; at worst the one Basic cluster (tens of bytes) stays, once, and only on a stack that refuses.
+static void drop_endpoint(ezb_af_device_desc_t dev, uint8_t ep_id) {
+    const ezb_af_ep_desc_t d = ezb_af_device_remove_endpoint_desc(dev, ep_id);
+    if (d != EZB_INVALID_AF_EP_DESC) ezb_af_free_endpoint_desc(d);
+}
+
 static void register_coordinator_endpoint() {
     ezb_af_ep_config_t cfg{};
     cfg.ep_id              = 1;
@@ -235,6 +243,7 @@ static void register_coordinator_endpoint() {
     if (ep_11 != EZB_INVALID_AF_EP_DESC) {
         ezb_af_endpoint_add_cluster_desc(ep_11, ezb_zcl_basic_create_cluster_desc(nullptr, EZB_ZCL_CLUSTER_SERVER));
         ep11 = ezb_af_device_add_endpoint_desc(dev, ep_11) == 0;
+        if (!ep11) ezb_af_free_endpoint_desc(ep_11);   // never added: still ours
     }
     ezb_af_ep_config_t cfg110 = cfg;
     cfg110.ep_id = 110;
@@ -242,17 +251,18 @@ static void register_coordinator_endpoint() {
     if (ep_110 != EZB_INVALID_AF_EP_DESC) {
         ezb_af_endpoint_add_cluster_desc(ep_110, ezb_zcl_basic_create_cluster_desc(nullptr, EZB_ZCL_CLUSTER_SERVER));
         ep110 = ezb_af_device_add_endpoint_desc(dev, ep_110) == 0;
+        if (!ep110) ezb_af_free_endpoint_desc(ep_110);   // never added: still ours
     }
     ezb_err_t e = ezb_af_device_desc_register(dev);
     if (e != 0 && ep110) {
         ESP_LOGW(TAG, "coordinator endpoints 1 + 11 + 110 refused (%d) -- without endpoint 110", (int)e);
-        ezb_af_device_remove_endpoint_desc(dev, 110);
+        drop_endpoint(dev, 110);
         ep110 = false;
         e = ezb_af_device_desc_register(dev);
     }
     if (e != 0 && ep11) {
         ESP_LOGW(TAG, "coordinator endpoints 1 + 11 refused (%d) -- endpoint 1 alone", (int)e);
-        ezb_af_device_remove_endpoint_desc(dev, 11);
+        drop_endpoint(dev, 11);
         ep11 = false;
         e = ezb_af_device_desc_register(dev);
     }
