@@ -32,6 +32,11 @@ KDF_ITER = 100000
 MAGIC = b"ZHACBK01"
 # CONFIG_PARTITION_TABLE_OFFSET (sdkconfig.defaults, both targets) and the table's largest size.
 TABLE_READ = "read-flash 0xC000 0xC00"
+# main/backup_format.h kPartNames: what a hub's restore writes, nothing else.
+PARTS = ("nvs", "zb_storage", "zhac_data", "scripts")
+# Hubs flashed before 2026-10-25 have no zhac_data in their table: the firmware registers it here at run time
+# (main.cpp data_partition_register), where the table leaves the space free. (type data, offset, size)
+ZHAC_DATA = (1, 0xE40000, 0x100000)
 
 
 def _str(b):
@@ -112,9 +117,16 @@ def usb_plan(h, table):
     """[(name, offset, padding)] to write onto the hub with this table, and notes. The hub's own restore rules
     (backup_format.h fits, skipped): an NVS partition may be larger on the hub, scripts (SPIFFS) only the same size,
     else left out. Only data partitions: an app partition is never written."""
-    plan, notes = [], []
+    plan, notes, seen = [], [], set()
     for name, size in h["parts"]:
-        kind, off, hub = table.get(name, (None, 0, 0))
+        if name not in PARTS or name in seen:
+            raise SystemExit("%s: not a partition a hub restores, or twice in the file: no write command" % name)
+        seen.add(name)
+        entry = table.get(name)
+        if entry is None and name == "zhac_data" and not any(
+                o < ZHAC_DATA[1] + ZHAC_DATA[2] and ZHAC_DATA[1] < o + s for _, o, s in table.values()):
+            entry = ZHAC_DATA
+        kind, off, hub = entry or (None, 0, 0)
         if kind != 1:
             raise SystemExit("this hub has no %s data partition: no write command" % name)
         if name == "scripts" and hub != size:

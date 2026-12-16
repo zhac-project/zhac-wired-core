@@ -72,6 +72,7 @@ constexpr uint32_t kHealthDeadlineS  = 10 * 60;
 constexpr const char* kNvsNs         = "sys_cfg";
 constexpr const char* kNvsRadioOk    = "ota_radio_ok";   // u8: radio was fine before the update
 constexpr const char* kNvsStoreOk    = "ota_store_ok";   // u8: device store was fine before it (absent: yes)
+constexpr const char* kNvsStartsOk   = "ota_starts_ok";  // u8: rules, alarm and timers all started before it (absent: yes)
 constexpr const char* kNvsRollback   = "ota_rb_why";     // str: why the last update was undone
 
 esp_timer_handle_t s_health_timer = nullptr;
@@ -127,20 +128,24 @@ const char* health_problem() {
     if (nvs_get_stats(nullptr, &st) != ESP_OK) return "storage (NVS) not readable";
     if (!ws_server_get_handle()) return "web server not running";
     if (!sys_event_task_ok()) return "event dispatcher not running (rules and web UI would see no device events)";
-    if (const char* f = sys_start_failure()) return f;   // the rules, alarm or timers did not start (R13)
     if (auth_storage_error()) return "sign-in storage not readable";
     uint8_t radio_was_ok = 0;
     uint8_t store_was_ok = 1;   // a build before this one did not record it: hold the update to it
+    uint8_t starts_were_ok = 1;   // likewise
     nvs_handle_t h;
     if (nvs_open(kNvsNs, NVS_READONLY, &h) == ESP_OK) {
         nvs_get_u8(h, kNvsRadioOk, &radio_was_ok);
         nvs_get_u8(h, kNvsStoreOk, &store_was_ok);
+        nvs_get_u8(h, kNvsStartsOk, &starts_were_ok);
         nvs_close(h);
     }
     // Only a store that worked before: an update must not roll back for one
     // that was already shut (and may be what the update is meant to fix).
     if (store_was_ok && !zap_store_is_ready()) return "device store not readable (it was before the update)";
     if (radio_was_ok && !radio_ok()) return "Zigbee radio not ready (it was before the update)";
+    // The rules, alarm or timers did not start (R13), when they all did before: a failure the old image had too
+    // must not undo every update.
+    if (const char* f = sys_start_failure(); f && starts_were_ok) return f;
     return nullptr;
 }
 
@@ -392,6 +397,7 @@ void run(const char* url) {
     // What the new image has to live up to, and a clean slate for its verdict.
     nvs_put_u8(kNvsRadioOk, radio_ok() ? 1 : 0);
     nvs_put_u8(kNvsStoreOk, zap_store_is_ready() ? 1 : 0);
+    nvs_put_u8(kNvsStartsOk, sys_start_failure() ? 0 : 1);
     nvs_put_str(kNvsRollback, nullptr);
     rule_store_flush_now();
     zap_store_flush_now();

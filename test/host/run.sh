@@ -30,9 +30,11 @@
 # 30); nvs_fake/ is shared code. backup/ also needs ESP-IDF v6.0 (IDF_PATH, else ~/.espressif/v6.0/esp-idf) and
 # Python's cryptography package.
 fails=0
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
 for d in "$(dirname "$0")"/*/; do
     s=$(basename "$d")
     [ -f "$d/run.sh" ] || continue
-    if sh "$d/run.sh" > /dev/null 2>&1; then echo "$s: ok"; else echo "$s: FAILED (sh test/host/$s/run.sh shows why)"; fails=$((fails + 1)); fi
+    if sh "$d/run.sh" > "$out" 2>&1; then echo "$s: ok"; else echo "$s: FAILED, the end of its output:"; tail -n 30 "$out"; fails=$((fails + 1)); fi
 done
 exit $fails
