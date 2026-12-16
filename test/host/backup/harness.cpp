@@ -214,6 +214,10 @@ static void test_parts_match() {
     CHECK(parts_match(x, hub, 4, &why), "scripts of another size: accepted (skipped at apply)");
     CHECK(skipped("scripts", 0x200000, 0xB0000) && skipped("scripts", 0xB0000, 0x200000) &&
           !skipped("scripts", 0xB0000, 0xB0000) && !skipped("zhac_data", 0x200000, 0x100000), "only scripts are skipped");
+    // The restore's reply says so before the restart (review 2026-12-16 R12): the page can tell the owner.
+    CHECK(scripts_skipped(x, hub, 4) && !scripts_skipped(h, hub, 4), "scripts_skipped: only for another scripts size");
+    Header y = h; y.n_parts = 3;
+    CHECK(!scripts_skipped(y, hub, 4), "scripts_skipped: not when the file has no scripts");
     x = h; strcpy(x.parts[0].name, "phy_init");
     CHECK(!parts_match(x, hub, 4, &why) && why && strcmp(why, "phy_init") == 0, "a partition this hub lacks: refused");
     x = h; strcpy(x.parts[3].name, "nvs"); x.parts[3].size = 0x10000;

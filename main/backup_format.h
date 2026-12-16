@@ -219,4 +219,13 @@ inline bool parts_match(const Header& h, const Part* hub, size_t n, const char**
     return true;
 }
 
+// A file that matched (parts_match) and will leave its scripts out on this hub: the restore's reply says so.
+inline bool scripts_skipped(const Header& h, const Part* hub, size_t n) {
+    for (uint16_t i = 0; i < h.n_parts; i++)
+        for (size_t j = 0; j < n; j++)
+            if (strcmp(hub[j].name, h.parts[i].name) == 0 && skipped(h.parts[i].name, h.parts[i].size, hub[j].size))
+                return true;
+    return false;
+}
+
 }  // namespace backup

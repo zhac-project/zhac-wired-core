@@ -21,6 +21,10 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Full restore of an earlier-layout backup** (review 2026-12-16 R12): the reply now says
+  `"scripts_skipped": true` when the backup's scripts partition has another size than this hub's (a 6 MB-slot
+  backup onto a hub with 7 MB slots), so the page can say so before the restart. Before, only the log said it, after
+  the restart.
 - **`tools/zhac_backup.py`, USB restore** (review 2026-12-16 R01): `decrypt` no longer prints fixed offsets. They
   fitted only the 6 MB-slot layout: on a hub with 7 MB slots the command wrote the scripts into the second firmware
   slot (0xC20000), on a hub from before 2026-10-25 a 128 KB zb_storage over the coredump. Now

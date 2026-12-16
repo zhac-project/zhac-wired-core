@@ -318,7 +318,8 @@ bool stage_restore(httpd_req_t* req) {
     ESP_LOGW(TAG, "full restore staged in %lld ms (backup of %s, %s): restarting to apply it",
              static_cast<long long>((esp_timer_get_time() - t0) / 1000), h.host, h.fw);
     log_cloud_planned_restart(logcloud::Planned::Restart);
-    reply(req, "200 OK", "{\"ok\":true}");
+    // Scripts of another size stay out (backup_format.h skipped): the page says so before the restart (R12).
+    reply(req, "200 OK", scripts_skipped(h, hub.list, hub.n) ? "{\"ok\":true,\"scripts_skipped\":true}" : "{\"ok\":true}");
     if (xTaskCreate(restart_task, "restart", 6144, nullptr, 2, nullptr) != pdPASS) {
         vTaskDelay(pdMS_TO_TICKS(500));
         esp_restart();
