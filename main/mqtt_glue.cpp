@@ -200,13 +200,16 @@ size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint16_t n, const char* k
 // <root>/devices/<IEEE>/state, read back from the shadow (research 2026-11-18
 // A12): up to 255 keys, ~40 KB, in PSRAM sized to the state, so not on the bus
 // pump's stack. Out of memory: logged, nothing sent (never a cut state).
-// False when it did not go to the client (no memory, its queue full): R18.
-bool publish_state(uint64_t ieee, const char* key, const char* val, bool retain) {
+// False when it did not go to the client (no memory, its queue full): R18. `skip_empty` (a republish): an empty
+// shadow copy -- its record not loaded, no memory for the copy -- sends nothing and counts as done, so it never
+// replaces a good retained state on the broker.
+bool publish_state(uint64_t ieee, const char* key, const char* val, bool retain, bool skip_empty = false) {
     char suffix[48], topic[96];
     snprintf(suffix, sizeof(suffix), "devices/%016llX/state", (unsigned long long)ieee);
     if (mqtt_gw_format_topic(topic, sizeof(topic), suffix) <= 0) return false;
     uint16_t n = 0;
     auto* sa = device_shadow_copy_attrs(ieee, &n);   // null with n 0: a state of the press alone
+    if (skip_empty && !n) { free(sa); return true; }
     char* out = nullptr;
     const size_t len = state_json(ieee, sa, n, key, val, &out);
     const bool sent = len && mqtt_gw_publish(topic, out, len, 0, retain);
@@ -216,8 +219,9 @@ bool publish_state(uint64_t ieee, const char* key, const char* val, bool retain)
     return sent;
 }
 
-// After an event's own publishes: a few devices whose whole state the broker may lack (R18). A new connection marks
-// every device in the pool first. Stops at the first refusal; the next event goes on.
+// After a report's own state, or on a device seen: a few devices whose whole state the broker may lack (R18). A
+// reconnect marks every device in the pool first. One that does not go (no room, no memory) moves to the back, and
+// the next event goes on.
 void flush_stale() {
     if (!mqtt_gw_is_connected()) return;
     if (s_stale.reconnected(mqtt_gw_connections())) {
@@ -229,7 +233,10 @@ void flush_stale() {
     }
     uint64_t ieee;
     for (int k = 0; k < kMqttStaleEach && s_stale.first(&ieee); k++) {
-        if (!publish_state(ieee, nullptr, nullptr, !ha_bridge_enabled())) return;
+        if (!publish_state(ieee, nullptr, nullptr, !ha_bridge_enabled(), true)) {
+            s_stale.rotate();
+            return;
+        }
         s_stale.drop_first();
     }
 }
@@ -271,11 +278,14 @@ void on_attr(const Event& e) {
         publish_state(z.ieee, z.key, v, false);
     // Retained only with discovery off: with it on, this topic is also the own topic of a value called `state`,
     // which Home Assistant reads bare -- a retained JSON would replace the retained 1/0 there.
-    if (!z.more) {   // taken: no longer stale; dropped: stale until a later one is taken
-        if (publish_state(z.ieee, nullptr, nullptr, !ha_bridge_enabled())) s_stale.forget(z.ieee);
-        else s_stale.mark(z.ieee);
+    if (!z.more) {   // taken: no longer stale, and room for others; dropped: stale until a later one is taken
+        if (publish_state(z.ieee, nullptr, nullptr, !ha_bridge_enabled())) {
+            s_stale.forget(z.ieee);
+            flush_stale();   // once per report, after its own state (round C final review)
+        } else {
+            s_stale.mark(z.ieee);
+        }
     }
-    flush_stale();
 }
 
 // A removed device: its retained state goes too (an empty retained message),

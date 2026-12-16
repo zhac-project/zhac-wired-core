@@ -383,14 +383,15 @@ uint32_t backup_apply_pending() {
     }
     Stage st{};
     bool scripts_skipped = false;
-    switch (apply(slot, Storage::find, &hub, tmp.get(), &st, &scripts_skipped)) {
-    case Applied::Nothing: return 0;
-    case Applied::AlreadyDone: return st.fc_target;
+    const Applied a = apply(slot, Storage::find, &hub, tmp.get(), &st, &scripts_skipped);
+    switch (a) {
+    case Applied::Nothing:
+    case Applied::AlreadyDone: return backup::boot_fc_target(a, st);
     case Applied::Done:
         snprintf(s_outcome, sizeof s_outcome, "storage restored from the full backup of %s (%s)%s", st.host, st.fw,
                  scripts_skipped ? "; scripts not restored (a backup of the earlier flash layout)" : "");
         ESP_LOGW(TAG, "%s", s_outcome);
-        return st.fc_target;
+        return backup::boot_fc_target(a, st);
     case Applied::BadSha:
         if (!st.tries) {
             snprintf(s_outcome, sizeof s_outcome,
@@ -404,11 +405,12 @@ uint32_t backup_apply_pending() {
         sys_note_start_failure("full restore: cut while writing, then its copy failed its checksum; restore again");
         break;
     case Applied::GaveUp:
+        // A new full restore stages afresh and counts from 0; a storage reset leaves the stage (and this) alone.
         snprintf(s_outcome, sizeof s_outcome,
-                 "writing the staged full restore failed on %u boots (flash error): the storage may be part old, part "
-                 "restored; the copy is kept -- restore again, or erase the storage",
+                 "writing the staged full restore failed or was cut on %u boots: the storage may be part old, part "
+                 "restored -- restore a backup again",
                  static_cast<unsigned>(st.tries));
-        sys_note_start_failure("full restore: flash errors on three boots; the storage may be mixed");
+        sys_note_start_failure("full restore: failed or cut on three boots; the storage may be mixed, restore again");
         break;
     case Applied::Parts:
         snprintf(s_outcome, sizeof s_outcome,
@@ -422,7 +424,7 @@ uint32_t backup_apply_pending() {
         esp_restart();
     }
     ESP_LOGE(TAG, "%s", s_outcome);
-    return 0;
+    return backup::boot_fc_target(a, st);   // the network may be the backup's even here (round C final review #1)
 }
 
 void backup_log_outcome() {

@@ -693,6 +693,11 @@ static void test_boot_checks() {
         slot.m[kStageDataOffset + 0x2345] ^= 0x10;   // the staged copy went bad
         CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && same(dst, orig) && !parse(slot.m.data(), &st) &&
               st.tries == 0, "staged data does not match its SHA-256: storage kept, header disarmed");
+        bool wiped = true;   // round C final review #5: no header to find it by later, so the plaintext goes now
+        for (uint16_t i = 0; i < st.n_parts; i++)
+            for (uint32_t o = st.parts[i].offset; o < st.parts[i].offset + st.parts[i].size; o++) wiped = wiped && slot.m[o] == 0xFF;
+        CHECK(wiped, "and the copy's data is erased with it");
+        CHECK(boot_fc_target(Applied::BadSha, st) == 0, "storage kept: no frame counter raise");
     }
     // R11 (review 2026-12-16): a boot cut while it wrote the partitions, then a copy that no longer matches: the
     // storage is not "kept" -- part of it is the backup's. The attempt is counted before the first erase.
@@ -706,6 +711,9 @@ static void test_boot_checks() {
         slot.m[kStageDataOffset + 0x2345] ^= 0x10;   // then the copy goes bad
         CHECK(first == Applied::Flash && apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && st.tries == 1,
               "cut while writing, then a bad copy: BadSha says one attempt began (storage may be mixed)");
+        // Round C final review #1: zb_storage may hold the backup's network now: the counter must still go up.
+        CHECK(boot_fc_target(Applied::BadSha, st) == st.fc_target && st.fc_target != 0,
+              "then the frame counter target still applies");
     }
     // A flash error that lasts: three boots try, the fourth erases nothing more and gives up (no endless restarts).
     {
@@ -722,6 +730,10 @@ static void test_boot_checks() {
         for (Fake& p : dst.p) ops_after += p.ops;
         CHECK(flash3 && fourth == Applied::GaveUp && ops_after == ops && st.tries == 3 && parse(slot.m.data(), &st),
               "a lasting flash error: three tries, then given up without touching the storage, the copy kept");
+        CHECK(boot_fc_target(Applied::GaveUp, st) == st.fc_target && st.fc_target != 0,
+              "given up: the frame counter target still applies (the storage may hold the backup's network)");
+        CHECK(boot_fc_target(Applied::Parts, st) == 0 && boot_fc_target(Applied::Nothing, st) == 0 &&
+              boot_fc_target(Applied::Flash, st) == 0, "nothing written: no raise");
     }
     {
         Hub dst(9);
@@ -732,6 +744,10 @@ static void test_boot_checks() {
         CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::Parts && !parse(slot.m.data(), &st) &&
               dst.p[0].m == orig.p[0].m && dst.p[1].m == orig.p[1].m && dst.p[3].m == orig.p[3].m,
               "a partition no longer fits: nothing written (not even the ones before it), disarmed");
+        bool wiped = true;
+        for (uint16_t i = 0; i < st.n_parts; i++)
+            for (uint32_t o = st.parts[i].offset; o < st.parts[i].offset + st.parts[i].size; o++) wiped = wiped && slot.m[o] == 0xFF;
+        CHECK(wiped, "and the copy's data is erased with it");
     }
 }
 

@@ -194,17 +194,22 @@ constexpr uint32_t kWipedAt  = kStageLen + 4;
 // R08 (review 2026-12-16): the copy is the storage in plain text, and it stayed in the idle slot until the next
 // update. Its data goes once the storage holds it; the header stays, as every boot takes the NWK frame counter target
 // from it. False: not erased (a flash error), tried again by the next boot.
-inline bool erase_copy(Flash& slot, const Stage& st) {
-    uint8_t w[4];
-    if (!slot.read(kWipedAt, w, sizeof w)) return false;
-    if (detail::get32(w) == 0) return true;   // an earlier boot did it
+// The copy's data, sector 0 (the header) left alone.
+inline bool erase_data(Flash& slot, const Stage& st) {
     uint32_t end = kStageDataOffset;
     for (uint16_t i = 0; i < st.n_parts; i++)
         if (st.parts[i].offset + st.parts[i].size > end) end = st.parts[i].offset + st.parts[i].size;
     end = (end + kSector - 1) / kSector * kSector;
     if (end > slot.size()) end = slot.size() / kSector * kSector;
+    return end <= kStageDataOffset || slot.erase(kStageDataOffset, end - kStageDataOffset);
+}
+
+inline bool erase_copy(Flash& slot, const Stage& st) {
+    uint8_t w[4];
+    if (!slot.read(kWipedAt, w, sizeof w)) return false;
+    if (detail::get32(w) == 0) return true;   // an earlier boot did it
     static const uint8_t kZero[4] = {0, 0, 0, 0};
-    return slot.erase(kStageDataOffset, end - kStageDataOffset) && slot.write(kWipedAt, kZero, sizeof kZero);
+    return erase_data(slot, st) && slot.write(kWipedAt, kZero, sizeof kZero);
 }
 
 // At boot, before anything opens the storage: an armed stage in `slot` is written over this hub's partitions
@@ -233,6 +238,7 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
         }
         if (!dst[i] || !fits(st->parts[i].name, st->parts[i].size, dst[i]->size()) ||
             static_cast<uint64_t>(st->parts[i].offset) + st->parts[i].size > slot.size()) {
+            erase_data(slot, *st);   // disarmed below: nothing would find the plaintext later (R08)
             slot.erase(0, kSector);
             return Applied::Parts;
         }
@@ -253,6 +259,7 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
     }
     if (!ok || !sha.finish(d)) return Applied::Flash;
     if (memcmp(d, st->sha256, 32) != 0) {
+        erase_data(slot, *st);   // as for Parts (R08)
         slot.erase(0, kSector);
         return Applied::BadSha;
     }
@@ -271,6 +278,19 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
     erase_copy(slot, *st);   // R08; a failure leaves it to the next boot (AlreadyDone)
     if (scripts_skipped) *scripts_skipped = skip;
     return Applied::Done;
+}
+
+// What a boot raises the NWK frame counter to (round C final review #1): the target whenever the storage may hold the
+// backup's network -- written now or before, or a write that began (a copy gone bad after a try, given up) -- else 0.
+// The raise only ever moves the counter up, so it is harmless on the hub's own network.
+inline uint32_t boot_fc_target(Applied a, const Stage& st) {
+    switch (a) {
+    case Applied::Done:
+    case Applied::AlreadyDone:
+    case Applied::GaveUp: return st.fc_target;
+    case Applied::BadSha: return st.tries ? st.fc_target : 0;
+    default: return 0;
+    }
 }
 
 }  // namespace backup

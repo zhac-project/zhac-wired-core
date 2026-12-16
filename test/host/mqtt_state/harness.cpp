@@ -39,12 +39,13 @@ struct Pub { std::string topic, payload; bool retain; };
 static std::vector<Pub> g_pubs;
 static bool g_connected = true;
 static bool g_refuse = false;      // the client's queue is full: mqtt_gw_publish drops (R18)
+static std::string g_refuse_topic; // only this topic is dropped (a device whose state never fits)
 static uint32_t g_conns = 0;       // mqtt_gw_connections(): connections so far
 bool mqtt_gw_is_connected() { return g_connected; }
 uint32_t mqtt_gw_connections() { return g_conns; }
 int  mqtt_gw_format_topic(char* out, size_t cap, const char* suffix) { return snprintf(out, cap, "zhac/%s", suffix); }
 bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
-    if (g_refuse) return false;
+    if (g_refuse || (!g_refuse_topic.empty() && g_refuse_topic == topic)) return false;
     g_pubs.push_back({topic, std::string(payload, n), retain});
     return true;
 }
@@ -449,6 +450,52 @@ int main() {
         on_availability(seen);
         expect("a device removed meanwhile is not brought back", states() == 0);
         g_pool_n = 0;
+    }
+
+    // ── Round C final review: the republishing is paced per report, a stuck device does not block the list, an
+    //    empty shadow is never published over the broker's state, and the hub's first connect keeps the broker's
+    //    states (they may be newer than the shadow's saved values) ──
+    {
+        MqttStale<4> a;
+        expect("the first connect after a start: not every device", !a.reconnected(1));
+        expect("a reconnect: every device, once", a.reconnected(2) && !a.reconnected(2));
+        MqttStale<4> b;
+        expect("two connects before the first look count as a reconnect", b.reconnected(2));
+
+        const uint64_t kA = 0x1111, kB = 0x2222;
+        s_stale.mark(kA);
+        s_stale.mark(kB);
+        g_pubs.clear();
+        on_attr(report("battery", VAL_INT, 60, true));   // the report goes on
+        expect("mid-report: nothing republished", g_pubs.empty());
+        on_attr(report("temperature", VAL_FLOAT, 2100, false));   // and ends
+        expect("the report's own state first, then two stale ones",
+               g_pubs.size() == 3 && g_pubs[0].topic == "zhac/devices/00158D0007A1B2C3/state" &&
+                   g_pubs[1].topic == "zhac/devices/0000000000001111/state" &&
+                   g_pubs[2].topic == "zhac/devices/0000000000002222/state");
+
+        Event seen{};
+        seen.type = EventType::DEVICE_SEEN;
+        std::memcpy(seen.data, &kIeee, sizeof(kIeee));
+        s_stale.mark(kA);
+        s_stale.mark(kB);
+        g_refuse_topic = "zhac/devices/0000000000001111/state";   // A's state never goes
+        g_pubs.clear();
+        on_availability(seen);
+        on_availability(seen);
+        g_refuse_topic.clear();
+        bool b_out = false;
+        for (const auto& p : g_pubs) b_out = b_out || p.topic == "zhac/devices/0000000000002222/state";
+        expect("a device whose state does not go moves to the back: the next one is not blocked", b_out);
+        while (s_stale.size()) s_stale.drop_first();
+
+        const auto shadow = g_shadow;
+        g_shadow.clear();   // its record not loaded (or no memory for the copy)
+        s_stale.mark(kA);
+        g_pubs.clear();
+        on_availability(seen);
+        expect("an empty shadow is not published over the broker's state", g_pubs.empty() && s_stale.size() == 0);
+        g_shadow = shadow;
     }
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
