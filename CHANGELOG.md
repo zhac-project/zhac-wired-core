@@ -33,6 +33,14 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Full restore: the decrypted copy is erased once applied** (review 2026-12-16 R08): the backup, decrypted into
+  the idle firmware slot, stayed there in plain text until the next update. Its data is erased as soon as the
+  storage holds it (a boot cut before that erases it next time); the short header stays, as every boot takes the
+  NWK frame counter target from it.
+- **Full restore: a cut write followed by a bad copy, or a lasting flash error** (review 2026-12-16 R11): each boot
+  that starts writing the storage is counted in the copy's first sector before the first erase. A copy that fails
+  its checksum after such a boot says the storage may be part old, part restored (not "storage kept"); a flash error
+  restarts at most three times, then the hub starts and says so (`start_failure`) instead of restarting for ever.
 - **Settings: every value checked before any applies** (review 2026-12-16 R19): a bad timezone or NTP host answered
   "bad settings" after the MQTT fields had been saved and applied, and a bad MQTT certificate pin answered OK with
   only a log line. `system_apply_settings` now checks MQTT (`mqtt_glue_check_settings`), NTP, timezone, cloud

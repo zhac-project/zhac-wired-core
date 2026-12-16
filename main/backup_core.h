@@ -180,18 +180,47 @@ private:
     uint8_t  out_[kPiece + 16];
 };
 
-enum class Applied { Nothing, Done, AlreadyDone, BadSha, Parts, Flash };
+enum class Applied { Nothing, Done, AlreadyDone, BadSha, Parts, Flash, GaveUp };
+
+// R11 (review 2026-12-16): each boot that starts writing the partitions clears one more low bit of this word, just
+// after the header in the stage's first sector (erased with it, so 0xFFFFFFFF until then; a write clears bits without
+// an erase). A copy that fails its SHA after a try began means storage that may be part old, part restored; after
+// kMaxTries the hub stops trying (no endless restarts) and keeps the copy.
+constexpr uint32_t kTriesAt  = kStageLen;
+constexpr uint32_t kMaxTries = 3;
+// R08: 0 once the copy's data is erased (the next word; 0xFFFFFFFF until then).
+constexpr uint32_t kWipedAt  = kStageLen + 4;
+
+// R08 (review 2026-12-16): the copy is the storage in plain text, and it stayed in the idle slot until the next
+// update. Its data goes once the storage holds it; the header stays, as every boot takes the NWK frame counter target
+// from it. False: not erased (a flash error), tried again by the next boot.
+inline bool erase_copy(Flash& slot, const Stage& st) {
+    uint8_t w[4];
+    if (!slot.read(kWipedAt, w, sizeof w)) return false;
+    if (detail::get32(w) == 0) return true;   // an earlier boot did it
+    uint32_t end = kStageDataOffset;
+    for (uint16_t i = 0; i < st.n_parts; i++)
+        if (st.parts[i].offset + st.parts[i].size > end) end = st.parts[i].offset + st.parts[i].size;
+    end = (end + kSector - 1) / kSector * kSector;
+    if (end > slot.size()) end = slot.size() / kSector * kSector;
+    static const uint8_t kZero[4] = {0, 0, 0, 0};
+    return slot.erase(kStageDataOffset, end - kStageDataOffset) && slot.write(kWipedAt, kZero, sizeof kZero);
+}
 
 // At boot, before anything opens the storage: an armed stage in `slot` is written over this hub's partitions
 // (`find` gives one by name). Every partition and the data's SHA-256 are checked before the first erase; a check
-// that fails disarms the stage and keeps the storage. A flash error leaves it armed: the next boot starts over.
+// that fails disarms the stage and keeps the storage (st->tries > 0: an earlier boot had begun writing it, so it may
+// be mixed). A flash error leaves it armed: the next boot starts over, kMaxTries boots in all, then GaveUp.
 // Done and AlreadyDone fill `st` (its fc_target). `tmp` holds kPiece bytes. `scripts_skipped`, when given, tells
 // whether a scripts partition of another size was left as it was (see skipped()).
 inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), void* ctx, uint8_t* tmp, Stage* st,
                      bool* scripts_skipped = nullptr) {
     uint8_t b[kStageLen];
     if (!slot.read(0, b, kStageLen) || !parse(b, st)) return Applied::Nothing;
-    if (st->applied == 0) return Applied::AlreadyDone;
+    if (st->applied == 0) {
+        erase_copy(slot, *st);   // a boot cut before it was erased (R08)
+        return Applied::AlreadyDone;
+    }
     Flash* dst[kMaxParts] = {};
     bool skip = false;
     for (uint16_t i = 0; i < st->n_parts; i++) {
@@ -208,6 +237,12 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
             return Applied::Parts;
         }
     }
+    uint8_t w[4];
+    if (!slot.read(kTriesAt, w, sizeof w)) return Applied::Flash;
+    const uint32_t word = detail::get32(w);
+    st->tries = 0;
+    while (st->tries < 32 && !(word >> st->tries & 1)) st->tries++;
+    if (st->tries >= kMaxTries) return Applied::GaveUp;
     Sha256 sha;
     uint8_t d[32];
     bool ok = sha.begin();
@@ -221,6 +256,8 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
         slot.erase(0, kSector);
         return Applied::BadSha;
     }
+    detail::put32(w, word << 1);   // this try, counted before the first erase
+    if (!slot.write(kTriesAt, w, sizeof w)) return Applied::Flash;
     for (uint16_t i = 0; i < st->n_parts; i++) {
         if (!dst[i]) continue;
         if (!dst[i]->erase(0, dst[i]->size())) return Applied::Flash;   // all of it: a larger one's rest is free
@@ -231,6 +268,7 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
     static const uint8_t kZero[4] = {0, 0, 0, 0};
     if (!slot.write(8, kZero, sizeof kZero)) return Applied::Flash;
     st->applied = 0;
+    erase_copy(slot, *st);   // R08; a failure leaves it to the next boot (AlreadyDone)
     if (scripts_skipped) *scripts_skipped = skip;
     return Applied::Done;
 }

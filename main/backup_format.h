@@ -53,6 +53,7 @@ struct Stage {
     char      fw[32];
     char      host[32];
     uint32_t  created;
+    uint32_t  tries;         // not in the header: boots that began writing the partitions (apply() reads it, R11)
 };
 
 namespace detail {

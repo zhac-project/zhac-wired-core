@@ -5,6 +5,7 @@
 // crypto (main/backup_crypto.cpp, on TF-PSA-Crypto built from the IDF tree; vectors from Python `cryptography`), and
 // the core (main/backup_core.h): the snapshot, the file writer, the stager and the boot-time apply, on fake NOR flash
 // that can fail any erase or write (a power cut) and change under a read (a store writing).
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -493,10 +494,38 @@ static void test_round_trip() {
     CHECK(apply(slot, Hub::find, &dst, tmp.data(), &got) == Applied::Done && same(src, dst) && got.fc_target == 777,
           "boot: applied, the target equals the source");
     CHECK(parse(slot.m.data(), &st) && st.applied == 0, "marked applied");
+    // R08 (review 2026-12-16): the copy is the storage in plain text; it went only with the next update. Its data is
+    // erased once written; the header stays (every boot takes the frame counter target from it).
+    auto copy_erased = [&slot, &st] {
+        uint32_t end = 0;
+        for (uint16_t i = 0; i < st.n_parts; i++) end = std::max(end, st.parts[i].offset + st.parts[i].size);
+        for (uint32_t o = kStageDataOffset; o < end; o++) if (slot.m[o] != 0xFF) return false;
+        return true;
+    };
+    CHECK(copy_erased(), "the copy's data is erased once the storage is written; the header stays");
     const int erases = dst.p[0].erases + dst.p[1].erases + dst.p[2].erases + dst.p[3].erases;
+    const int slot_erases = slot.erases;
     CHECK(apply(slot, Hub::find, &dst, tmp.data(), &got) == Applied::AlreadyDone && got.fc_target == 777 &&
-          dst.p[0].erases + dst.p[1].erases + dst.p[2].erases + dst.p[3].erases == erases,
-          "next boot: nothing written again, the frame counter target still handed out");
+          dst.p[0].erases + dst.p[1].erases + dst.p[2].erases + dst.p[3].erases == erases && slot.erases == slot_erases,
+          "next boot: nothing written or erased again, the frame counter target still handed out");
+    {   // A boot cut while it erased the copy: the next one, finding it applied, erases it.
+        Hub dst2(9);
+        Fake slot2(0x50000, 0x00);
+        stage(file, slot2, dst2, kPw, 4096);
+        Stage s2{};
+        slot2.fail_after = 2;   // the try count and the applied mark go, the erase of the copy is cut
+        slot2.ops = 0;
+        const Applied first = apply(slot2, Hub::find, &dst2, tmp.data(), &got);
+        slot2.fail_after = -1;
+        const bool armed_applied = parse(slot2.m.data(), &s2) && s2.applied == 0;
+        const Applied second = apply(slot2, Hub::find, &dst2, tmp.data(), &got);
+        uint32_t end = 0;
+        for (uint16_t i = 0; i < s2.n_parts; i++) end = std::max(end, s2.parts[i].offset + s2.parts[i].size);
+        bool wiped = true;
+        for (uint32_t o = kStageDataOffset; o < end; o++) wiped = wiped && slot2.m[o] == 0xFF;
+        CHECK(first == Applied::Done && armed_applied && second == Applied::AlreadyDone && wiped && got.fc_target == 777,
+              "a boot cut while it erased the copy: the next boot erases it");
+    }
     Fake empty(0x50000, 0xFF);
     CHECK(apply(empty, Hub::find, &dst, tmp.data(), &got) == Applied::Nothing, "an erased slot: nothing to do");
 }
@@ -662,8 +691,37 @@ static void test_boot_checks() {
         Fake slot(0x50000, 0x00);
         stage(file, slot, dst, kPw, 4096);
         slot.m[kStageDataOffset + 0x2345] ^= 0x10;   // the staged copy went bad
-        CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && same(dst, orig) && !parse(slot.m.data(), &st),
-              "staged data does not match its SHA-256: storage kept, header disarmed");
+        CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && same(dst, orig) && !parse(slot.m.data(), &st) &&
+              st.tries == 0, "staged data does not match its SHA-256: storage kept, header disarmed");
+    }
+    // R11 (review 2026-12-16): a boot cut while it wrote the partitions, then a copy that no longer matches: the
+    // storage is not "kept" -- part of it is the backup's. The attempt is counted before the first erase.
+    {
+        Hub dst(9);
+        Fake slot(0x50000, 0x00);
+        stage(file, slot, dst, kPw, 4096);
+        for (Fake& p : dst.p) { p.fail_after = 3; p.ops = 0; }
+        const Applied first = apply(slot, Hub::find, &dst, tmp.data(), &st);
+        for (Fake& p : dst.p) p.fail_after = -1;
+        slot.m[kStageDataOffset + 0x2345] ^= 0x10;   // then the copy goes bad
+        CHECK(first == Applied::Flash && apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && st.tries == 1,
+              "cut while writing, then a bad copy: BadSha says one attempt began (storage may be mixed)");
+    }
+    // A flash error that lasts: three boots try, the fourth erases nothing more and gives up (no endless restarts).
+    {
+        Hub dst(9);
+        Fake slot(0x50000, 0x00);
+        stage(file, slot, dst, kPw, 4096);
+        for (Fake& p : dst.p) { p.fail_after = 0; p.ops = 0; }   // every erase and write of the storage fails
+        bool flash3 = true;
+        for (int i = 0; i < 3; i++) flash3 = apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::Flash && flash3;
+        int ops = 0;
+        for (Fake& p : dst.p) ops += p.ops;
+        const Applied fourth = apply(slot, Hub::find, &dst, tmp.data(), &st);
+        int ops_after = 0;
+        for (Fake& p : dst.p) ops_after += p.ops;
+        CHECK(flash3 && fourth == Applied::GaveUp && ops_after == ops && st.tries == 3 && parse(slot.m.data(), &st),
+              "a lasting flash error: three tries, then given up without touching the storage, the copy kept");
     }
     {
         Hub dst(9);

@@ -32,6 +32,7 @@
 #include "esp_partition.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "sys_state.h"   // sys_note_start_failure: a restore that may have left mixed storage (R11)
 #include "esp_timer.h"
 #include "esp_zigbee_backend.h"
 #include "freertos/FreeRTOS.h"
@@ -391,8 +392,23 @@ uint32_t backup_apply_pending() {
         ESP_LOGW(TAG, "%s", s_outcome);
         return st.fc_target;
     case Applied::BadSha:
+        if (!st.tries) {
+            snprintf(s_outcome, sizeof s_outcome,
+                     "the staged full restore does not match its checksum: discarded, storage kept");
+            break;
+        }
+        // R11: a boot was cut while it wrote the partitions, and the copy went bad since: part old, part restored.
         snprintf(s_outcome, sizeof s_outcome,
-                 "the staged full restore does not match its checksum: discarded, storage kept");
+                 "a full restore was cut while writing and its copy no longer matches its checksum: the storage may be "
+                 "part old, part restored -- restore a backup again");
+        sys_note_start_failure("full restore: cut while writing, then its copy failed its checksum; restore again");
+        break;
+    case Applied::GaveUp:
+        snprintf(s_outcome, sizeof s_outcome,
+                 "writing the staged full restore failed on %u boots (flash error): the storage may be part old, part "
+                 "restored; the copy is kept -- restore again, or erase the storage",
+                 static_cast<unsigned>(st.tries));
+        sys_note_start_failure("full restore: flash errors on three boots; the storage may be mixed");
         break;
     case Applied::Parts:
         snprintf(s_outcome, sizeof s_outcome,
@@ -400,7 +416,8 @@ uint32_t backup_apply_pending() {
         break;
     case Applied::Flash:
         // Some partitions may be half written: never run on them. The stage stays armed; the next boot starts over.
-        ESP_LOGE(TAG, "writing the staged full restore failed (flash error): restarting to try again");
+        ESP_LOGE(TAG, "writing the staged full restore failed (flash error): restarting to try again (%u of %u)",
+                 static_cast<unsigned>(st.tries + 1), static_cast<unsigned>(backup::kMaxTries));
         vTaskDelay(pdMS_TO_TICKS(1000));
         esp_restart();
     }
