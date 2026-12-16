@@ -74,6 +74,9 @@ PadInput     s_pad[kAlarmMaxKeypads];
 AlarmSeen    s_seen[kAlarmMaxProfiles];     // what the task acted on last
 uint32_t     s_since[kAlarmMaxProfiles];    // wall clock of each profile's last change; 0 while the clock is unset
 int8_t       s_follows[kAlarmMaxOutputs];   // by device of the drive plan: the output it was last told to follow, -1
+// By sensor slot of s_cfg (R04): a report the filter gave the panel (the boot's seeds leave that slot alone), and a
+// door's or hazard's change whose prompt write on_attr still has to ask the shadow for. A save clears both.
+uint64_t     s_live = 0, s_persist_due = 0;
 // What ending an output's alarm takes: a stop, or for one left as set (`keep`) its value again. A save lists here the
 // outputs that still followed an alarm under the config it replaced, and the ones left as set of an alarm the task has
 // not acted on; the task drives them before anything by the new config.
@@ -198,9 +201,11 @@ void read_seeds(Seed* s, uint8_t n) {
 }
 
 // What was already open or wet is not a new event. The caller holds s_mu, or nothing else sees `p` yet.
-void apply_seeds(AlarmPanel* p, const AlarmConfig& c, const Seed* s, uint8_t n) {
+// `skip`: slots (bit i: sensor i of c) a report reached first; it is newer than the seed read before it.
+void apply_seeds(AlarmPanel* p, const AlarmConfig& c, const Seed* s, uint8_t n, uint64_t skip = 0) {
     for (uint8_t i = 0; i < n; i++) {
         const int slot = alarm_cfg_sensor(c, s[i].ieee);
+        if (slot >= 0 && (skip >> slot & 1)) continue;
         for (uint8_t k = 0; slot >= 0 && k < s[i].n; k++)
             p->seed(static_cast<uint8_t>(slot), s[i].v[k].key, s[i].v[k].active, s[i].v[k].channel);
     }
@@ -710,14 +715,33 @@ void alarm_task(void*) {
 
 // ── In: sensors and keypads ──
 
-// In the publisher's task: only the configured sensors' and keypads' values go on to on_attr.
+// In the publisher's task. A configured sensor's value goes to the panel here, in publish order (R04, review
+// 2026-12-16): the alarm's event queue (16, oldest out) can lose reports while the event pump is held up, and an
+// opening followed by its closing would look like no change. What may not run in a publisher's task (the shadow's
+// prompt write, keypads) goes on to on_attr through the queue.
 bool attr_filter(const Event& e) {
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
     if (z.ieee == kAlarmIeee) return false;
     AlarmKey key;
-    const bool skey = alarm_key_parse(z.key, &key);
-    Lock l;
-    return (skey && alarm_cfg_sensor(*s_cfg, z.ieee) >= 0) || alarm_cfg_keypad(*s_cfg, z.ieee);
+    uint8_t ch = 0;
+    const bool skey = alarm_key_parse(z.key, &key, &ch);
+    bool pass, woke = false;
+    {
+        Lock l;
+        const int slot = skey ? alarm_cfg_sensor(*s_cfg, z.ieee) : -1;
+        pass = slot >= 0 || alarm_cfg_keypad(*s_cfg, z.ieee);
+        if (slot >= 0 && (z.val_type == VAL_BOOL || z.val_type == VAL_INT)) {
+            // The panel knows what counts: a contact that opens, a hazard that turns true, every motion report.
+            const uint32_t now = mono_s();
+            s_panel->tick(now);
+            if (s_panel->sensor(static_cast<uint8_t>(slot), key, key_active(key, z.int_val), now, ch))
+                s_persist_due |= 1ull << slot;
+            s_live |= 1ull << slot;
+            woke = true;
+        }
+    }
+    if (woke) wake();
+    return pass;
 }
 
 void copy_str(char* dst, size_t cap, const ZclAttrEvent& z) {   // str_val need not end in NUL
@@ -778,22 +802,20 @@ void on_keypad(const ZclAttrEvent& z) {
 
 void on_attr(const Event& e) {
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
-    AlarmKey key;
-    uint8_t ch = 0;
-    if (alarm_key_parse(z.key, &key, &ch) && (z.val_type == VAL_BOOL || z.val_type == VAL_INT)) {
-        const bool active = key_active(key, z.int_val);
-        const uint32_t now = mono_s();
-        bool kept = false;
-        act([&] {
-            // The panel knows what counts: a contact that opens, a hazard that turns true, every motion report.
-            const int slot = alarm_cfg_sensor(*s_cfg, z.ieee);
-            if (slot >= 0) kept = s_panel->sensor(static_cast<uint8_t>(slot), key, active, now, ch);
-        });
-        // A door's or a hazard's new value is what a restart seeds the panel with: to flash at the shadow's next
-        // sweep, not up to 30 minutes later, or a power cut brings back an "open" or a "wet" that is over and the
-        // next real one does not count. Motion keeps no value (a restart takes no "occupied" from flash).
-        if (kept) device_shadow_persist_soon(z.ieee);
+    // The panel has the value already (attr_filter). A door's or a hazard's change is what a restart seeds the panel
+    // with: to flash at the shadow's next sweep, not up to 30 minutes later, or a power cut brings back an "open" or
+    // a "wet" that is over and the next real one does not count. Motion keeps no value (a restart takes no "occupied"
+    // from flash). A change whose report the queue dropped is asked for with the sensor's next report.
+    bool persist = false;
+    {
+        Lock l;
+        const int slot = alarm_cfg_sensor(*s_cfg, z.ieee);
+        if (slot >= 0 && (s_persist_due >> slot & 1)) {
+            s_persist_due &= ~(1ull << slot);
+            persist = true;
+        }
     }
+    if (persist) device_shadow_persist_soon(z.ieee);
     on_keypad(z);
 }
 
@@ -1043,7 +1065,7 @@ void alarm_start() {
         read_seeds(seeds, n);
         {
             Lock l;
-            apply_seeds(s_panel, *s_cfg, seeds, n);
+            apply_seeds(s_panel, *s_cfg, seeds, n, s_live);   // a report since the subscription is newer (R04)
         }
         heap_caps_free(seeds);
     } else {
@@ -1247,6 +1269,7 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
             s_cfg_fallback  = false;   // the config in force is the stored one again
             std::swap(s_cfg, next);   // `next` and `panel` now hold the old ones, freed below
             std::swap(s_panel, panel);
+            s_live = s_persist_due = 0;   // by the old config's slots (the new panel adopted the values by ieee)
             states = alarm_states_pack(*s_cfg, *s_panel, buf, kStatesMax, have_st ? st : nullptr);
         }
         // ponytail: till the task's next pass, flash may hold this record over a change the task wrote since the pack, or

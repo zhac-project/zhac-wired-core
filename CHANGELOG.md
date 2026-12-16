@@ -33,6 +33,12 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Alarm: a door's opening is not lost on a busy hub** (review 2026-12-16 R04): sensor reports reached the alarm
+  through its event queue (16, oldest out); while the event pump was held up (a slow browser, R16) a burst could push
+  out an "open" and keep its "closed", which looks like no change. The alarm's filter now hands a configured sensor's
+  value to the panel in the reporting task, in order, before anything can be dropped; the queue carries only the
+  prompt-write hint and keypads. At boot a report that comes while the sensors' last values are read is kept over
+  the older value.
 - **Update trial error paths** (review 2026-12-16 R14): a health-check timer that could not start is logged (the trial
   then ends at the next restart, undone by the bootloader); a rollback the system refuses (no other firmware to go
   back to) is logged with its reason, keeps the state "pending" instead of "rolling_back" for ever, and drops the

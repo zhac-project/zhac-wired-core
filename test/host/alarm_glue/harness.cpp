@@ -96,6 +96,7 @@ bool copy_fails = false;    // device_shadow_copy_attrs finds no memory for its 
 bool visit_fails = false;   // device_shadow_visit_attrs knows no such device
 bool sub_fails = false;     // event_bus_subscribe refuses (its type's table full, no memory)
 const char* start_failure = nullptr;   // the first sys_note_start_failure (review 2026-12-16 R13)
+std::function<void()> after_seed_read;   // runs once at the end of the next device_shadow_visit_attrs (R04)
 
 void trace(const std::string& s) { g_trace.push_back(s); }
 int idx(const char* sub, size_t from = 0) {
@@ -145,8 +146,7 @@ void run_task(int sleeps = 0) {
     }
     take_turn(false);
 }
-void emit(uint64_t ieee, const char* key, int v, const char* str = nullptr, bool more = false) {
-    if (!str) vals[{ieee, key}] = v;
+Event attr_event(uint64_t ieee, const char* key, int v, const char* str, bool more) {
     Event e{};
     e.type = EventType::ZCL_ATTR;
     auto* z = reinterpret_cast<ZclAttrEvent*>(e.data);
@@ -156,7 +156,17 @@ void emit(uint64_t ieee, const char* key, int v, const char* str = nullptr, bool
     if (str) std::snprintf(z->str_val, sizeof(z->str_val), "%s", str);
     else z->int_val = v;
     z->more = more;
+    return e;
+}
+void emit(uint64_t ieee, const char* key, int v, const char* str = nullptr, bool more = false) {
+    if (!str) vals[{ieee, key}] = v;
+    const Event e = attr_event(ieee, key, v, str, more);
     if (filter(e)) on_event(e);
+}
+// A report the alarm's event queue dropped (16, oldest out, on a stalled pump): its filter ran, on_attr never does.
+void emit_dropped(uint64_t ieee, const char* key, int v) {
+    vals[{ieee, key}] = v;
+    filter(attr_event(ieee, key, v, nullptr, false));
 }
 std::string status() {
     JsonDocument d;
@@ -283,6 +293,11 @@ bool device_shadow_visit_attrs(uint64_t ieee, void (*fn)(const ShadowAttr& a, vo
         a.int_val = kv.second;
         fn(a, ctx);
         known = true;
+    }
+    if (h::after_seed_read) {   // a report that comes after this read and before the seeds land
+        auto f = std::move(h::after_seed_read);
+        h::after_seed_read = nullptr;
+        f();
     }
     return known;   // a device with no values here is one the shadow does not know
 }
@@ -939,7 +954,7 @@ int boot_flow(bool legacy) {
     if (!legacy) h::vals[{0x3, "water_leak_alarm_2"}] = 1;   // and the leak sensor's channel 2 wet (C7: seeded per channel)
     h::boot();
     CHECK(h::reads_before_sub == 0 && h::seed_reads > 0,
-          "subscribed before the seeds are read: a report in between waits for the event pump, after them, and is not lost (W16)");
+          "subscribed before the seeds are read: a report in between is not lost (W16; R04: it reaches the panel at once and its seed is skipped)");
     run_task(58);
     {
         auto asked = [](size_t n, unsigned caps) {
@@ -1347,6 +1362,43 @@ int restart_flow() {
         h::sub_fails = true;
         h::boot();
         CHECK(h::start_failure && std::strstr(h::start_failure, "alarm"), "a refused subscription is noted, naming the alarm");
+    });
+
+    // ── A report the event queue dropped still counts, and one that came while the seeds were read is not overwritten
+    //    by them (review 2026-12-16 R04): the filter hands a sensor's value to the panel in the publisher's task ──
+    g_nvs.clear();
+    boot_run([] {
+        h::boot();
+        run_task();
+        std::string why;
+        CHECK(h::save(R"({"profiles":[{"id":"away","name":"Away","class":"intrusion","role":"away","arm_delay":0,"trigger_delay":0,
+            "siren_time":10,"notify_arm":false,"sensors":[{"ieee":"0x1","entry":false}],"outputs":[]}]})", &why), why.c_str());
+        run_task();
+    });
+    const std::map<std::string, std::string> saved = g_nvs;
+    boot_run([] {
+        h::vals[{0x1, "contact"}] = 1;   // closed
+        h::boot();
+        run_task();
+        uint64_t open[kAlarmMaxSensors];
+        uint8_t n_open = 0;
+        CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK, "away arms");
+        run_task(2);
+        h::emit_dropped(0x1, "contact", 0);   // the door opens: the queue drops it,
+        h::emit(0x1, "contact", 1);           // and closes: delivered
+        run_task();
+        CHECK(h::alarm_attrs["away"] == "triggered", "an opening the event queue dropped still sets the alarm off");
+    });
+    g_nvs = saved;
+    boot_run([] {
+        h::vals[{0x1, "contact"}] = 0;   // the shadow says open,
+        h::after_seed_read = [] { h::emit(0x1, "contact", 1); };   // and the door reports closed while that is read
+        h::boot();
+        run_task();
+        uint64_t open[kAlarmMaxSensors];
+        uint8_t n_open = 0;
+        CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK && n_open == 0,
+              "the closing reported during the seed read stands, not the older seed: away arms");
     });
     return 0;
 }
