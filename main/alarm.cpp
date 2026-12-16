@@ -392,6 +392,7 @@ struct Confirm {
 constexpr uint32_t kConfirmS[3] = {15, 60, 300};
 EXT_RAM_BSS_ATTR Confirm s_confirm[kAlarmMaxOutputs];   // 3.6 KB: PSRAM (the filter reads it in the reporting task)
 uint32_t s_confirm_gen = 0;
+uint32_t s_cfg_gen = 0;   // a save's count: a command the task planned under an older config is not tracked
 
 const char* out_key(AlarmOutKind k) { return k == AlarmOutKind::WARNING ? "warning" : k == AlarmOutKind::ALARM ? "alarm" : "state"; }
 
@@ -401,11 +402,12 @@ int bool_value(const ZclAttrEvent& z) {   // 1, 0, or -1 when the report is not 
     return !strncasecmp(z.str_val, "on", 3) ? 1 : !strncasecmp(z.str_val, "off", 4) ? 0 : -1;
 }
 
-// After the task sent an output command, outside the lock.
-void track(const AlarmOutput& o, bool on, uint16_t secs, Sent r) {
+// After the task sent an output command, outside the lock. `cfg_gen`: s_cfg_gen when the task planned it.
+void track(const AlarmOutput& o, bool on, uint16_t secs, Sent r, uint32_t cfg_gen) {
     if (r == Sent::NONE) return;
     const bool report = o.kind != AlarmOutKind::WARNING;
     Lock l;
+    if (cfg_gen != s_cfg_gen) return;   // a save came in between: its outputs and profile indexes are other ones
     Confirm* slot = nullptr;
     for (Confirm& c : s_confirm) {
         if (c.used && c.out.ieee == o.ieee && c.out.kind == o.kind) { slot = &c; break; }
@@ -418,6 +420,16 @@ void track(const AlarmOutput& o, bool on, uint16_t secs, Sent r) {
     }
     const bool want = o.kind == AlarmOutKind::STATE ? (on ? o.value : !o.value) : on;
     *slot = Confirm{true, on, report, want, 0, secs, mono_s(), ++s_confirm_gen, o};
+}
+
+// Is a resend look() collected still due when the task gets to it? Not when a newer command for the device took its
+// entry (the alarm's end in the same pass as a start's resend), a report confirmed it, a save cleared the table, or
+// (a start) its profile was disarmed meanwhile (round B final review #1).
+bool resend_current(uint32_t gen) {
+    Lock l;
+    for (const Confirm& c : s_confirm)
+        if (c.used && c.gen == gen) return !c.on || s_panel->at(c.out.profile).state != AlarmState::DISARMED;
+    return false;
 }
 
 // A resend that was taken ends a command that waits only for that (one that reports waits on).
@@ -470,6 +482,7 @@ struct Pass {
     // (0: none waits).
     uint8_t      n_resend;
     uint32_t     confirm_in;
+    uint32_t     cfg_gen;   // s_cfg_gen at this look: track() drops what a save overtook
     struct { AlarmOutput out; bool on, tell; uint16_t secs; uint32_t gen; char profile[kAlarmNameMax]; } resend[kAlarmMaxOutputs];
 };
 
@@ -515,9 +528,11 @@ void look(uint32_t now, bool boot_stop, Pass& p) {
     // R03: a disarmed profile's starts are not sent again; the others come due at +15 s, +60 s and +5 min.
     p.n_resend = 0;
     p.confirm_in = 0;
+    p.cfg_gen = s_cfg_gen;
     for (Confirm& c : s_confirm) {
         if (!c.used) continue;
-        if (c.on && s_panel->at(c.out.profile).state == AlarmState::DISARMED) {
+        // Given up once its +5 min resend went (collected by the look before), or its profile was disarmed.
+        if (c.tries == 3 || (c.on && s_panel->at(c.out.profile).state == AlarmState::DISARMED)) {
             c.used = false;
             continue;
         }
@@ -526,13 +541,12 @@ void look(uint32_t now, bool boot_stop, Pass& p) {
             const uint32_t gone = now - c.sent;
             r.out = c.out;
             r.on = c.on;
-            r.tell = ++c.tries == 2;
+            r.tell = ++c.tries == 2 && c.on;   // the owner hears of a start the device did not show, not of a stop
             r.secs = c.secs > gone ? static_cast<uint16_t>(c.secs - gone) : 1;
             r.gen = c.gen;
             std::snprintf(r.profile, sizeof(r.profile), "%s", s_cfg->profiles[c.out.profile].name);
-            if (c.tries == 3) c.used = false;   // the +5 min one: given up after it
         }
-        if (!c.used) continue;
+        if (c.tries == 3) continue;
         const uint32_t due = c.sent + kConfirmS[c.tries], in = due > now ? due - now : 1;
         if (!p.confirm_in || in < p.confirm_in) p.confirm_in = in;
     }
@@ -747,7 +761,7 @@ void run(const Pass& p, bool boot_due) {
         drive(o, p.orphans[i].keep, 0);
     }
     for (uint8_t i = 0; i < p.n_act; i++)   // each command waits for its device to show it (R03)
-        track(p.acts[i].out, p.acts[i].on, p.acts[i].secs, drive(p.acts[i].out, p.acts[i].on, p.acts[i].secs));
+        track(p.acts[i].out, p.acts[i].on, p.acts[i].secs, drive(p.acts[i].out, p.acts[i].on, p.acts[i].secs), p.cfg_gen);
     // Told and stopped: only now is the next restart not "during an alarm" again.
     if (boot_due) {
         save_states(p);
@@ -791,11 +805,11 @@ void alarm_task(void*) {
         }
         for (uint8_t i = 0; i < p.n_resend; i++) {   // R03, outside the lock
             const auto& r = p.resend[i];
+            if (!resend_current(r.gen)) continue;   // overtaken since the look
             if (r.tell) {
                 char dev[32], msg[128];
                 name_of(r.out.ieee, dev);
-                std::snprintf(msg, sizeof(msg), "%s (%s) has not confirmed the %s: sent again", dev, r.profile,
-                              r.on ? "alarm's command" : "stop");
+                std::snprintf(msg, sizeof(msg), "%s (%s) has not confirmed the alarm's command: sent again", dev, r.profile);
                 notify("alarm", r.out.ieee, r.profile, msg);
             }
             if (drive(r.out, r.on, r.secs) == Sent::TAKEN) resend_taken(r.gen);
@@ -1375,6 +1389,7 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
             std::swap(s_panel, panel);
             s_live = s_persist_due = 0;   // by the old config's slots (the new panel adopted the values by ieee)
             for (Confirm& c : s_confirm) c.used = false;   // R03: by the old config's outputs
+            s_cfg_gen++;
             states = alarm_states_pack(*s_cfg, *s_panel, buf, kStatesMax, have_st ? st : nullptr);
         }
         // ponytail: till the task's next pass, flash may hold this record over a change the task wrote since the pack, or

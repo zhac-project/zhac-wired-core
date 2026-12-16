@@ -599,7 +599,7 @@ static void glue_no_task_no_hook() {
     cur = __func__;
     g_start_failure = nullptr;
     g_task_fail = true;
-    device_timer_start();
+    device_timer_init();   // the task starts with the hook (final review #3)
     g_task_fail = false;
     CHECK(!h::pre, "the task did not start: the hook is cleared");
     CHECK(g_start_failure && std::strstr(g_start_failure, "timer"), "and it is noted for status and the health check (R13)");
@@ -653,6 +653,25 @@ static void glue_on_for_saved_before_on() {
     write(PLUG, "on_in", device_cmd_int(10));   // no save of its own: the task's next pass would write it
     device_timer_flush_now();
     CHECK(h::records() == 1, "the restart's flush writes a timer set within the last second");
+    // Final review #4: the flush has the task write, never s_blob from a second task (a torn image would drop every
+    // timer at the next boot). With the task busy past the 2 s the flush writes nothing itself.
+    h::fresh();
+    write(PLUG, "on_in", device_cmd_int(10));
+    g_on_notify = nullptr;
+    device_timer_flush_now();
+    g_on_notify = [] { pass(); };
+    CHECK(h::records() == 0, "a busy task: the flush does not write the image itself");
+}
+
+// Final review #3: the hook is live from device_timer_init, and httpd, MQTT, the cloud link and Lua start before
+// device_timer_start. An on_for then must be saved and sent like any other: the task starts with the hook.
+static void glue_on_for_before_start() {
+    cur = __func__;
+    h::fresh();
+    s_task = nullptr;   // a new boot: device_timer_init has run, device_timer_start not yet
+    device_timer_init();
+    CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_OK && h::cnt("send plug:state=true") == 1,
+          "an on_for between init and start is saved and sent");
 }
 
 // R10 (review 2026-12-16): while the boot restore waited (up to 2 minutes) the task only saved; a timer set then
@@ -697,6 +716,7 @@ int main(int argc, char**) {
     glue_device_leave_keeps_off();
     glue_on_for_saved_before_on();
     glue_new_timer_fires_while_restore_waits();
+    glue_on_for_before_start();
     glue_no_task_no_hook();   // last: it leaves the hook cleared
     std::printf("%s: %d of %d checks failed\n", h::fails ? "FAILED" : "OK", h::fails, h::checks);
     return h::fails ? 1 : 0;

@@ -297,7 +297,7 @@ extern "C" void app_main() {
     user_io_attach_device();   // the Hub I/O device: after the pool restore, before its shadow
     alarm_attach_device();     // the Alarm device, likewise
     sound_attach_device();     // the Hub Sound device (a speaker's codec answered), likewise
-    device_timer_init();       // the stored device timers and their device_cmd hook
+    device_timer_init();       // the stored device timers, their device_cmd hook and the task
     zigbee_pool_lock();
     const uint16_t shadow_n =
         device_shadow_restore_from_pool(pool_all(), pool_count());
@@ -461,7 +461,7 @@ extern "C" void app_main() {
     user_io_start();   // pin values onto the Hub I/O device, then input/ADC polling
     sound_start();     // I2S, the codec, the amplifier pin (low) and the render task
     alarm_start();     // watch sensors and keypads, publish the panel state, start its task
-    device_timer_start();   // watch on/off reports and leaves; its task restores the timers once the stack is up
+    device_timer_start();   // watch on/off reports and leaves (its task, started by init, restores the timers once the stack is up)
 
     // Start the pump LAST: every service its subscribers reach (ws_server,
     // remote_client, mqtt) is initialised, so a drained event cannot call into

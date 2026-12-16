@@ -63,7 +63,6 @@ void task_supervisor(void*) {
         vTaskDelay(pdMS_TO_TICKS(kTickMs));
         esp_task_wdt_reset();
         const int64_t now = esp_timer_get_time();
-        if (s_restarts && !s_gave_up && rule::settled(now)) s_restarts = 0;   // a boot that ran 10 min ends the run
         if (s_hd && tick % kProbeEvery == 0) {
             httpd_queue_work(s_hd, [](void*) { s_httpd_seen_us.store(esp_timer_get_time()); }, nullptr);
         }
@@ -76,6 +75,11 @@ void task_supervisor(void*) {
             pump_seen = now;
         }
         if (rule::stalled(pump_seen, now)) stalled("the event pump");
+        // A boot that ran 10 minutes with every watched part answering ends the run (final review #5).
+        int64_t longest = 0;
+        for (const int64_t seen : {s_hd ? s_httpd_seen_us.load() : 0, esp_zigbee_backend_heartbeat_us(), pump_seen})
+            if (seen && now - seen > longest) longest = now - seen;
+        if (s_restarts && !s_gave_up && rule::run_over(now, longest)) s_restarts = 0;
     }
 }
 
@@ -86,7 +90,8 @@ void supervisor_start(httpd_handle_t hd) {
     if (started) return;
     started = true;
     s_hd = hd;
-    s_restarts = rule::count_at_boot(s_magic, s_restarts);   // a power-on leaves no magic: 0
+    const esp_reset_reason_t why = esp_reset_reason();   // a power-on or a dip clears the count (final review #6)
+    s_restarts = rule::count_at_boot(s_magic, s_restarts, why == ESP_RST_POWERON || why == ESP_RST_BROWNOUT);
     s_magic = rule::kMagic;
     if (s_restarts) ESP_LOGW(TAG, "started after %u restart(s) in a row for a stall", static_cast<unsigned>(s_restarts));
     // 4 KB: esp_restart() runs the store flush handlers on this stack.

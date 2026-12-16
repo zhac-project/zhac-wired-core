@@ -1474,6 +1474,48 @@ int restart_flow() {
         run_task(30);
         CHECK(cnt("cmd:12:state=0") == 1, "a disarmed profile's valve is not sent its alarm command again");
     });
+
+    // ── A resend that a newer command overtook is not sent (review 2026-12-16 round B final review #1): the start's
+    //    resend comes due in the same pass as the alarm's end, and must not follow the stop ──
+    for (const int siren : {15, 60}) {
+        g_nvs.clear();
+        boot_run([siren] {
+            h::boot();
+            run_task();
+            std::string why;
+            const std::string cfg = R"({"profiles":[{"id":"flood","name":"Flood","class":"water","arm_delay":0,"trigger_delay":0,"siren_time":)" +
+                std::to_string(siren) + R"(,"notify_arm":false,"sensors":[{"ieee":"0x3","entry":false}],
+                "outputs":[{"ieee":"0x12","kind":"state","value":"on","keep":false}]}]})";
+            CHECK(h::save(cfg.c_str(), &why), why.c_str());
+            run_task();
+        });
+        boot_run([siren] {
+            h::boot();
+            run_task();
+            g_all_cmds.clear();
+            emit(0x3, "water_leak", 1);   // the relay never reports
+            run_task(siren + 20);
+            auto last_state = [] {
+                std::string last;
+                for (const auto& c : g_all_cmds) if (c.find("cmd:12:state=") != std::string::npos) last = c;
+                return last;
+            };
+            int stops = 0, starts_after_stop = 0;
+            for (const auto& c : g_all_cmds) {
+                if (c.find("cmd:12:state=0") != std::string::npos) stops++;
+                else if (stops && c.find("cmd:12:state=1") != std::string::npos) starts_after_stop++;
+            }
+            CHECK(stops >= 1 && starts_after_stop == 0 && last_state().find("state=0") != std::string::npos,
+                  siren == 15 ? "siren 15 s: no start resend after the stop" : "siren 60 s: no start resend after the stop");
+            int told = 0;
+            for (const auto& t : g_trace) told += t.rfind("tg:", 0) == 0 && t.find("has not confirmed") != std::string::npos;
+            run_task(300);
+            int told_after = 0;
+            for (const auto& t : g_trace) told_after += t.rfind("tg:", 0) == 0 && t.find("has not confirmed") != std::string::npos;
+            CHECK(told_after == told && (siren == 15 || told == 0),
+                  "an unconfirmed stop is sent again without a notification; a start's resend dropped tells nothing");
+        });
+    }
     return 0;
 }
 

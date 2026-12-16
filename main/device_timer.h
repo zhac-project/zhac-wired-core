@@ -14,8 +14,8 @@
 
 constexpr size_t kDeviceTimerMaxGangs = 32;   // more than any definition has (24)
 
-void device_timer_init(void);    // after the pool restore: load the stored timers, register the pre-hook
-void device_timer_start(void);   // subscribe to reports, leaves and rejoins, start the task "dtimer"
+void device_timer_init(void);    // after the pool restore: load the stored timers, register the pre-hook, start the task "dtimer"
+void device_timer_start(void);   // subscribe to reports, leaves and rejoins
 // A hard remove (the removed hook): every timer of the device goes. A leave (DEVICE_LEAVE, also a leave
 // with rejoin) drops only its Ons; its Offs stay and fire (R19).
 void device_timer_forget(uint64_t ieee);

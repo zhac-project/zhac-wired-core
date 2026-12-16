@@ -360,6 +360,14 @@ void device_timer_init() {
     const size_t n = nvs_get(s_blob, sizeof(s_blob));
     if (n && !s_core.load(s_blob, n)) ESP_LOGW(TAG, "stored timers unreadable: dropped");
     device_cmd_set_pre_hook(pre_hook);
+    // The task starts with the hook: an "on for" has it save first (R02), and httpd, MQTT, the cloud link and Lua
+    // start before device_timer_start (final review #3). It waits for the stack before it restores anything.
+    // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
+    if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, &s_task) != pdPASS) {
+        device_cmd_set_pre_hook(nullptr);   // N2: nothing would fire; the timer keys now answer "no zhc converter"
+        ESP_LOGE(TAG, "task not started: timers off");
+        sys_note_start_failure("device timers: task not started");
+    }
 }
 
 void device_timer_start() {
@@ -373,23 +381,11 @@ void device_timer_start() {
                  join ? "" : " rejoins");
         sys_note_start_failure("device timers: an event subscription was refused");
     }
-    // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
-    if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, &s_task) != pdPASS) {
-        device_cmd_set_pre_hook(nullptr);   // N2: nothing would fire; the timer keys now answer "no zhc converter"
-        ESP_LOGE(TAG, "task not started: timers off");
-        sys_note_start_failure("device timers: task not started");
-    }
 }
 
+// Through the task, like an "on for": it is the only writer of s_blob and of the NVS image (final review #4).
 void device_timer_flush_now() {
-    if (!s_mu) return;
-    size_t len;
-    {
-        Lock l;
-        if (!s_core.take_dirty() && !s_save_failed) return;
-        len = s_core.save(s_blob, sizeof(s_blob));
-    }
-    if (!len || !nvs_put(s_blob, len)) ESP_LOGW(TAG, "restart: timers not saved");
+    if (s_mu && !saved_now()) ESP_LOGW(TAG, "restart: timers not saved");
 }
 
 void device_timer_forget(uint64_t ieee) {

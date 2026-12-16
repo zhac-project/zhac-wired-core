@@ -16,11 +16,17 @@ static void expect(const char* what, bool ok) {
 
 int main() {
     using namespace supervisor_rule;
-    expect("a power-on (no-init RAM without the magic) starts at 0", count_at_boot(0x12345678, 7) == 0);
-    expect("after the supervisor's own restart the count is kept", count_at_boot(kMagic, 2) == 2);
+    expect("a power-on (no-init RAM without the magic) starts at 0", count_at_boot(0x12345678, 7, false) == 0);
+    expect("after the supervisor's own restart the count is kept", count_at_boot(kMagic, 2, false) == 2);
+    expect("a power-on or brownout reset clears it though the RAM kept the magic (final review #6)",
+           count_at_boot(kMagic, 2, true) == 0);
+    expect("a count past the cap is no count (corrupt RAM): 0", count_at_boot(kMagic, kMaxRestarts + 1, false) == 0);
     expect("restarts 1-3 are allowed", may_restart(0) && may_restart(1) && may_restart(2));
     expect("a fourth stall in a row restarts nothing", !may_restart(3) && !may_restart(200));
-    expect("the count ends after 10 minutes of run time", settled(kSettledUs) && !settled(kSettledUs - 1));
+    expect("the count ends after 10 minutes of run time with every watched part answering",
+           run_over(kSettledUs, 0) && run_over(kSettledUs, kHealthyUs) && !run_over(kSettledUs - 1, 0));
+    expect("not while a part has been silent over a minute: a stall that began late still counts (final review #5)",
+           !run_over(kSettledUs, kHealthyUs + 1) && !run_over(10 * kSettledUs, kStallUs));
     expect("a component never seen (0) is not stalled", !stalled(0, 10 * kStallUs));
     expect("silent 3 minutes: not yet; longer: stalled",
            !stalled(1000, 1000 + kStallUs) && stalled(1000, 1000 + kStallUs + 1));

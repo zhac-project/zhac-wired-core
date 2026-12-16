@@ -35,21 +35,25 @@ contents become the release-tag annotation at `just release`.
 
 - **The supervisor stops restarting after three stalls in a row, and watches the event pump** (review 2026-12-16
   R15): a stall that came back after every start restarted the hub every few minutes for ever. Its restarts are
-  counted in no-init RAM (no flash wear; a boot that runs 10 minutes ends the run); after three it logs why, keeps
+  counted in no-init RAM (no flash wear; a power-on or brownout clears them, and so do 10 minutes with every
+  watched part answering); after three it logs why, keeps
   the hub running and shows `start_failure`. The event pump (rules, alarm, timers, browser pushes) is watched too:
   no round for 3 minutes counts as a stall. Rule host-checked in `test/host/supervisor`.
 - **Device timers: an "On for" is saved before the device goes on** (review 2026-12-16 R02): the ON went out at once
   and the OFF reached flash up to a second later; a restart in between left the device on with no timer. The hook
   now has the timer task save first (2 s at most) and sends the ON after; a timer the hub could not save switches
-  nothing on and answers the new `DEVCMD_NOT_SAVED` (HTTP 503). A deliberate restart's flush writes the timers too.
+  nothing on and answers the new `DEVCMD_NOT_SAVED` (HTTP 503). The timer task now starts with the hook
+  (device_timer_init), before httpd, MQTT, the cloud link and Lua. A deliberate restart's flush has the task write
+  the timers too.
 - **Device timers set during the boot wait fire on time** (review 2026-12-16 R10): for up to 2 minutes after a
   restart (network, then clock) the task only saved; a timer set then fired after the wait. It fires on time now;
   the stored timers still wait for the restore.
 - **Alarm outputs are checked and sent again** (review 2026-12-16 R03): each output command went out once and a
   refusal was a log line. Now a `state` output (relay, valve) or an `alarm` output (Tuya siren) is confirmed by
   the device's report of the value it was told; without one the hub sends the command again at +15 s, +60 s and
-  +5 min (as device timers do), then gives up, and with the +60 s one notifies "<device> (<profile>) has not
-  confirmed …: sent again". A `warning` output (IAS siren, no report) is sent again only after a refusal. A newer
+  +5 min (as device timers do), then gives up; for an alarm's start the +60 s one notifies "<device> (<profile>) has
+  not confirmed the alarm's command: sent again". A resend a newer command overtook (the alarm's end in the same
+  second) is dropped, as is one planned under a config a save replaced. A `warning` output (IAS siren, no report) is sent again only after a refusal. A newer
   command for the device replaces a waiting one; a disarm drops the alarm's starts; a save drops all. The task
   wakes for the next resend instead of polling.
 - **Alarm: a door's opening is not lost on a busy hub** (review 2026-12-16 R04): sensor reports reached the alarm
