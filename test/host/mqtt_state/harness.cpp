@@ -38,9 +38,13 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t, uint16_t* count) {
 struct Pub { std::string topic, payload; bool retain; };
 static std::vector<Pub> g_pubs;
 static bool g_connected = true;
+static bool g_refuse = false;      // the client's queue is full: mqtt_gw_publish drops (R18)
+static uint32_t g_conns = 0;       // mqtt_gw_connections(): connections so far
 bool mqtt_gw_is_connected() { return g_connected; }
+uint32_t mqtt_gw_connections() { return g_conns; }
 int  mqtt_gw_format_topic(char* out, size_t cap, const char* suffix) { return snprintf(out, cap, "zhac/%s", suffix); }
 bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
+    if (g_refuse) return false;
     g_pubs.push_back({topic, std::string(payload, n), retain});
     return true;
 }
@@ -92,7 +96,16 @@ size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t, bool* whole)
     return 0;
 }
 bool zhac_adapter_device_offline(uint64_t) { return false; }
+// The pool, for a reconnect's "every device" (R18): kIeee, and a removed one.
+static ZapDevice g_pool[2];
+static uint16_t  g_pool_n = 0;
+void zigbee_pool_lock() {}
+void zigbee_pool_unlock() {}
+ZapDevice* pool_all() { return g_pool; }
+uint16_t pool_count() { return g_pool_n; }
 
+#include "mqtt_stale.h"
+static MqttStale<ZAP_MAX_DEVICES> s_stale;
 #include "slice.inc"
 
 static int g_fail = 0;
@@ -388,6 +401,55 @@ int main() {
     back.type = EventType::DEVICE_SEEN;
     on_availability(back);
     expect("answered again: online", g_online_calls == 2 && g_online_ieee == kIeee && g_online);
+
+    // ── R18 (review 2026-12-16): a state the broker did not get is published again ──
+    {
+        auto states = [] {   // the retained whole states of kIeee published since the last clear
+            int n = 0;
+            for (const auto& p : g_pubs) n += p.topic == "zhac/devices/00158D0007A1B2C3/state" && p.retain && !p.payload.empty();
+            return n;
+        };
+        g_discovery = false;
+        Event seen{};
+        seen.type = EventType::DEVICE_SEEN;
+        std::memcpy(seen.data, &kIeee, sizeof(kIeee));
+        g_refuse = true;   // the client's queue is full
+        on_attr(report("battery", VAL_INT, 70, false));
+        g_refuse = false;
+        g_pubs.clear();
+        on_availability(seen);   // the next event, any device
+        expect("a refused state: published again with the next event", states() == 1);
+        g_pubs.clear();
+        on_availability(seen);
+        expect("once", states() == 0);
+
+        g_connected = false;   // the broker is down: the report is skipped
+        on_attr(report("battery", VAL_INT, 69, false));
+        g_connected = true;
+        g_pool[0] = ZapDevice{};
+        g_pool[0].ieee_addr = kIeee;
+        g_pool_n = 1;
+        g_conns++;             // and back: a new connection
+        g_pubs.clear();
+        on_availability(seen);
+        expect("broker back: the state skipped meanwhile goes out", states() == 1);
+        g_pubs.clear();
+        g_conns++;             // another reconnect: every device in the pool, the broker may have lost anything
+        on_availability(seen);
+        expect("each reconnect republishes every device", states() == 1);
+
+        g_refuse = true;
+        on_attr(report("battery", VAL_INT, 68, false));
+        g_refuse = false;
+        Event leave{};
+        leave.type = EventType::DEVICE_LEAVE;
+        std::memcpy(leave.data, &kIeee, sizeof(kIeee));
+        g_pubs.clear();
+        on_device_leave(leave);
+        on_availability(seen);
+        expect("a device removed meanwhile is not brought back", states() == 0);
+        g_pool_n = 0;
+    }
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

@@ -35,10 +35,14 @@
 #include "zcl_attribute.h"   // zcl_attr_key_is_secret
 #include "zhc_adapter.h"
 #include "zigbee_pool.h"
+#include "esp_attr.h"     // EXT_RAM_BSS_ATTR
+#include "mqtt_stale.h"   // the devices whose state the broker may lack (review 2026-12-16 R18)
 
 static const char* TAG = "mqtt_glue";
 
 namespace {
+
+EXT_RAM_BSS_ATTR MqttStale<ZAP_MAX_DEVICES> s_stale;   // 1.6 KB, the event pump's only
 
 // ── Home Assistant data source ────────────────────────────────────────────
 
@@ -196,18 +200,38 @@ size_t state_json(uint64_t ieee, const ShadowAttr* sa, uint16_t n, const char* k
 // <root>/devices/<IEEE>/state, read back from the shadow (research 2026-11-18
 // A12): up to 255 keys, ~40 KB, in PSRAM sized to the state, so not on the bus
 // pump's stack. Out of memory: logged, nothing sent (never a cut state).
-void publish_state(uint64_t ieee, const char* key, const char* val, bool retain) {
+// False when it did not go to the client (no memory, its queue full): R18.
+bool publish_state(uint64_t ieee, const char* key, const char* val, bool retain) {
     char suffix[48], topic[96];
     snprintf(suffix, sizeof(suffix), "devices/%016llX/state", (unsigned long long)ieee);
-    if (mqtt_gw_format_topic(topic, sizeof(topic), suffix) <= 0) return;
+    if (mqtt_gw_format_topic(topic, sizeof(topic), suffix) <= 0) return false;
     uint16_t n = 0;
     auto* sa = device_shadow_copy_attrs(ieee, &n);   // null with n 0: a state of the press alone
     char* out = nullptr;
     const size_t len = state_json(ieee, sa, n, key, val, &out);
-    if (len) mqtt_gw_publish(topic, out, len, 0, retain);
-    else ESP_LOGW(TAG, "0x%016llX: no memory for its state, not published", (unsigned long long)ieee);
+    const bool sent = len && mqtt_gw_publish(topic, out, len, 0, retain);
+    if (!len) ESP_LOGW(TAG, "0x%016llX: no memory for its state, not published", (unsigned long long)ieee);
     free(sa);
     heap_caps_free(out);
+    return sent;
+}
+
+// After an event's own publishes: a few devices whose whole state the broker may lack (R18). A new connection marks
+// every device in the pool first. Stops at the first refusal; the next event goes on.
+void flush_stale() {
+    if (!mqtt_gw_is_connected()) return;
+    if (s_stale.reconnected(mqtt_gw_connections())) {
+        zigbee_pool_lock();
+        const ZapDevice* d = pool_all();
+        for (uint16_t i = 0; i < pool_count(); i++)
+            if (!zap_dev_is_removed(&d[i])) s_stale.mark(d[i].ieee_addr);
+        zigbee_pool_unlock();
+    }
+    uint64_t ieee;
+    for (int k = 0; k < kMqttStaleEach && s_stale.first(&ieee); k++) {
+        if (!publish_state(ieee, nullptr, nullptr, !ha_bridge_enabled())) return;
+        s_stale.drop_first();
+    }
 }
 
 // The plain per-device state topic, discovery or not, as z2m publishes it:
@@ -239,12 +263,19 @@ void on_attr(const Event& e) {
         have = text_ok && v && value_json(z.val_type, z.int_val, s.s, v, cap);
     }
     if (have) ha_bridge_publish_state(z.ieee, z.key, v);   // Home Assistant topics, only while discovery is on
-    if (!mqtt_gw_is_connected()) return;
+    if (!mqtt_gw_is_connected()) {   // the broker is down: its retained state goes stale (R18)
+        s_stale.mark(z.ieee);
+        return;
+    }
     if (have && z.key[0] != '_' && (!ha::state_retained(z.key) || ha::state_cleared_after(z.key)))
         publish_state(z.ieee, z.key, v, false);
     // Retained only with discovery off: with it on, this topic is also the own topic of a value called `state`,
     // which Home Assistant reads bare -- a retained JSON would replace the retained 1/0 there.
-    if (!z.more) publish_state(z.ieee, nullptr, nullptr, !ha_bridge_enabled());
+    if (!z.more) {   // taken: no longer stale; dropped: stale until a later one is taken
+        if (publish_state(z.ieee, nullptr, nullptr, !ha_bridge_enabled())) s_stale.forget(z.ieee);
+        else s_stale.mark(z.ieee);
+    }
+    flush_stale();
 }
 
 // A removed device: its retained state goes too (an empty retained message),
@@ -252,6 +283,7 @@ void on_attr(const Event& e) {
 void on_device_leave(const Event& e) {
     uint64_t ieee = 0;
     memcpy(&ieee, e.data, sizeof(ieee));
+    s_stale.forget(ieee);   // its retained state is cleared below: never republished (R18)
     ha_bridge_device_removed(ieee);
     char suffix[48], topic[96];
     snprintf(suffix, sizeof(suffix), "devices/%016llX/state", (unsigned long long)ieee);
@@ -265,6 +297,7 @@ void on_availability(const Event& e) {
     uint64_t ieee = 0;
     memcpy(&ieee, e.data, sizeof(ieee));
     ha_bridge_device_online(ieee, e.type == EventType::DEVICE_SEEN);
+    flush_stale();   // a quiet network still hears devices: their pings carry the republishing on (R18)
 }
 
 // What the hub itself publishes under the root, back from the broker: device

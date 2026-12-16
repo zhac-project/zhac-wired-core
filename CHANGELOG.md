@@ -33,6 +33,11 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **MQTT: a device state the broker did not get is sent again** (review 2026-12-16 R18): a state publish that the
+  client's queue dropped, or a report while the broker was away, left the broker's retained state stale until the
+  device reported again. Such devices are kept in a list (`main/mqtt_stale.h`) and republished two at a time after
+  each later report or ping; every (re)connect marks every device in the pool, as QoS 0 loses what went out while
+  the broker was away. A removed device is never brought back.
 - **Full restore: the decrypted copy is erased once applied** (review 2026-12-16 R08): the backup, decrypted into
   the idle firmware slot, stayed there in plain text until the next update. Its data is erased as soon as the
   storage holds it (a boot cut before that erases it next time); the short header stays, as every boot takes the
