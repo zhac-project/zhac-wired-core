@@ -31,10 +31,23 @@ bool system_apply_settings(const char* json, size_t len) {
     JsonDocument doc;
     if (deserializeJson(doc, json, len)) return false;
 
+    // Every value that can be refused is checked before anything applies (review 2026-12-16 R19): a bad timezone
+    // used to answer "bad settings" after the MQTT fields had been saved and applied. A save that fails after earlier
+    // fields applied still answers false; the page reads the settings back.
+    if (!mqtt_glue_check_settings(doc)) return false;
+    if (doc["ntp_server"].is<const char*>() && !ntp_cfg_server_ok(doc["ntp_server"].as<const char*>())) return false;
+    if (doc["timezone"].is<const char*>() && !sys_timezone_ok(doc["timezone"].as<const char*>())) return false;
+    if (!doc["remote_level"].isNull() && sys_remote_level_parse(doc["remote_level"].as<const char*>()) < 0) return false;
+    if (!doc["log_to_cloud"].isNull()) {
+        logcloud::Level lvl{};
+        if (!doc["log_to_cloud"].is<const char*>() || !logcloud::parse_level(doc["log_to_cloud"].as<const char*>(), &lvl))
+            return false;
+    }
+
     // MQTT + Home Assistant discovery: persisted in NVS mqtt_cfg and applied
     // by mqtt_glue. (The mqtt_gw setters alone do NOT persist -- settings used
     // to vanish on reboot.)
-    mqtt_glue_apply_settings(doc);
+    if (!mqtt_glue_apply_settings(doc)) return false;
 
     // Time server: ntp_cfg persists it and restarts SNTP, no reboot.
     if (doc["ntp_server"].is<const char*>() &&

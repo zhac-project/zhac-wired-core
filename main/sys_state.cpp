@@ -169,6 +169,8 @@ void sys_set_ap_disabled(bool dis) {
 
 bool sys_set_auth_enabled(bool en) { return auth_set_enabled(en); }
 
+bool sys_timezone_ok(const char* tz) { return tz && tz_ok(tz); }
+
 bool sys_set_timezone(const char* tz) {
     if (!tz || !tz_ok(tz)) return false;
     nvs_handle_t h;

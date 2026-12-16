@@ -10,7 +10,8 @@
 #   MUTANT=<name> sh run.sh    same, after breaking ONE line in the work copies (never in the repo), to show the
 #                              harness can fail: ram_on_unsaved | ret_true | no_400 | no_heal | no_error_log |
 #                              level_raise_unsaved | level_migrate_always | level_token_ignored | level_no_repair |
-#                              level_hook_full | alarm_hook_on | auth_unsaved_ok
+#                              level_hook_full | alarm_hook_on | auth_unsaved_ok | mqtt_unchecked | tz_late |
+#                              mqtt_unsaved_ok
 # The code under test is copied verbatim from main/ (sys_state.cpp, sys_state.h, ws_bridge.h) or cut out of it
 # (system_apply_settings and the relay hooks, by sed); remote_allow.cpp is zhac-components' own. Only the
 # neighbours are stubs (stubs.h, harness.cpp). Needs the sibling zhac-components checkout (ArduinoJson,
@@ -51,6 +52,9 @@ case "${MUTANT:-}" in
     level_hook_full)      mutate remote_hooks.inc 's/{ return static_cast<remote_level_t>(sys_remote_level()); }/{ return REMOTE_LEVEL_FULL; }/' ;;
     auth_unsaved_ok)      mutate system_apply_settings.inc 's/!sys_set_auth_enabled(\(.*\))) return false;/(sys_set_auth_enabled(\1), false)) return false;/' ;;
     alarm_hook_on)        mutate remote_hooks.inc 's/{ return sys_remote_alarm(); }/{ return true; }/' ;;
+    mqtt_unchecked)       mutate system_apply_settings.inc 's/if (!mqtt_glue_check_settings(doc)) return false;/(void)0;/' ;;   # a refused MQTT field (R19)
+    tz_late)              mutate system_apply_settings.inc 's/if (doc\["timezone"\].is<const char\*>() \&\& !sys_timezone_ok(doc\["timezone"\].as<const char\*>())) return false;/(void)0;/' ;;   # timezone checked after MQTT applied (R19)
+    mqtt_unsaved_ok)      mutate system_apply_settings.inc 's/if (!mqtt_glue_apply_settings(doc)) return false;/mqtt_glue_apply_settings(doc);/' ;;   # MQTT not saved answers OK (R19)
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 

@@ -116,8 +116,12 @@ static int  g_auth_sets = 0;
 bool auth_set_enabled(bool) { g_auth_sets++; return g_auth_saved; }
 size_t auth_token_copy(char*, size_t) { return 0; }
 bool auth_rotate_token(char*, size_t) { return false; }
-void mqtt_glue_apply_settings(JsonDocument&) {}
-bool ntp_cfg_set_server(const char*) { return true; }
+static bool g_mqtt_valid = true, g_mqtt_saved = true;   // what mqtt_glue's check and apply answer (R19)
+static int  g_mqtt_applies = 0, g_ntp_sets = 0;
+bool mqtt_glue_check_settings(JsonDocument&) { return g_mqtt_valid; }
+bool mqtt_glue_apply_settings(JsonDocument&) { g_mqtt_applies++; return g_mqtt_saved; }
+bool ntp_cfg_set_server(const char*) { g_ntp_sets++; return true; }
+bool ntp_cfg_server_ok(const char* host) { return !strchr(host, ' '); }   // the real one: zap_ntp_host_ok
 extern "C" void metrics_mqtt_publisher_start() {}
 void log_sinks_set_mqtt(bool, char) {}
 void log_sinks_set_ws(bool, char) {}
@@ -563,6 +567,37 @@ int main() {
         g_auth_saved = false;
         ck("auth_enabled not saved: bad settings", !apply("{\"auth_enabled\":true}") && g_auth_sets == 2);
         g_auth_saved = true;
+    }
+
+    {   // R19 (review 2026-12-16): every value that can be refused is checked before anything applies -- a bad
+        // timezone answered "bad settings" after the MQTT fields were saved and applied -- and an MQTT value the
+        // hub could not save answers false.
+        auto ck = [](const char* name, bool ok) {
+            printf("%-44s %s\n", name, ok ? "ok" : "MISMATCH");
+            if (!ok) g_mismatches++;
+        };
+        char tz[64];
+        world(-1);
+        g_mqtt_applies = g_ntp_sets = 0;
+        sys_set_timezone("UTC0");
+        ck("bad timezone: refused, MQTT untouched",
+           !apply("{\"mqtt_root_topic\":\"home\",\"timezone\":\"not a zone\"}") && g_mqtt_applies == 0);
+        ck("bad NTP server: refused, nothing applied",
+           !apply("{\"mqtt_root_topic\":\"home\",\"ntp_server\":\"bad host\"}") && g_mqtt_applies == 0 && g_ntp_sets == 0);
+        ck("bad cloud control level: refused, MQTT untouched",
+           !apply("{\"mqtt_root_topic\":\"home\",\"remote_level\":\"bogus\"}") && g_mqtt_applies == 0);
+        ck("bad log-to-cloud level: refused, MQTT untouched",
+           !apply("{\"mqtt_root_topic\":\"home\",\"log_to_cloud\":\"loud\"}") && g_mqtt_applies == 0);
+        g_mqtt_valid = false;
+        ck("an MQTT field refused (e.g. a bad pin): nothing applied",
+           !apply("{\"mqtt_tls_pin\":\"zz\",\"timezone\":\"EET-2\"}") && g_mqtt_applies == 0 &&
+           (sys_get_timezone(tz, sizeof(tz)), !strcmp(tz, "UTC0")));
+        g_mqtt_valid = true;
+        g_mqtt_saved = false;
+        ck("MQTT not saved: bad settings", !apply("{\"mqtt_root_topic\":\"home\"}") && g_mqtt_applies == 1);
+        g_mqtt_saved = true;
+        ck("all good: OK", apply("{\"mqtt_root_topic\":\"home\",\"timezone\":\"EET-2\"}") && g_mqtt_applies == 2 &&
+           (sys_get_timezone(tz, sizeof(tz)), !strcmp(tz, "EET-2")));
     }
 
     printf("\n%s (%d mismatch%s)\n", g_mismatches ? "FAILED" : "ALL OK", g_mismatches, g_mismatches == 1 ? "" : "es");

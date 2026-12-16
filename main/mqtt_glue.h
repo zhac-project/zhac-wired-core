@@ -12,7 +12,10 @@ void mqtt_glue_start();
 
 // settings.set keys: broker_url, mqtt_root_topic, mqtt_client_id,
 // mqtt_enabled, ha_discovery, ha_prefix. Persists and applies each present.
-void mqtt_glue_apply_settings(JsonDocument& doc);
+// Every MQTT field the request carries is acceptable; the settings request checks this before it applies anything
+// (review 2026-12-16 R19).
+bool mqtt_glue_check_settings(JsonDocument& doc);
+bool mqtt_glue_apply_settings(JsonDocument& doc);   // false: applied, but a value was not saved
 
 // status keys: mqtt_enabled, mqtt_broker (credentials removed),
 // mqtt_client_id, ha_discovery, ha_prefix.

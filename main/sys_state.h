@@ -42,6 +42,7 @@ bool sys_set_auth_enabled(bool en);      // applies to ws_server + persists zhac
 // Timezone: a POSIX TZ string ("EET-2EEST,M3.5.0/3,M10.5.0/4") -- printable
 // ASCII without spaces or quotes, under 64 bytes -- or "": never set, UTC.
 bool sys_set_timezone(const char* tz);   // persists sys_cfg/timezone + setenv("TZ"); false = refused
+bool sys_timezone_ok(const char* tz);    // what sys_set_timezone takes (review 2026-12-16 R19: checked first)
 void sys_get_timezone(char* out, size_t cap);   // what is applied, "" if nothing
 
 // "Stream metrics to MQTT" (metrics_mqtt.cpp): on/off and seconds between

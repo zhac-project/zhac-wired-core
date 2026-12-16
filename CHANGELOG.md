@@ -33,6 +33,11 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Settings: every value checked before any applies** (review 2026-12-16 R19): a bad timezone or NTP host answered
+  "bad settings" after the MQTT fields had been saved and applied, and a bad MQTT certificate pin answered OK with
+  only a log line. `system_apply_settings` now checks MQTT (`mqtt_glue_check_settings`), NTP, timezone, cloud
+  control and log-to-cloud first; an MQTT value NVS did not keep answers an error. Switch suite: 7 checks, mutants
+  `mqtt_unchecked`, `tz_late`, `mqtt_unsaved_ok`.
 - **The supervisor stops restarting after three stalls in a row, and watches the event pump** (review 2026-12-16
   R15): a stall that came back after every start restarted the hub every few minutes for ever. Its restarts are
   counted in no-init RAM (no flash wear; a power-on or brownout clears them, and so do 10 minutes with every

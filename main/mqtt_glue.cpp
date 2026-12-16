@@ -342,10 +342,12 @@ void mqtt_glue_start() {
     if (st.has_ip) mqtt_gw_on_sta_up();   // the link beat us to it
 }
 
-void mqtt_glue_apply_settings(JsonDocument& doc) {
+bool mqtt_glue_check_settings(JsonDocument& doc) { return mqtt_gw_cfg_check(doc); }
+
+bool mqtt_glue_apply_settings(JsonDocument& doc) {
     char before[64];
     snprintf(before, sizeof(before), "%s", mqtt_gw_get_root_topic());
-    mqtt_gw_cfg_apply(doc);
+    const bool saved = mqtt_gw_cfg_apply(doc);
     // A new root must be listened to as well as published under: the old
     // "<root>/#" stayed until reboot, so commands and MQTT rules on the new
     // root never arrived (review F24).
@@ -354,6 +356,7 @@ void mqtt_glue_apply_settings(JsonDocument& doc) {
         const bool en = doc["ha_discovery"] | ha_bridge_enabled();
         ha_bridge_configure(en, doc["ha_prefix"] | ha_bridge_prefix());
     }
+    return saved;
 }
 
 void mqtt_glue_fill_status(JsonObject d) {
