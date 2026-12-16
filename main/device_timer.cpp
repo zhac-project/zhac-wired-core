@@ -43,6 +43,10 @@ SemaphoreHandle_t s_mu = nullptr;
 bool              s_save_failed = false;                      // the task's: the last NVS write failed
 uint32_t          s_save_wait = 0;                            // the task's: passes since that failure
 bool              s_force_idle = false;                       // the task's: the next sync is the first after restore()
+TaskHandle_t      s_task = nullptr;
+// R02: an "on for" hook's save. Under s_mu: the last save a hook asked for, the last the task did, how that went.
+uint32_t          s_save_asked = 0, s_save_done = 0;
+bool              s_save_ok = false;
 thread_local bool t_own = false;                              // this task is sending the glue's own command
 
 struct Lock {
@@ -95,6 +99,25 @@ bool eligible(uint64_t ieee, const char* gang) {
 }
 
 // device_cmd's pre-hook: runs on the caller's task, no lock held.
+// Has the task save the timers now and waits for it, 2 s at most (R02). False: not saved, or not in time.
+bool saved_now() {
+    uint32_t want;
+    {
+        Lock l;
+        want = ++s_save_asked;
+    }
+    if (!s_task) return false;
+    xTaskNotifyGive(s_task);
+    for (int i = 0;; i++) {
+        {
+            Lock l;
+            if (static_cast<int32_t>(s_save_done - want) >= 0) return s_save_ok;
+        }
+        if (i == 200) return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
 bool pre_hook(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v, DevCmdResult* out) {
     if (t_own) return false;   // the glue's own ON or OFF: send it as it is
     dtimer::Gang g{ieee, {}};
@@ -135,6 +158,14 @@ bool pre_hook(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v, 
     }
     *out = DEVCMD_OK;
     if (kind == dtimer::Kind::OnFor && minutes > 0) {   // on now; the core holds the off
+        // R02 (review 2026-12-16): the off is in flash before the on goes out, or a restart in between leaves the
+        // device on with no timer. The task writes NVS (this caller's stack can be in PSRAM): 2 s at most.
+        if (!saved_now()) {
+            Lock l;
+            s_core.set(g, dtimer::Kind::OnFor, 0, now(), cur_on);   // the timer goes: nothing was sent
+            *out = DEVCMD_NOT_SAVED;
+            return true;
+        }
         Own own;
         const DevCmdValue on = device_cmd_bool(true);
         *out = device_cmd_set_attr(ieee, 0, g.key, &on);
@@ -263,12 +294,15 @@ void sync() {
 
     // M5.4: a failed write -- or an image too small, save() 0 -- is logged once and tried again every 60 passes:
     // with NVS full each try can write and erase blob chunks.
+    // A hook waiting for this save (R02) has it now, whatever the minute's wait says.
     size_t len = 0;
     bool due;
+    uint32_t asked;
     {
         Lock l;
         const bool dirty = s_core.take_dirty();
-        due = s_save_failed ? ++s_save_wait >= 60 : dirty;
+        asked = s_save_asked;
+        due = asked != s_save_done || (s_save_failed ? ++s_save_wait >= 60 : dirty);
         if (due) len = s_core.save(s_blob, sizeof(s_blob));
     }
     if (!due) return;
@@ -276,6 +310,9 @@ void sync() {
     if (!ok && !s_save_failed) ESP_LOGW(TAG, "NVS write failed: trying again every minute");
     s_save_failed = !ok;
     s_save_wait = 0;
+    Lock l;
+    s_save_done = asked;
+    s_save_ok = ok;
 }
 
 // One second of the task: due fires, then sync().
@@ -292,11 +329,15 @@ void pass() {
     sync();
 }
 
-// The stack first (the sends need it), then SNTP, 2 minutes in all; then the boot table with what is known.
+// One second, or less when a hook asks for a save (R02).
+void wait() { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)); }
+
+// The stack first (the sends need it), then SNTP, 2 minutes in all; then the boot table with what is known. Timers set
+// on this boot fire meanwhile (R10, review 2026-12-16): tick() leaves the stored ones to restore().
 void restore_when_ready() {
-    uint32_t waited = 0;
-    while (!esp_zigbee_backend_network_up() && waited < 60) { vTaskDelay(pdMS_TO_TICKS(1000)); waited++; sync(); }
-    while (!esp_zigbee_backend_wall_clock_s() && waited < 120) { vTaskDelay(pdMS_TO_TICKS(1000)); waited++; sync(); }
+    const uint32_t t0 = now().mono_s;
+    while (!esp_zigbee_backend_network_up() && now().mono_s - t0 < 60) { wait(); pass(); }
+    while (!esp_zigbee_backend_wall_clock_s() && now().mono_s - t0 < 120) { wait(); pass(); }
     const dtimer::Clock c = now();
     if (!c.wall_s) ESP_LOGW(TAG, "clock not set: stored offs go now, stored ons are dropped");
     Lock l;
@@ -307,7 +348,7 @@ void restore_when_ready() {
 void task(void*) {
     restore_when_ready();
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        wait();
         pass();
     }
 }
@@ -333,11 +374,22 @@ void device_timer_start() {
         sys_note_start_failure("device timers: an event subscription was refused");
     }
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
-    if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, nullptr) != pdPASS) {
+    if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, &s_task) != pdPASS) {
         device_cmd_set_pre_hook(nullptr);   // N2: nothing would fire; the timer keys now answer "no zhc converter"
         ESP_LOGE(TAG, "task not started: timers off");
         sys_note_start_failure("device timers: task not started");
     }
+}
+
+void device_timer_flush_now() {
+    if (!s_mu) return;
+    size_t len;
+    {
+        Lock l;
+        if (!s_core.take_dirty() && !s_save_failed) return;
+        len = s_core.save(s_blob, sizeof(s_blob));
+    }
+    if (!len || !nvs_put(s_blob, len)) ESP_LOGW(TAG, "restart: timers not saved");
 }
 
 void device_timer_forget(uint64_t ieee) {

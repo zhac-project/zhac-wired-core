@@ -9,7 +9,7 @@
 #   sh run.sh                  build and run; exit code 0 = every check passed (sh run.sh -v: the glue's log too)
 #   MUTANT=<name> sh run.sh    same, after breaking ONE line in the work copy of device_timer.cpp (never in the repo),
 #                              to show the harness can fail: own_not_marked | ep_cancels | gone_republished |
-#                              leave_forgets_all
+#                              leave_forgets_all | on_before_save | wait_only_saves
 # Needs the sibling zhac-components checkout next to this repo (ZHAC_COMPONENTS overrides) and g++.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +32,8 @@ case "${MUTANT:-}" in
     ep_cancels)       mutate 's/if (ep != 0) return false;/(void)ep;/' ;;                 # a group's fan-out cancels
     gone_republished) mutate 's/if (!present(g.ieee)) continue;/(void)present;/' ;;   # "" written into a removed device
     leave_forgets_all) mutate 's/s_core.forget_ons(ieee);/s_core.forget(ieee);/' ;;      # a rejoin loses its OFF (I5.1)
+    on_before_save)   mutate 's/if (!saved_now()) {/if (false \&\& !saved_now()) {/' ;;                       # the ON goes out unsaved (R02)
+    wait_only_saves)  mutate '/^void restore_when_ready(/,/^}/s/wait(); pass();/wait(); sync();/' ;;   # new timers wait for the restore (R10)
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 

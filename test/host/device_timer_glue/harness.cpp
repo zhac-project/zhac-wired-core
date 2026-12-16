@@ -9,6 +9,7 @@
 // is taken twice, so a send or a shadow write under the lock (ruling R3) fails the run.
 #include "device_timer.cpp"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdarg>
 #include <map>
@@ -25,7 +26,7 @@ int         g_nvs_tries = 0, g_warns = 0;
 const char* g_task_name = nullptr;
 unsigned    g_task_stack = 0, g_task_prio = 0;
 bool        g_task_fail = false;
-std::function<void()> g_on_delay;
+std::function<void()> g_on_delay, g_on_notify;
 void host_log(const char* level, const char* tag, const char* fmt, ...) {
     g_warns += level[0] == 'W';
     if (!g_log) return;
@@ -148,6 +149,7 @@ void fresh() {
     pool.clear();
     g_nvs.clear();
     g_nvs_fail = false;
+    g_on_notify = [] { pass(); };   // the task wakes at once (R02)
     g_now_us = 1000000;
     clock_at = net_at = 0;
     radio = DEVCMD_OK;
@@ -258,7 +260,8 @@ static void glue_on_for_sends_on_and_publishes_off_at() {
     h::fresh();
     const uint32_t w0 = h::wall();
     CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_OK, "on_for 30 is taken");
-    CHECK(h::trace == std::vector<std::string>{"send plug:state=true"}, "the ON goes out at once, through device_cmd");
+    CHECK((h::trace == std::vector<std::string>{"pub plug:off_at=" + h::iso(w0 + 1800), "send plug:state=true"}),
+          "saved and shown first (R02), then the ON goes out at once, through device_cmd");
     step();
     CHECK(h::cnt("pub plug:off_at=" + h::iso(w0 + 1800)) == 1, "off_at = now + 30 min, as clock time");
     CHECK(h::starts("pub plug:on_at") == 0, "no on_at: nothing to turn on");
@@ -272,8 +275,8 @@ static void glue_on_for_sends_on_and_publishes_off_at() {
     h::trace.clear();
     CHECK(write(TWO, "on_for_l2", device_cmd_str("15")) == DEVCMD_OK, "on_for_l2 \"15\" is taken");
     step();
-    CHECK(h::trace.size() == 2 && h::trace[0] == "send 2gang:state_l2=true" &&
-          h::trace[1] == "pub 2gang:off_at_l2=" + h::iso(h::wall() - 1 + 900), "state_l2 ON, off_at_l2");
+    CHECK(h::trace.size() == 2 && h::trace[0] == "pub 2gang:off_at_l2=" + h::iso(h::wall() - 1 + 900) &&
+          h::trace[1] == "send 2gang:state_l2=true", "off_at_l2, then state_l2 ON");
 }
 
 static void glue_bad_minutes_bad_value() {
@@ -390,7 +393,7 @@ static void glue_off_racing_on_for_keeps_off() {
     const uint32_t w0 = h::wall();
     h::race = [] { t_own = false; write(PLUG, "state", device_cmd_bool(false)); t_own = true; };
     CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_OK, "on_for 30");
-    CHECK((h::trace == std::vector<std::string>{"send plug:state=false", "send plug:state=true"}),
+    CHECK((h::trace == std::vector<std::string>{"pub plug:off_at=" + h::iso(w0 + 1800), "send plug:state=false", "send plug:state=true"}),
           "the other OFF lands first: the device is on");
     step();
     CHECK(h::cnt("pub plug:off_at=" + h::iso(w0 + 1800)) == 1 && h::cnt("rm plug:off_at") == 0, "off_at stays");
@@ -428,7 +431,7 @@ static void glue_own_fire_does_not_cancel() {
     // with the mutex free (the fakes abort otherwise), and its off still comes.
     h::fresh();
     CHECK(write(PLUG, "on_for", device_cmd_int(1)) == DEVCMD_OK, "on_for 1");
-    CHECK(h::trace == std::vector<std::string>{"send plug:state=true"}, "one ON");
+    CHECK(h::cnt("send plug:state=true") == 1 && h::starts("send") == 1, "one ON");
     step(60);
     CHECK(h::cnt("send plug:state=false") == 1, "its off at 1 min");
     // A fire the radio refused (device_cmd says NO_CONVERTER then too) keeps its resends; a device gone from the
@@ -484,7 +487,7 @@ static void glue_nvs_roundtrip_restart() {
     g_nvs_fail = true;
     const int tries = g_nvs_tries, warns = g_warns;
     step(121);
-    CHECK(h::records() == 0, "a failed write");
+    CHECK(h::records() == 1, "a failed write: flash keeps only on_for's timer, saved before its ON (R02)");
     CHECK(g_nvs_tries - tries == 3 && g_warns - warns == 1, "M5.4: tried again every minute, not every second, logged once");
     g_nvs_fail = false;
     step(60);
@@ -619,6 +622,57 @@ static void glue_refused_subscription_noted() {
     device_timer_start();   // as before, for the checks after this one
 }
 
+// R02 (review 2026-12-16): the hub sent on_for's ON at once and kept its OFF in RAM until the task's next pass; a
+// restart in between left the device on with no timer. The hook now has the task save first, and sends the ON after.
+static void glue_on_for_saved_before_on() {
+    cur = __func__;
+    h::fresh();
+    g_on_notify = [] { pass(); h::trace.push_back("task: " + std::to_string(h::records()) + " stored"); };
+    CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_OK, "on_for accepted");
+    const auto at = [](const std::string& s) { return std::find(h::trace.begin(), h::trace.end(), s) - h::trace.begin(); };
+    CHECK(at("task: 1 stored") < at("send plug:state=true") && h::cnt("send plug:state=true") == 1,
+          "the timer is in flash before the ON goes out");
+    h::fresh();
+    g_nvs_fail = true;
+    CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_NOT_SAVED, "a timer the hub could not save: an error");
+    g_nvs_fail = false;
+    CHECK(h::starts("send") == 0, "and no ON");
+    step(1900);
+    CHECK(h::starts("send") == 0 && h::records() == 0, "and no timer left: no OFF 30 minutes later, nothing stored");
+    h::fresh();
+    g_on_notify = nullptr;   // the task is busy (a slow send to a far device) for longer than the hook waits
+    const uint64_t t0 = g_now_us;
+    CHECK(write(PLUG, "on_for", device_cmd_int(30)) == DEVCMD_NOT_SAVED && h::starts("send") == 0,
+          "a save that does not come in time: an error, no ON");
+    CHECK(g_now_us - t0 >= 2000000 && g_now_us - t0 < 2100000, "the hook waits 2 s for it, not longer");
+    g_on_notify = [] { pass(); };
+    step(1900);
+    CHECK(h::starts("send") == 0, "and the timer it set is gone: no OFF later");
+    // A deliberate restart (an update, Settings) writes what the task has not saved yet: the flush handler.
+    h::fresh();
+    write(PLUG, "on_in", device_cmd_int(10));   // no save of its own: the task's next pass would write it
+    device_timer_flush_now();
+    CHECK(h::records() == 1, "the restart's flush writes a timer set within the last second");
+}
+
+// R10 (review 2026-12-16): while the boot restore waited (up to 2 minutes) the task only saved; a timer set then
+// fired late, after the wait. Timers set on this boot now fire during it (the stored ones wait for the restore).
+static void glue_new_timer_fires_while_restore_waits() {
+    cur = __func__;
+    h::fresh();
+    h::reboot(0, 0, 0xFFFFFFFF);   // the clock never comes: the restore waits 2 minutes
+    h::trace.clear();
+    int delays = 0;
+    bool fired = false;
+    g_on_delay = [&] {
+        if (++delays == 5) write(PLUG, "on_in", device_cmd_int(1));
+        if (delays == 70) fired = h::cnt("send plug:state=true") == 1;
+    };
+    restore_when_ready();
+    g_on_delay = nullptr;
+    CHECK(fired, "a one-minute timer set during the wait fires on time, not after it");
+}
+
 int main(int argc, char**) {
     g_log = argc > 1;
     device_timer_init();
@@ -641,6 +695,8 @@ int main(int argc, char**) {
     glue_nvs_roundtrip_restart();
     glue_set_while_restore_waits();
     glue_device_leave_keeps_off();
+    glue_on_for_saved_before_on();
+    glue_new_timer_fires_while_restore_waits();
     glue_no_task_no_hook();   // last: it leaves the hook cleared
     std::printf("%s: %d of %d checks failed\n", h::fails ? "FAILED" : "OK", h::fails, h::checks);
     return h::fails ? 1 : 0;

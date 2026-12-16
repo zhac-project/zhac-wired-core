@@ -33,6 +33,13 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Device timers: an "On for" is saved before the device goes on** (review 2026-12-16 R02): the ON went out at once
+  and the OFF reached flash up to a second later; a restart in between left the device on with no timer. The hook
+  now has the timer task save first (2 s at most) and sends the ON after; a timer the hub could not save switches
+  nothing on and answers the new `DEVCMD_NOT_SAVED` (HTTP 503). A deliberate restart's flush writes the timers too.
+- **Device timers set during the boot wait fire on time** (review 2026-12-16 R10): for up to 2 minutes after a
+  restart (network, then clock) the task only saved; a timer set then fired after the wait. It fires on time now;
+  the stored timers still wait for the restore.
 - **Alarm outputs are checked and sent again** (review 2026-12-16 R03): each output command went out once and a
   refusal was a log line. Now a `state` output (relay, valve) or an `alarm` output (Tuya siren) is confirmed by
   the device's report of the value it was told; without one the hub sends the command again at +15 s, +60 s and

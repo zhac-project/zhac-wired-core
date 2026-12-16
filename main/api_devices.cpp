@@ -354,8 +354,9 @@ static esp_err_t handle_device_state(httpd_req_t* req) {
     // table full, DEVCMD_NOT_KEPT; C10 review M9): 409. The hub out of memory for the message (DEVCMD_NO_MEMORY,
     // nothing sent; W6-T2), or busy with four Shelly RPC settings already (DEVCMD_BUSY; W6-B fix round 3): 503, try
     // again. Neither is in httpd_err_code_t: the same reply by hand.
+    // An "on for" timer the hub could not save (DEVCMD_NOT_SAVED, review 2026-12-16 R02): 503 as well.
     const char* const status = (r == DEVCMD_TIMER_FULL || r == DEVCMD_NOT_KEPT)  ? "409 Conflict"
-                             : (r == DEVCMD_NO_MEMORY || r == DEVCMD_BUSY)       ? "503 Service Unavailable"
+                             : (r == DEVCMD_NO_MEMORY || r == DEVCMD_BUSY || r == DEVCMD_NOT_SAVED) ? "503 Service Unavailable"
                                                                                  : nullptr;
     if (status) {
         httpd_resp_set_status(req, status);

@@ -189,6 +189,7 @@ static void flush_stores() {
     rule_store_flush_now();
     device_shadow_flush_now();
     zap_store_flush_now();
+    device_timer_flush_now();   // review 2026-12-16 R02
 }
 
 extern "C" void app_main() {

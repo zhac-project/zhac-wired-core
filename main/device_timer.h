@@ -19,6 +19,8 @@ void device_timer_start(void);   // subscribe to reports, leaves and rejoins, st
 // A hard remove (the removed hook): every timer of the device goes. A leave (DEVICE_LEAVE, also a leave
 // with rejoin) drops only its Ons; its Offs stay and fire (R19).
 void device_timer_forget(uint64_t ieee);
+// A deliberate restart's flush (main.cpp, esp_register_shutdown_handler): writes what the task has not saved yet.
+void device_timer_flush_now(void);
 // The device's on/off gangs that take timers ("state", "state_l1", ...); 0 for a battery, local or
 // unknown device. May allocate a few KB for a Tuya datapoint device; `whole`, when given, turns false when
 // that found no memory: the list then lacks gangs (C8 review R5, zhac_adapter_onoff_gangs).
