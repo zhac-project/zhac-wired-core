@@ -4,8 +4,13 @@
 """Read or write a ZHAC full backup (.zhacbak) on a computer.
 
   zhac_backup.py info FILE
-  zhac_backup.py decrypt FILE OUTDIR    write <partition>.bin into OUTDIR and print the esptool commands that put
-                                        them back on a hub over USB (when the web restore cannot be used)
+  zhac_backup.py decrypt FILE OUTDIR [--table TABLE]
+        write <partition>.bin into OUTDIR. With TABLE, the partition table of the hub that gets them (read it with
+        esptool --port PORT read-flash 0xC000 0xC00 TABLE), also print the esptool command that writes them onto
+        that hub over USB (when the web restore cannot be used): each at that table's own offset, matched by name
+        and size as the hub's restore does. Hubs differ (6 MB or 7 MB firmware slots, 16 or 128 KB zb_storage), so
+        there are no fixed offsets. A partition the hub lacks, or one too small, refuses the command; scripts of
+        another size are left out; a larger NVS partition gets the file padded so the write erases the rest.
   zhac_backup.py encrypt OUTFILE NAME=PATH... [--fw V] [--host H] [--chip C] [--nwk-fc N] [--created T]
 
 The password comes from ZHAC_BACKUP_PASSWORD, else a prompt; never from the command line (shell history).
@@ -25,8 +30,8 @@ HEADER_LEN = 228
 TAG_LEN = 16
 KDF_ITER = 100000
 MAGIC = b"ZHACBK01"
-# partitions.csv, both targets: where each partition starts on the flash.
-OFFSETS = {"nvs": 0xD000, "scripts": 0xC20000, "zb_storage": 0xE20000, "zhac_data": 0xE40000}
+# CONFIG_PARTITION_TABLE_OFFSET (sdkconfig.defaults, both targets) and the table's largest size.
+TABLE_READ = "read-flash 0xC000 0xC00"
 
 
 def _str(b):
@@ -84,13 +89,53 @@ def cmd_info(path):
         print("  %-10s %8d bytes" % (name, size))
 
 
-def cmd_decrypt(path, out):
+def read_table(path):
+    """A hub's partition table, as read from its flash: {name: (type, offset, size)}. Only a whole one: IDF closes
+    the entries with their MD5 (CONFIG_PARTITION_TABLE_MD5, both targets), so a misread is refused."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    parts = {}
+    for i in range(0, len(raw) - 31, 32):
+        e = raw[i:i + 32]
+        if e[:2] == b"\xAA\x50":
+            kind, _, off, size = struct.unpack_from("<BBII", e, 2)
+            parts.setdefault(_str(e[12:28]), (kind, off, size))
+        elif parts and e[:16] == b"\xEB\xEB" + b"\xFF" * 14 and e[16:] == hashlib.md5(raw[:i]).digest():
+            return parts
+        else:
+            break
+    raise SystemExit("%s is not a hub's partition table: read it with esptool --port PORT %s %s"
+                     % (path, TABLE_READ, path))
+
+
+def usb_plan(h, table):
+    """[(name, offset, padding)] to write onto the hub with this table, and notes. The hub's own restore rules
+    (backup_format.h fits, skipped): an NVS partition may be larger on the hub, scripts (SPIFFS) only the same size,
+    else left out. Only data partitions: an app partition is never written."""
+    plan, notes = [], []
+    for name, size in h["parts"]:
+        kind, off, hub = table.get(name, (None, 0, 0))
+        if kind != 1:
+            raise SystemExit("this hub has no %s data partition: no write command" % name)
+        if name == "scripts" and hub != size:
+            notes.append("scripts left out: %d KB in the backup, %d KB on this hub (another flash layout); "
+                         "copy the scripts by hand" % (size // 1024, hub // 1024))
+        elif hub < size:
+            raise SystemExit("%s: %d KB in the backup, %d KB on this hub: no write command"
+                             % (name, size // 1024, hub // 1024))
+        else:
+            plan.append((name, off, hub - size))
+    return plan, notes
+
+
+def cmd_decrypt(path, out, table=None):
     with open(path, "rb") as f:
         data = f.read()
     h = parse(data)
     total = sum(size for _, size in h["parts"])
     if len(data) != HEADER_LEN + total + TAG_LEN:
         raise SystemExit("the file is cut short or has extra bytes")
+    plan, notes = usb_plan(h, read_table(table)) if table else (None, [])
     key, check = key_for(password(), h)
     if check != h["key_check"]:
         raise SystemExit("wrong password")
@@ -99,17 +144,28 @@ def cmd_decrypt(path, out):
     except InvalidTag:
         raise SystemExit("the file is damaged")
     os.makedirs(out, exist_ok=True)
-    off, args = 0, []
+    off = 0
     for name, size in h["parts"]:
-        p = os.path.join(out, name + ".bin")
-        with open(p, "wb") as f:
+        with open(os.path.join(out, name + ".bin"), "wb") as f:
             f.write(plain[off:off + size])
         off += size
-        if name in OFFSETS:
-            args.append("0x%X %s" % (OFFSETS[name], p))
     print("wrote %d partitions to %s" % (len(h["parts"]), out))
-    print("over USB, with the old hub off for good (the network keys are in these files -- keep them private):")
-    print("  esptool --port PORT write-flash " + " ".join(args))
+    if plan is None:
+        print("to write them onto a hub over USB, read that hub's partition table and decrypt again with it:")
+        print("  esptool --port PORT %s table.bin" % TABLE_READ)
+        print("  zhac_backup.py decrypt FILE OUTDIR --table table.bin")
+        return
+    for n in notes:
+        print(n)
+    args = []
+    for name, at, pad in plan:
+        p = os.path.join(out, name + ".bin")
+        with open(p, "ab") as f:   # the rest of a larger partition erased, as the hub's restore does
+            f.write(b"\xFF" * pad)
+        args.append("0x%X %s" % (at, p))
+    if args:
+        print("over USB, with the old hub off for good (the network keys are in these files -- keep them private):")
+        print("  esptool --port PORT write-flash " + " ".join(args))
 
 
 def cmd_encrypt(out, args):
@@ -142,6 +198,8 @@ def main(argv):
         return cmd_info(argv[1])
     if len(argv) == 3 and argv[0] == "decrypt":
         return cmd_decrypt(argv[1], argv[2])
+    if len(argv) == 5 and argv[0] == "decrypt" and argv[3] == "--table":
+        return cmd_decrypt(argv[1], argv[2], argv[4])
     if len(argv) >= 3 and argv[0] == "encrypt":
         return cmd_encrypt(argv[1], argv[2:])
     sys.exit(__doc__)

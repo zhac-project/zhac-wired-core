@@ -21,6 +21,14 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **`tools/zhac_backup.py`, USB restore** (review 2026-12-16 R01): `decrypt` no longer prints fixed offsets. They
+  fitted only the 6 MB-slot layout: on a hub with 7 MB slots the command wrote the scripts into the second firmware
+  slot (0xC20000), on a hub from before 2026-10-25 a 128 KB zb_storage over the coredump. Now
+  `decrypt FILE DIR --table TABLE` takes the partition table of the hub that gets the files
+  (`esptool read-flash 0xC000 0xC00`, checked by its MD5) and prints each partition at that table's offset, matched
+  by name and size as the hub's own restore does: a missing or too small partition refuses the command, scripts of
+  another size are left out (and said so), a larger NVS partition gets its file padded with 0xFF so the write
+  erases the rest. Without `--table` it writes the files and says how to read the table.
 - **Long model and vendor names:** the device list, the device page, REST, the cloud link and the Home Assistant
   card cut a z2m model name of 32 characters or more (up to 48, e.g. `TS0601_illuminance_temperature_humidity_sensor_2`)
   and the 35-character vendor `Dongguan Pinjia Technology Co.,LTD.`; they now show in full. The labels also follow the

@@ -44,7 +44,6 @@ python3 "$TOOL" decrypt "$X/fw.zhacbak" "$W/py" > "$W/py.log" 2>&1 || { cat "$W/
 for p in nvs zb_storage zhac_data scripts; do
     if cmp -s "$X/$p.bin" "$W/py/$p.bin"; then echo "  ok:   python reads the firmware's $p"; else fail "python reads the firmware's $p"; fi
 done
-grep -q "0xE20000 $W/py/zb_storage.bin" "$W/py.log" && echo "  ok:   python prints the USB offsets" || fail "USB offsets"
 python3 "$TOOL" info "$X/fw.zhacbak" | grep -q "firmware v2026111903, made 2026-.*NWK frame counter 123456" \
     && echo "  ok:   python info" || fail "python info"
 ZHAC_BACKUP_PASSWORD="wrong password" python3 "$TOOL" decrypt "$X/fw.zhacbak" "$W/bad" 2>&1 | grep -q "wrong password" \
@@ -52,4 +51,77 @@ ZHAC_BACKUP_PASSWORD="wrong password" python3 "$TOOL" decrypt "$X/fw.zhacbak" "$
 python3 "$TOOL" encrypt "$W/py.zhacbak" nvs="$X/nvs.bin" zb_storage="$X/zb_storage.bin" zhac_data="$X/zhac_data.bin" \
     scripts="$X/scripts.bin" --fw v2026111903 --nwk-fc 42 || fail "python encrypt"
 if "$W/harness" import "$W/py.zhacbak" "$X"; then echo "  ok:   the firmware restores python's file"; else fail "firmware import"; fi
+
+# The USB write command (review 2026-12-16 R01) comes from the target hub's own partition table, by name and size,
+# as the firmware's restore does (backup_format.h fits/skipped): on the 7 MB-slot table 0xC20000 is inside ota_1.
+# Real tables from IDF's generator: t5 = hubs from before 2026-10-25 (16 KB zb_storage), t6 = the 6 MB-slot table
+# (2 MB scripts at 0xC20000), t7 = partitions.csv; bad = t6 with an app partition named scripts.
+U=$W/usb
+mkdir -p "$U"
+cat > "$U/t5.csv" <<'EOF'
+nvs,        data, nvs,      0xD000,   64K
+otadata,    data, ota,      ,         8K
+ota_0,      app,  ota_0,    0x20000,  6M
+ota_1,      app,  ota_1,    ,         6M
+scripts,    data, spiffs,   ,         2M
+zb_storage, data, nvs,      ,         16K
+coredump,   data, coredump, ,         64K
+zhac_data,  data, nvs,      0xE40000, 1M
+EOF
+cat > "$U/t6.csv" <<'EOF'
+nvs,        data, nvs,      0xD000,   64K
+otadata,    data, ota,      ,         8K
+ota_0,      app,  ota_0,    0x20000,  6M
+ota_1,      app,  ota_1,    ,         6M
+scripts,    data, spiffs,   ,         2M
+zb_storage, data, nvs,      0xE20000, 128K
+zhac_data,  data, nvs,      0xE40000, 1M
+coredump,   data, coredump, 0xF40000, 64K
+EOF
+sed 's/^scripts,    data, spiffs,/scripts,    app,  factory,/' "$U/t6.csv" > "$U/bad.csv"
+cp "$H/../../../partitions.csv" "$U/t7.csv"
+for t in t5 t6 t7 bad; do
+    python3 "$IDF/components/partition_table/gen_esp32part.py" -q --flash-size 16MB --offset 0xC000 "$U/$t.csv" "$U/$t.bin" ||
+        fail "gen_esp32part $t"
+done
+python3 -c 'import sys; b = bytearray(open(sys.argv[1], "rb").read()); b[40] ^= 1; open(sys.argv[2], "wb").write(b)' \
+    "$U/t7.bin" "$U/torn.bin"
+part() { dd if=/dev/urandom of="$U/$1" bs=1024 count="$2" status=none; }
+part nvs.bin 64; part zb16.bin 16; part zb128.bin 128; part data.bin 1024; part s2m.bin 2048; part s704.bin 704
+mk() { python3 "$TOOL" encrypt "$U/$1" nvs="$U/nvs.bin" zb_storage="$U/$2" zhac_data="$U/data.bin" scripts="$U/$3" ||
+    fail "encrypt $1"; }
+mk old.zhacbak zb16.bin s2m.bin; mk six.zhacbak zb128.bin s2m.bin; mk seven.zhacbak zb128.bin s704.bin
+usb() {   # usb FILE [TABLE]: decrypt into $U/out, log in $U/log, exit code in $urc
+    rm -rf "$U/out"
+    python3 "$TOOL" decrypt "$U/$1" "$U/out" ${2:+--table "$U/$2"} > "$U/log" 2>&1
+    urc=$?
+}
+has() { grep -qF -- "$1" "$U/log"; }
+check() { if eval "$2"; then echo "  ok:   $1"; else sed 's/^/        /' "$U/log"; fail "$1"; fi; }
+O=$U/out
+usb six.zhacbak t6.bin
+check "6 MB backup onto the 6 MB table: all four at that table's offsets" '[ $urc = 0 ] &&
+    has "0xD000 $O/nvs.bin" && has "0xE20000 $O/zb_storage.bin" && has "0xE40000 $O/zhac_data.bin" &&
+    has "0xC20000 $O/scripts.bin"'
+usb six.zhacbak t7.bin
+check "6 MB backup onto the 7 MB table: never 0xC20000, scripts left out and said so" '[ $urc = 0 ] &&
+    has "0xD000 $O/nvs.bin" && has "0xE20000 $O/zb_storage.bin" && has "0xE40000 $O/zhac_data.bin" &&
+    ! has "0xC20000" && ! has "scripts.bin" && has "scripts left out"'
+usb seven.zhacbak t7.bin
+check "7 MB backup onto the 7 MB table: scripts at 0xF50000" '[ $urc = 0 ] && has "0xF50000 $O/scripts.bin"'
+usb old.zhacbak t7.bin
+check "16 KB zb_storage onto a 128 KB one: written over the whole partition, the rest erased" '[ $urc = 0 ] &&
+    has "0xE20000 $O/zb_storage.bin" && [ "$(wc -c < "$O/zb_storage.bin")" = 131072 ] &&
+    cmp -s -n 16384 "$O/zb_storage.bin" "$U/zb16.bin" &&
+    [ "$(tail -c 114688 "$O/zb_storage.bin" | tr -d "\377" | wc -c)" = 0 ]'
+usb six.zhacbak t5.bin
+check "128 KB zb_storage onto a 16 KB one: refused, no write command" '[ $urc != 0 ] && ! has "write-flash" &&
+    has "zb_storage"'
+usb six.zhacbak bad.bin
+check "a table whose scripts is an app partition: refused" '[ $urc != 0 ] && ! has "write-flash"'
+usb six.zhacbak torn.bin
+check "a table that fails its MD5: refused" '[ $urc != 0 ] && ! has "write-flash"'
+usb six.zhacbak
+check "no table: the files, and how to read the table, but no write command" '[ $urc = 0 ] && ! has "write-flash" &&
+    has "read-flash 0xC000 0xC00" && cmp -s "$O/zb_storage.bin" "$U/zb128.bin"'
 exit $rc
