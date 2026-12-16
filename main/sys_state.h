@@ -29,6 +29,11 @@ bool sys_storage_error();
 // see no device events. Read by the post-update health check.
 void sys_set_event_task_ok(bool ok);
 bool sys_event_task_ok();
+// The first required service that did not start -- the rules, the alarm, the device timers (an event subscription
+// or a task) -- or nullptr. Status shows it, and the post-update health check fails on it: a hub whose automation
+// is deaf must not look healthy, nor keep an update that broke it (review 2026-12-16 R13).
+void sys_note_start_failure(const char* what);   // a string literal; the first one stays
+const char* sys_start_failure();
 
 void sys_set_metrics_enabled(bool en);   // persists sys_cfg/metrics_en
 void sys_set_ap_disabled(bool dis);      // persists sys_cfg/ap_disabled

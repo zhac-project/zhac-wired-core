@@ -94,6 +94,8 @@ std::vector<uint64_t> persisted;   // device_shadow_persist_soon calls, in order
 int seed_reads = 0, reads_before_sub = -1;   // device_shadow_copy_attrs calls; how many came before the subscription
 bool copy_fails = false;    // device_shadow_copy_attrs finds no memory for its copy (the seeds must not depend on one)
 bool visit_fails = false;   // device_shadow_visit_attrs knows no such device
+bool sub_fails = false;     // event_bus_subscribe refuses (its type's table full, no memory)
+const char* start_failure = nullptr;   // the first sys_note_start_failure (review 2026-12-16 R13)
 
 void trace(const std::string& s) { g_trace.push_back(s); }
 int idx(const char* sub, size_t from = 0) {
@@ -340,7 +342,9 @@ void event_bus_publish(const Event& e) {
     else if (e.type == EventType::DEVICE_JOIN) h::trace("join");
     else std::abort();
 }
+void sys_note_start_failure(const char* what) { if (!h::start_failure) h::start_failure = what; }
 EventSubHandle event_bus_subscribe(EventType, EventHandler cb, EventFilter f, uint8_t) {
+    if (h::sub_fails) return EVENT_SUB_INVALID;
     h::reads_before_sub = h::seed_reads;
     h::on_event = cb;
     h::filter = f;
@@ -1333,6 +1337,16 @@ int restart_flow() {
         emit(0x5, "water_leak_alarm_2", 1);
         run_task();
         CHECK(h::alarm_attrs["flood"] == "triggered" && idx("Leak controller (Flood) at ") >= 0, "channel 2 wet: flood goes off");
+    });
+
+    // ── A refused subscription is noted for the status page and the post-update health check, not only logged: the
+    //    alarm would never see a sensor (review 2026-12-16 R13) ──
+    boot_run([] {
+        h::boot();
+        CHECK(!h::start_failure, "a normal start notes nothing");
+        h::sub_fails = true;
+        h::boot();
+        CHECK(h::start_failure && std::strstr(h::start_failure, "alarm"), "a refused subscription is noted, naming the alarm");
     });
     return 0;
 }

@@ -236,7 +236,11 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key) {
     h::trace.push_back("rm " + h::name(ieee) + ":" + key);
     return h::shadow.erase({ieee, key}) > 0;
 }
+static bool g_sub_fail_attr = false;          // event_bus_subscribe refuses ZCL_ATTR (its table full)
+static const char* g_start_failure = nullptr;  // the first sys_note_start_failure (review 2026-12-16 R13)
+void sys_note_start_failure(const char* what) { if (!g_start_failure) g_start_failure = what; }
 EventSubHandle event_bus_subscribe(EventType t, EventHandler cb, EventFilter f, uint8_t) {
+    if (t == EventType::ZCL_ATTR && g_sub_fail_attr) return EVENT_SUB_INVALID;
     if (t == EventType::ZCL_ATTR) { h::on_attr = cb; h::attr_filter = f; }
     else if (t == EventType::DEVICE_LEAVE) h::on_leave = cb;
     else if (t == EventType::DEVICE_JOIN) h::on_join = cb;
@@ -590,10 +594,29 @@ static void glue_device_leave_keeps_off() {
 // N2: without the task nothing would ever fire, so the hook goes: an on_for must not switch a device on for good.
 static void glue_no_task_no_hook() {
     cur = __func__;
+    g_start_failure = nullptr;
     g_task_fail = true;
     device_timer_start();
     g_task_fail = false;
     CHECK(!h::pre, "the task did not start: the hook is cleared");
+    CHECK(g_start_failure && std::strstr(g_start_failure, "timer"), "and it is noted for status and the health check (R13)");
+    g_start_failure = nullptr;
+}
+
+// R13 (review 2026-12-16): the three subscriptions were chained with ||, so a refused first one skipped the others;
+// each is tried now, and a refusal is noted, not only logged.
+static void glue_refused_subscription_noted() {
+    cur = __func__;
+    h::on_leave = nullptr;
+    h::on_join = nullptr;
+    g_start_failure = nullptr;
+    g_sub_fail_attr = true;
+    device_timer_start();
+    g_sub_fail_attr = false;
+    CHECK(h::on_leave && h::on_join, "ZCL_ATTR refused: leaves and joins are still subscribed");
+    CHECK(g_start_failure && std::strstr(g_start_failure, "timer"), "the refusal is noted, naming the timers");
+    g_start_failure = nullptr;
+    device_timer_start();   // as before, for the checks after this one
 }
 
 int main(int argc, char**) {
@@ -604,6 +627,8 @@ int main(int argc, char**) {
     CHECK(h::pre && h::on_attr && h::on_leave && h::on_join, "the hook and the three subscriptions");
     CHECK(g_task_name && !std::strcmp(g_task_name, "dtimer") && g_task_stack == 8192 && g_task_prio == 3,
           "task dtimer, 8192 B, priority 3");
+    CHECK(!g_start_failure, "a normal start notes nothing");
+    glue_refused_subscription_noted();
     glue_on_for_sends_on_and_publishes_off_at();
     glue_bad_minutes_bad_value();
     glue_battery_no_converter();

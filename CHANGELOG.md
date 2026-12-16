@@ -21,6 +21,11 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Rules, alarm or device timers that did not start** (review 2026-12-16 R13): a refused event subscription or a
+  task that did not start was only logged, so the hub looked healthy and a firmware update that broke them was kept.
+  Now the first such failure shows as `start_failure` in status and on the Settings page, and the post-update health
+  check counts it (the update is undone). The device timers' three subscriptions were chained with `||`: one refused
+  skipped the others; each is tried now.
 - **Sign-in switch that could not be saved** (review 2026-12-16 R06): turning sign-in on or off applies at once, but a
   failed NVS save used to answer OK, and a restart then brought the saved setting back (sign-in off included). Now
   the settings call answers "bad settings" (REST 400), as the cloud switches already do, and the log says so.

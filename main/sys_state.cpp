@@ -150,6 +150,12 @@ bool sys_storage_error()             { return s_storage_error; }
 static bool s_event_task_ok = false;
 void sys_set_event_task_ok(bool ok) { s_event_task_ok = ok; }
 bool sys_event_task_ok()            { return s_event_task_ok; }
+static std::atomic<const char*> s_start_failure{nullptr};
+void sys_note_start_failure(const char* what) {
+    const char* none = nullptr;
+    s_start_failure.compare_exchange_strong(none, what);
+}
+const char* sys_start_failure() { return s_start_failure.load(); }
 
 void sys_set_metrics_enabled(bool en) {
     s_metrics_enabled = en;

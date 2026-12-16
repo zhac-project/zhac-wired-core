@@ -119,6 +119,7 @@ const char* health_problem() {
     if (nvs_get_stats(nullptr, &st) != ESP_OK) return "storage (NVS) not readable";
     if (!ws_server_get_handle()) return "web server not running";
     if (!sys_event_task_ok()) return "event dispatcher not running (rules and web UI would see no device events)";
+    if (const char* f = sys_start_failure()) return f;   // the rules, alarm or timers did not start (R13)
     if (auth_storage_error()) return "sign-in storage not readable";
     uint8_t radio_was_ok = 0;
     uint8_t store_was_ok = 1;   // a build before this one did not record it: hold the update to it

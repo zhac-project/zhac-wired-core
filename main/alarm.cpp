@@ -34,6 +34,7 @@
 #include "local_dev.h"
 #include "psram_json.h"
 #include "remote_client.h"
+#include "sys_state.h"
 #include "tg_gw.h"
 #include "ws_bridge.h"
 #include "zap_common.h"
@@ -1026,8 +1027,10 @@ void alarm_attach_device() {
 void alarm_start() {
     // Subscribed first: a report that comes while the seeds are read is queued for the event pump, which app_main
     // starts after this returns, so it lands after the seeds instead of between the read and the subscription, lost.
-    if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID)
+    if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID) {
         ESP_LOGE(TAG, "not subscribed: sensors and keypads are not watched");
+        sys_note_start_failure("alarm: not subscribed to sensor reports");   // status + health check (R13)
+    }
     // PSRAM, not app_main's tight stack: the seeds are copied from the shadow's table in RAM, never read from flash.
     auto* seeds = static_cast<Seed*>(heap_caps_malloc(kAlarmMaxSensors * sizeof(Seed), MALLOC_CAP_SPIRAM));
     if (seeds) {
@@ -1048,8 +1051,10 @@ void alarm_start() {
     }
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM. Its first pass
     // publishes the Alarm device's attributes.
-    if (xTaskCreate(alarm_task, "alarm", 8192, nullptr, 3, &s_task) != pdPASS)
+    if (xTaskCreate(alarm_task, "alarm", 8192, nullptr, 3, &s_task) != pdPASS) {
         ESP_LOGE(TAG, "task not started: no outputs, notifications or delays");
+        sys_note_start_failure("alarm: task not started");
+    }
 }
 
 AlarmReply alarm_arm(const char* id, bool force, uint64_t* open, uint8_t* n_open) {

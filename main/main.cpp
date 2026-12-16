@@ -336,7 +336,7 @@ extern "C" void app_main() {
     rule_store_init();
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
-    simple_rules_init();
+    if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");
     // What follows a device rename, in one place: rules re-resolve names and
     // Home Assistant sees the new one (device_cmd cannot call either itself).
     device_cmd_set_changed_hook([](uint64_t ieee) {

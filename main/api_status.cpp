@@ -165,7 +165,8 @@ void api_status_fill(JsonObject doc) {
     doc["metrics_enabled"] = sys_metrics_enabled();
     doc["ap_disabled"]     = sys_ap_disabled();
     fill_auth(doc);
-    if (sys_storage_error()) doc["storage_error"] = true;   // NVS unusable at boot; nothing erased; Settings offers the reset
+    if (sys_storage_error()) doc["storage_error"] = true;
+    if (const char* f = sys_start_failure()) doc["start_failure"] = f;   // R13: rules, alarm or timers did not start   // NVS unusable at boot; nothing erased; Settings offers the reset
     // Schedules (cron rules, Lua on_cron) wait until SNTP has set the clock;
     // the web UI's Rules page says so while this is false.
     doc["clock_set"] = esp_zigbee_backend_wall_clock_s() != 0;

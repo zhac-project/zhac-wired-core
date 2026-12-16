@@ -26,6 +26,7 @@
 #include "device_timer_core.h"
 #include "esp_zigbee_backend.h"
 #include "event_bus.h"
+#include "sys_state.h"
 #include "ha_bridge.h"   // ha_battery_powered
 #include "zap_common.h"
 #include "zhc_adapter.h"
@@ -322,14 +323,20 @@ void device_timer_init() {
 
 void device_timer_start() {
     // ZCL_ATTR keeps the default depth: a lost state report costs a cancel or a confirm. Leaves are rare (M5.8).
-    if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID ||
-        event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave, nullptr, 4) == EVENT_SUB_INVALID ||
-        event_bus_subscribe(EventType::DEVICE_JOIN, on_join, nullptr, 4) == EVENT_SUB_INVALID)
-        ESP_LOGE(TAG, "not subscribed: reports, leaves and rejoins are not watched");
+    // Each one is tried, a refused one does not skip the rest; a refusal is noted for status and the health check (R13).
+    const bool attr  = event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) != EVENT_SUB_INVALID;
+    const bool leave = event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave, nullptr, 4) != EVENT_SUB_INVALID;
+    const bool join  = event_bus_subscribe(EventType::DEVICE_JOIN, on_join, nullptr, 4) != EVENT_SUB_INVALID;
+    if (!attr || !leave || !join) {
+        ESP_LOGE(TAG, "not subscribed:%s%s%s not watched", attr ? "" : " reports", leave ? "" : " leaves",
+                 join ? "" : " rejoins");
+        sys_note_start_failure("device timers: an event subscription was refused");
+    }
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
     if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, nullptr) != pdPASS) {
         device_cmd_set_pre_hook(nullptr);   // N2: nothing would fire; the timer keys now answer "no zhc converter"
         ESP_LOGE(TAG, "task not started: timers off");
+        sys_note_start_failure("device timers: task not started");
     }
 }
 
