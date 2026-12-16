@@ -44,7 +44,11 @@ esp_err_t nvs_get_u8(nvs_handle_t, const char* k, uint8_t* out) {
     auto it = g_nvs.find(k); if (it == g_nvs.end()) return ESP_FAIL;
     *out = static_cast<uint8_t>(it->second[0]); return ESP_OK;
 }
-esp_err_t nvs_set_u8(nvs_handle_t, const char* k, uint8_t v) { g_nvs[k] = std::string(1, char(v)); return ESP_OK; }
+static bool g_nvs_fail = false;   // NVS full or worn: every write fails (review 2026-12-16 R06)
+esp_err_t nvs_set_u8(nvs_handle_t, const char* k, uint8_t v) {
+    if (g_nvs_fail) return ESP_FAIL;
+    g_nvs[k] = std::string(1, char(v)); return ESP_OK;
+}
 esp_err_t nvs_get_str(nvs_handle_t, const char* k, char* out, size_t* len) {
     auto it = g_nvs.find(k); if (it == g_nvs.end() || it->second.size() + 1 > *len) return ESP_FAIL;
     memcpy(out, it->second.c_str(), it->second.size() + 1); return ESP_OK;
@@ -314,6 +318,15 @@ int main() {
     expect("  but not the token", auth_check_token(good.c_str(), 65));
     g_now_us += 61 * 1000000LL;
     expect("  for a minute", login(65, "hunter2hunter2") == "200 OK");
+
+    // ── the sign-in switch when NVS cannot save it (review 2026-12-16 R06) ──
+    expect("saving sign-in off reports success", auth_set_enabled(false));
+    g_nvs_fail = true;
+    expect("turning sign-in on while NVS fails reports the failure", !auth_set_enabled(true));
+    expect("  and applies at once all the same", auth_enabled());
+    g_nvs_fail = false;
+    boot();
+    expect("  a reboot brings the saved off back: the owner was told it would", !auth_enabled());
 
     std::fprintf(stdout, g_fail ? "\n%d FAILURE(S)\n" : "\nauth OK\n", g_fail);
     return g_fail;

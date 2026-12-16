@@ -32,7 +32,7 @@ bool sys_event_task_ok();
 
 void sys_set_metrics_enabled(bool en);   // persists sys_cfg/metrics_en
 void sys_set_ap_disabled(bool dis);      // persists sys_cfg/ap_disabled
-void sys_set_auth_enabled(bool en);      // persists zhac_auth/enabled + applies to ws_server
+bool sys_set_auth_enabled(bool en);      // applies to ws_server + persists zhac_auth/enabled; false: not saved
 
 // Timezone: a POSIX TZ string ("EET-2EEST,M3.5.0/3,M10.5.0/4") -- printable
 // ASCII without spaces or quotes, under 64 bytes -- or "": never set, UTC.

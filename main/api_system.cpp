@@ -54,8 +54,9 @@ bool system_apply_settings(const char* json, size_t len) {
     metrics_mqtt_publisher_start();
     if (doc["ap_disabled"].is<bool>())
         sys_set_ap_disabled(doc["ap_disabled"].as<bool>());
-    if (doc["auth_enabled"].is<bool>())
-        sys_set_auth_enabled(doc["auth_enabled"].as<bool>());
+    // Applied at once either way; a failed save answers false ("bad settings"), never OK: a restart would bring
+    // the saved setting back, sign-in off included (review 2026-12-16 R06).
+    if (doc["auth_enabled"].is<bool>() && !sys_set_auth_enabled(doc["auth_enabled"].as<bool>())) return false;
 
     // The cloud switches: "Allow script changes from the cloud" (spec 2026-10-05 §3.1) and "Allow the cloud to
     // disarm the alarm" (review 2026-11-26 HL-02, R19). Only this hub's own page gets here with these keys: the

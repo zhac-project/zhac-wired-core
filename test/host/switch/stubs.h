@@ -42,7 +42,7 @@ void nvs_close(nvs_handle_t h);
 
 // auth.h (main/auth.cpp owns access control)
 bool auth_enabled();
-void auth_set_enabled(bool en);
+bool auth_set_enabled(bool en);
 size_t auth_token_copy(char* out, size_t cap);
 bool auth_rotate_token(char* out, size_t cap);
 

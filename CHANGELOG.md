@@ -21,6 +21,9 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Sign-in switch that could not be saved** (review 2026-12-16 R06): turning sign-in on or off applies at once, but a
+  failed NVS save used to answer OK, and a restart then brought the saved setting back (sign-in off included). Now
+  the settings call answers "bad settings" (REST 400), as the cloud switches already do, and the log says so.
 - **Full restore of an earlier-layout backup** (review 2026-12-16 R12): the reply now says
   `"scripts_skipped": true` when the backup's scripts partition has another size than this hub's (a 6 MB-slot
   backup onto a hub with 7 MB slots), so the page can say so before the restart. Before, only the log said it, after

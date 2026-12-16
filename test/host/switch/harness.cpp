@@ -111,7 +111,9 @@ esp_err_t nvs_set_str(nvs_handle_t, const char*, const char*) { return ESP_OK; }
 
 // ---- neighbours with nothing to do here ------------------------------------------------------------------
 bool auth_enabled() { return false; }
-void auth_set_enabled(bool) {}
+static bool g_auth_saved = true;   // what auth.cpp answers: NVS saved the switch (review 2026-12-16 R06)
+static int  g_auth_sets = 0;
+bool auth_set_enabled(bool) { g_auth_sets++; return g_auth_saved; }
 size_t auth_token_copy(char*, size_t) { return 0; }
 bool auth_rotate_token(char*, size_t) { return false; }
 void mqtt_glue_apply_settings(JsonDocument&) {}
@@ -548,6 +550,19 @@ int main() {
         at(-1, 1);
         r = apply("{\"remote_alarm\":true}");
         ck("alarm on while on: no NVS call, no push", r && sys_remote_alarm() && g_opens_rw == 0 && g_pushes.empty());
+    }
+
+    {   // Sign-in on or off: auth.cpp applies it at once; a save it could not make answers false, never OK, as a
+        // restart would bring the saved setting back (review 2026-12-16 R06).
+        auto ck = [](const char* name, bool ok) {
+            printf("%-44s %s\n", name, ok ? "ok" : "MISMATCH");
+            if (!ok) g_mismatches++;
+        };
+        g_auth_sets = 0;
+        ck("auth_enabled saved: OK", apply("{\"auth_enabled\":true}") && g_auth_sets == 1);
+        g_auth_saved = false;
+        ck("auth_enabled not saved: bad settings", !apply("{\"auth_enabled\":true}") && g_auth_sets == 2);
+        g_auth_saved = true;
     }
 
     printf("\n%s (%d mismatch%s)\n", g_mismatches ? "FAILED" : "ALL OK", g_mismatches, g_mismatches == 1 ? "" : "es");

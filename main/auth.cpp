@@ -469,13 +469,14 @@ bool auth_enabled() { return s_enabled; }
 bool auth_storage_error() { return s_storage_error; }
 bool auth_password_is_set() { return s_pw_set; }
 
-void auth_set_enabled(bool en) {
+bool auth_set_enabled(bool en) {
     const bool was = s_enabled;
     s_enabled = en;
     nvs_handle_t h;
-    if (nvs_open("zhac_auth", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "enabled", en ? 1 : 0);
-        nvs_commit(h);
+    esp_err_t e = nvs_open("zhac_auth", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, "enabled", en ? 1 : 0);
+        if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }
     ws_server_set_api_token(en ? s_token : nullptr);
@@ -487,6 +488,8 @@ void auth_set_enabled(bool en) {
     // sign-in is off), so they go. The owner's signed-in page stays.
     if (!en && was) ws_server_close_unauthed();
     ESP_LOGW(TAG, "API auth %s", en ? "enabled" : "DISABLED -- anyone on the LAN has full access");
+    if (e != ESP_OK) ESP_LOGE(TAG, "sign-in %s not saved: a restart brings the saved setting back", en ? "on" : "off");
+    return e == ESP_OK;
 }
 
 size_t auth_token_copy(char* out, size_t cap) {

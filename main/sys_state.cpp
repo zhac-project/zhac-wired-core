@@ -161,7 +161,7 @@ void sys_set_ap_disabled(bool dis) {
     nvs_set_u8_commit("sys_cfg", "ap_disabled", dis ? 1 : 0);
 }
 
-void sys_set_auth_enabled(bool en) { auth_set_enabled(en); }
+bool sys_set_auth_enabled(bool en) { return auth_set_enabled(en); }
 
 bool sys_set_timezone(const char* tz) {
     if (!tz || !tz_ok(tz)) return false;

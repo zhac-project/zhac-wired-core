@@ -17,7 +17,8 @@
 void   auth_init();                              // after nvs_flash_init
 bool   auth_enabled();
 bool   auth_storage_error();                    // true when zhac_auth could not be opened: sign-in forced on, no password set-up
-void   auth_set_enabled(bool en);                // persists; applies to REST + WS
+bool   auth_set_enabled(bool en);                // applies at once to REST + WS; false: not saved, a restart
+                                                  // brings the saved setting back (review 2026-12-16 R06)
 bool   auth_password_is_set();
 uint32_t auth_setup_secs_left();               // >0 only while setup is open (no password, hub booted < 10 min ago)
 size_t auth_token_copy(char* out, size_t cap);
