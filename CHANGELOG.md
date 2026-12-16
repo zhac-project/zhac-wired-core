@@ -11,13 +11,25 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
-### Added
+## [v2026121601] - 2026-12-16
 
-- **Coordinator endpoint 110** (both boards): the hub registers a third endpoint beside 1 and 11 (Home Automation,
-  Basic server only), so a converter that sends from source endpoint 110 reaches the air, as Zigbee2MQTT does (Terncy
-  `led_feedback_mode`). If the stack refuses the set, the hub keeps 1 + 11, then 1 alone, and says so in the boot log
-  (`coordinator endpoint 110 (Basic): registered / not registered`); a bind to 110 without it goes to endpoint 1.
-  Nothing else changes for the devices already paired.
+Fixes from a code review of the hub firmware (2026-12-16, 21 findings, all confirmed in the code). Both boards.
+Sibling changes: zhac-components, www-spa and zhac-docs CHANGELOG.md (review 2026-12-16 entries).
+
+### Summary
+
+- **Alarm:** outputs (relay, valve, Tuya siren) are confirmed by the device's report and sent again at +15 s, +60 s
+  and +5 min, with a notice when the start is not confirmed; a door's opening is no longer lost on a busy hub.
+- **Device timers:** an "On for" is saved before the device goes on; timers set just after a restart fire on time.
+- **A slow browser no longer holds up rules, alarm and timers** (WebSocket pushes go through a queue, zhac-components).
+- **Restarts:** after three restarts in a row for the same stall the hub stays up and says why; rules, alarm or
+  timers that did not start show on the Settings page, and a firmware update that breaks them is undone.
+- **MQTT:** a device state the broker missed is sent again.
+- **Full restore:** the decrypted copy is erased once applied; cut writes are counted; a restore that leaves the
+  scripts out says so before the restart. `tools/zhac_backup.py decrypt` now takes the target hub's partition table
+  (`--table`): its fixed offsets wrote the scripts over the second firmware slot on hubs with 7 MB slots.
+- **Settings:** every value is checked before any applies; a sign-in switch that could not be saved answers an error.
+- **Lua:** `os.clock()` counts on the P4 boards too (it stood still).
 
 ### Changed
 
@@ -109,6 +121,21 @@ contents become the release-tag annotation at `just release`.
   by name and size as the hub's own restore does: a missing or too small partition refuses the command, scripts of
   another size are left out (and said so), a larger NVS partition gets its file padded with 0xFF so the write
   erases the rest. Without `--table` it writes the files and says how to read the table.
+
+## [v2026121501] - 2026-12-15
+
+Tuya devices and writable settings at Zigbee2MQTT parity; the device work is in embedded-zhc's CHANGELOG.md.
+
+### Added
+
+- **Coordinator endpoint 110** (both boards): the hub registers a third endpoint beside 1 and 11 (Home Automation,
+  Basic server only), so a converter that sends from source endpoint 110 reaches the air, as Zigbee2MQTT does (Terncy
+  `led_feedback_mode`). If the stack refuses the set, the hub keeps 1 + 11, then 1 alone, and says so in the boot log
+  (`coordinator endpoint 110 (Basic): registered / not registered`); a bind to 110 without it goes to endpoint 1.
+  Nothing else changes for the devices already paired.
+
+### Fixed
+
 - **Long model and vendor names:** the device list, the device page, REST, the cloud link and the Home Assistant
   card cut a z2m model name of 32 characters or more (up to 48, e.g. `TS0601_illuminance_temperature_humidity_sensor_2`)
   and the 35-character vendor `Dongguan Pinjia Technology Co.,LTD.`; they now show in full. The labels also follow the
