@@ -26,8 +26,13 @@
 # and each takes MUTANT=<name> to show it can fail (see its run.sh). Needs the sibling checkouts next to this repo
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
 #   sh test/host/run.sh        exit code = the suites that failed
+# Every directory here with a run.sh is a suite, the ones above and the rest (review 2026-12-16 R20: this ran 10 of
+# 30); nvs_fake/ is shared code. backup/ also needs ESP-IDF v6.0 (IDF_PATH, else ~/.espressif/v6.0/esp-idf) and
+# Python's cryptography package.
 fails=0
-for s in switch rules scripts radio_jobs alarm_glue alarm_ws options_transition device_timer_glue device_get mqtt_state; do
-    if sh "$(dirname "$0")/$s/run.sh" > /dev/null 2>&1; then echo "$s: ok"; else echo "$s: FAILED (sh test/host/$s/run.sh shows why)"; fails=$((fails + 1)); fi
+for d in "$(dirname "$0")"/*/; do
+    s=$(basename "$d")
+    [ -f "$d/run.sh" ] || continue
+    if sh "$d/run.sh" > /dev/null 2>&1; then echo "$s: ok"; else echo "$s: FAILED (sh test/host/$s/run.sh shows why)"; fails=$((fails + 1)); fi
 done
 exit $fails

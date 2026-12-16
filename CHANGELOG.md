@@ -19,6 +19,18 @@ contents become the release-tag annotation at `just release`.
   (`coordinator endpoint 110 (Basic): registered / not registered`); a bind to 110 without it goes to endpoint 1.
   Nothing else changes for the devices already paired.
 
+### Changed
+
+- **CI runs every host test and builds the web UI** (review 2026-12-16 R20): `test/host/run.sh` ran 10 of the 30
+  suites; it now runs every directory that has a `run.sh`. The new `tools/host_tests.sh` runs those, the CTest trees
+  `main/test/host` and `components/esp_zigbee_backend/test/host`, and every zhac-components host tree, and
+  `build.yml` runs it on the P4 row in the build's IDF image (plus OpenSSL headers and Python's cryptography; a
+  runner sysctl so ThreadSanitizer can map memory). `build.yml` also builds the SPA first, as `release.yml` does,
+  so CI's image and its slot check include the real web UI.
+- **Registry components at exact versions** (R20): mdns 1.15.1, mqtt 1.1.0, esp-zigbee-lib 2.1.0, led_strip 3.1.1
+  (were ranges), the versions the builds resolved; a release takes what was tested. No committed
+  `dependencies.lock`: the manifest has local paths and Kconfig rules, for which IDF advises against one.
+
 ### Fixed
 
 - **Update trial error paths** (review 2026-12-16 R14): a health-check timer that could not start is logged (the trial

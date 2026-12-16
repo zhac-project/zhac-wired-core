@@ -62,6 +62,25 @@ jobs:
           ref: ${{ steps.pins.outputs.embedded_zhc }}
           path: embedded-zhc
 
+      # The web UI goes into the image, as in a release (review 2026-12-16 R20): without dist/ the firmware builds
+      # with a "web UI not built" page, and the slot check below would measure an image smaller than the real one.
+      # The SPA build regenerates the Lua autocomplete from zhac-docs' LUA_API.md.
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/www-spa
+          ref: ${{ steps.pins.outputs.www_spa }}
+          path: www-spa
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/zhac-docs
+          ref: ${{ steps.pins.outputs.zhac_docs }}
+          path: zhac-docs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build the web UI (embedded in the app image)
+        run: cd www-spa && npm ci && npm run build && test -s dist/index.html
+
       - name: SKU invariants
         working-directory: zhac-wired-core
         run: ./tools/check_sku_invariants.sh
@@ -102,3 +121,19 @@ jobs:
       - name: Resolved chip config matches main-core
         working-directory: zhac-wired-core
         run: ./tools/check_resolved_config.sh
+
+      # Every host test (review 2026-12-16 R20: CI ran none): this repo's suites and CTest trees and every
+      # zhac-components one, in the build's IDF image, after the build (its configure fetched the Lua the suites
+      # use). Once, on the P4 row. The image lacks OpenSSL's headers and Python's cryptography (rules, scripts,
+      # backup); ThreadSanitizer (radio_jobs) cannot map memory under this runner's ASLR entropy, hence the sysctl.
+      - name: Host tests -- ASLR ThreadSanitizer can map
+        if: matrix.target == 'esp32p4'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Host tests
+        if: matrix.target == 'esp32p4'
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ matrix.idf }}
+          target: ${{ matrix.target }}
+          path: zhac-wired-core
+          command: apt-get update -qq && apt-get install -y -qq libssl-dev python3-cryptography > /dev/null && sh tools/host_tests.sh
