@@ -33,6 +33,11 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **The supervisor stops restarting after three stalls in a row, and watches the event pump** (review 2026-12-16
+  R15): a stall that came back after every start restarted the hub every few minutes for ever. Its restarts are
+  counted in no-init RAM (no flash wear; a boot that runs 10 minutes ends the run); after three it logs why, keeps
+  the hub running and shows `start_failure`. The event pump (rules, alarm, timers, browser pushes) is watched too:
+  no round for 3 minutes counts as a stall. Rule host-checked in `test/host/supervisor`.
 - **Device timers: an "On for" is saved before the device goes on** (review 2026-12-16 R02): the ON went out at once
   and the OFF reached flash up to a second later; a restart in between left the device on with no timer. The hook
   now has the timer task save first (2 s at most) and sends the ON after; a timer the hub could not save switches
