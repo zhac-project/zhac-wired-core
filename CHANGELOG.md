@@ -21,6 +21,10 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Update trial error paths** (review 2026-12-16 R14): a health-check timer that could not start is logged (the trial
+  then ends at the next restart, undone by the bootloader); a rollback the system refuses (no other firmware to go
+  back to) is logged with its reason, keeps the state "pending" instead of "rolling_back" for ever, and drops the
+  saved "update undone" reason, as nothing was undone.
 - **Rules, alarm or device timers that did not start** (review 2026-12-16 R13): a refused event subscription or a
   task that did not start was only logged, so the hub looked healthy and a firmware update that broke them was kept.
   Now the first such failure shows as `start_failure` in status and on the Settings page, and the post-update health

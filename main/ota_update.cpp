@@ -114,6 +114,14 @@ void nvs_put_str(const char* key, const char* v) {
 }
 
 // The first unmet criterion, or nullptr when the image is healthy.
+// esp_ota_mark_app_invalid_rollback_and_reboot() came back: no other image to go to (review 2026-12-16 R14). This
+// one keeps running, still on trial for the bootloader; the saved reason goes, as nothing was undone.
+void rollback_refused(esp_err_t e) {
+    ESP_LOGE(TAG, "rollback refused (%s): no other firmware to go back to, this one keeps running", esp_err_to_name(e));
+    nvs_put_str(kNvsRollback, nullptr);
+    s_state = "pending";
+}
+
 const char* health_problem() {
     nvs_stats_t st{};
     if (nvs_get_stats(nullptr, &st) != ESP_OK) return "storage (NVS) not readable";
@@ -189,7 +197,7 @@ void health_tick(void*) {
     nvs_put_str(kNvsRollback, why);
     esp_timer_stop(s_health_timer);
     log_cloud_planned_restart(logcloud::Planned::Rollback);
-    esp_ota_mark_app_invalid_rollback_and_reboot();
+    rollback_refused(esp_ota_mark_app_invalid_rollback_and_reboot());   // returns only if it could not
 }
 
 void event(const char* name, bool has_ok, bool ok, int offset, int total, const char* err) {
@@ -490,7 +498,7 @@ bool ota_update_boot_guard() {
         s_early_count = 0;
         nvs_put_str(kNvsRollback, kEarlyWhy);
         log_cloud_planned_restart(logcloud::Planned::Rollback);
-        esp_ota_mark_app_invalid_rollback_and_reboot();   // returns only if it could not
+        rollback_refused(esp_ota_mark_app_invalid_rollback_and_reboot());   // returns only if it could not
     }
     s_safe_mode = true;
     ESP_LOGE(TAG, "%" PRIu32 " boots in a row crashed within %d s -- SAFE MODE: Lua, MQTT and the cloud link "
@@ -504,8 +512,11 @@ static void start_health_timer() {
     esp_timer_create_args_t a{};
     a.callback = health_tick;
     a.name = "ota_health";
-    if (esp_timer_create(&a, &s_health_timer) == ESP_OK)
-        esp_timer_start_periodic(s_health_timer, static_cast<uint64_t>(kHealthTickS) * 1000000ULL);
+    if (esp_timer_create(&a, &s_health_timer) == ESP_OK &&
+        esp_timer_start_periodic(s_health_timer, static_cast<uint64_t>(kHealthTickS) * 1000000ULL) == ESP_OK) return;
+    // Out of memory at boot (R14): an image on trial then stays on trial and the bootloader undoes it at the next
+    // restart; a store move stays unconfirmed until then.
+    ESP_LOGE(TAG, "the health check did not start: nothing is confirmed on this boot");
 }
 
 void ota_update_init() {
