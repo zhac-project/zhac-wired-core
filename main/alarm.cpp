@@ -300,9 +300,10 @@ void notify(const char* kind, uint64_t ieee, const char* profile, const char* me
     tg_gw_send(tg, nullptr, nullptr);
 }
 
-void set(uint64_t ieee, const char* key, const DevCmdValue& v) {
+DevCmdResult set(uint64_t ieee, const char* key, const DevCmdValue& v) {
     const DevCmdResult r = device_cmd_set_attr(ieee, 0, key, &v);
     if (!device_cmd_accepted(r)) ESP_LOGW(TAG, "output 0x%016" PRIX64 " %s: %s", ieee, key, device_cmd_result_str(r));
+    return r;
 }
 
 bool exposes_of(uint64_t ieee, JsonDocument& doc) {
@@ -349,25 +350,81 @@ void tuya_siren_setup(const AlarmOutput& s, uint16_t secs) {
     }
 }
 
+enum class Sent : uint8_t { NONE, TAKEN, REFUSED };   // what drive() did: nothing to send, or the command's fate
+
 // Start an output for `secs`, or stop it. Can wait seconds on a sleepy or far device.
-void drive(const AlarmOutput& o, bool on, uint16_t secs) {
-    if (!on && o.keep) return;   // left as it was set: the hub never sends such a device the opposite value
+Sent drive(const AlarmOutput& o, bool on, uint16_t secs) {
+    if (!on && o.keep) return Sent::NONE;   // left as it was set: the hub never sends such a device the opposite value
+    DevCmdResult r = DEVCMD_OK;
     switch (o.kind) {
     case AlarmOutKind::WARNING: {
         // embedded-zhc's warning encoder: "mode,level,strobe,duration" (z2m's warning object).
         char v[48];
         std::snprintf(v, sizeof(v), "%s,%s,%d,%u", o.wd_mode, o.wd_level, o.strobe ? 1 : 0, secs);
-        set(o.ieee, "warning", on ? device_cmd_str(v) : device_cmd_bool(false));
+        r = set(o.ieee, "warning", on ? device_cmd_str(v) : device_cmd_bool(false));
         break;
     }
     case AlarmOutKind::ALARM:
         if (on) tuya_siren_setup(o, secs);
-        set(o.ieee, "alarm", device_cmd_bool(on));
+        r = set(o.ieee, "alarm", device_cmd_bool(on));
         break;
     case AlarmOutKind::STATE:
-        set(o.ieee, "state", device_cmd_bool(on ? o.value : !o.value));
+        r = set(o.ieee, "state", device_cmd_bool(on ? o.value : !o.value));
         break;
     }
+    return device_cmd_accepted(r) ? Sent::TAKEN : Sent::REFUSED;
+}
+
+// ── R03 (review 2026-12-16): outputs confirmed, sent again, told ──
+// An output command waits for the device to show it: a STATE output (a relay, a valve: `state`) and an ALARM output (a
+// Tuya siren: `alarm`) report their value; a refused command of any kind waits to be taken (an IAS siren reports
+// nothing, so a taken one is done). It is sent again at +15 s, +60 s and +5 min after the first send, as device timers
+// do, then given up; at the +60 s resend the owner is told, once. A newer command for the same device and key takes
+// the place of an older one, so a stale one is never sent again; a disarm drops its profile's starts, a save drops
+// all. Under s_mu: the task fills and sends again, the filter confirms.
+struct Confirm {
+    bool        used, on, report, want;   // report: done when the device shows `want`, else when a send is taken
+    uint8_t     tries;                    // resends so far
+    uint16_t    secs;                     // a start's alarm time when first sent
+    uint32_t    sent, gen;                // mono s of the first send; which command a resend belongs to
+    AlarmOutput out;
+};
+constexpr uint32_t kConfirmS[3] = {15, 60, 300};
+EXT_RAM_BSS_ATTR Confirm s_confirm[kAlarmMaxOutputs];   // 3.6 KB: PSRAM (the filter reads it in the reporting task)
+uint32_t s_confirm_gen = 0;
+
+const char* out_key(AlarmOutKind k) { return k == AlarmOutKind::WARNING ? "warning" : k == AlarmOutKind::ALARM ? "alarm" : "state"; }
+
+int bool_value(const ZclAttrEvent& z) {   // 1, 0, or -1 when the report is not an on / off value
+    if (z.val_type == VAL_BOOL || z.val_type == VAL_INT) return z.int_val == 0 ? 0 : z.int_val == 1 ? 1 : -1;
+    if (z.val_type != VAL_STR) return -1;
+    return !strncasecmp(z.str_val, "on", 3) ? 1 : !strncasecmp(z.str_val, "off", 4) ? 0 : -1;
+}
+
+// After the task sent an output command, outside the lock.
+void track(const AlarmOutput& o, bool on, uint16_t secs, Sent r) {
+    if (r == Sent::NONE) return;
+    const bool report = o.kind != AlarmOutKind::WARNING;
+    Lock l;
+    Confirm* slot = nullptr;
+    for (Confirm& c : s_confirm) {
+        if (c.used && c.out.ieee == o.ieee && c.out.kind == o.kind) { slot = &c; break; }
+        if (!c.used && !slot) slot = &c;
+    }
+    if (!slot) return;   // ponytail: one entry per output and as many entries as outputs: cannot be full
+    if (!report && r == Sent::TAKEN) {
+        slot->used = false;
+        return;
+    }
+    const bool want = o.kind == AlarmOutKind::STATE ? (on ? o.value : !o.value) : on;
+    *slot = Confirm{true, on, report, want, 0, secs, mono_s(), ++s_confirm_gen, o};
+}
+
+// A resend that was taken ends a command that waits only for that (one that reports waits on).
+void resend_taken(uint32_t gen) {
+    Lock l;
+    for (Confirm& c : s_confirm)
+        if (c.used && c.gen == gen && !c.report) c.used = false;
 }
 
 void push_changed() {
@@ -409,6 +466,11 @@ struct Pass {
     uint8_t      st[2];                      // the stage 1 state record as of this look
     Orphan       orphans[2 * kAlarmMaxOutputs];   // a save's, then the boot stop's
     Act          acts[kAlarmMaxOutputs];
+    // R03: commands due to be sent again (tell: the +60 s one, told to the owner), and the seconds to the next one
+    // (0: none waits).
+    uint8_t      n_resend;
+    uint32_t     confirm_in;
+    struct { AlarmOutput out; bool on, tell; uint16_t secs; uint32_t gen; char profile[kAlarmNameMax]; } resend[kAlarmMaxOutputs];
 };
 
 // One more output command of the pass (the caller holds s_mu). They stay in the order of the config's outputs, so
@@ -450,6 +512,30 @@ void look(uint32_t now, bool boot_stop, Pass& p) {
     p.n_ch = alarm_changes(*s_panel, s_seen, p.ch);
     alarm_seen(*s_panel, s_seen);
     p.running     = s_panel->running();
+    // R03: a disarmed profile's starts are not sent again; the others come due at +15 s, +60 s and +5 min.
+    p.n_resend = 0;
+    p.confirm_in = 0;
+    for (Confirm& c : s_confirm) {
+        if (!c.used) continue;
+        if (c.on && s_panel->at(c.out.profile).state == AlarmState::DISARMED) {
+            c.used = false;
+            continue;
+        }
+        if (now - c.sent >= kConfirmS[c.tries]) {
+            auto& r = p.resend[p.n_resend++];
+            const uint32_t gone = now - c.sent;
+            r.out = c.out;
+            r.on = c.on;
+            r.tell = ++c.tries == 2;
+            r.secs = c.secs > gone ? static_cast<uint16_t>(c.secs - gone) : 1;
+            r.gen = c.gen;
+            std::snprintf(r.profile, sizeof(r.profile), "%s", s_cfg->profiles[c.out.profile].name);
+            if (c.tries == 3) c.used = false;   // the +5 min one: given up after it
+        }
+        if (!c.used) continue;
+        const uint32_t due = c.sent + kConfirmS[c.tries], in = due > now ? due - now : 1;
+        if (!p.confirm_in || in < p.confirm_in) p.confirm_in = in;
+    }
     p.resync      = s_resync;
     p.ids_changed = s_ids_changed;
     p.cfg_fallback = s_cfg_fallback;
@@ -660,7 +746,8 @@ void run(const Pass& p, bool boot_due) {
         o.value = p.orphans[i].value;
         drive(o, p.orphans[i].keep, 0);
     }
-    for (uint8_t i = 0; i < p.n_act; i++) drive(p.acts[i].out, p.acts[i].on, p.acts[i].secs);
+    for (uint8_t i = 0; i < p.n_act; i++)   // each command waits for its device to show it (R03)
+        track(p.acts[i].out, p.acts[i].on, p.acts[i].secs, drive(p.acts[i].out, p.acts[i].on, p.acts[i].secs));
     // Told and stopped: only now is the next restart not "during an alarm" again.
     if (boot_due) {
         save_states(p);
@@ -702,6 +789,17 @@ void alarm_task(void*) {
             // keeps the boot stop's job.
             save_states(p);
         }
+        for (uint8_t i = 0; i < p.n_resend; i++) {   // R03, outside the lock
+            const auto& r = p.resend[i];
+            if (r.tell) {
+                char dev[32], msg[128];
+                name_of(r.out.ieee, dev);
+                std::snprintf(msg, sizeof(msg), "%s (%s) has not confirmed the %s: sent again", dev, r.profile,
+                              r.on ? "alarm's command" : "stop");
+                notify("alarm", r.out.ieee, r.profile, msg);
+            }
+            if (drive(r.out, r.on, r.secs) == Sent::TAKEN) resend_taken(r.gen);
+        }
         Refusal r;
         while (xQueueReceive(s_refused, &r, 0) == pdTRUE) tell_refused(r);
         if (now >= next_seen) {
@@ -709,7 +807,9 @@ void alarm_task(void*) {
             touch_last_seen();
         }
         if (work) continue;   // again, until a pass finds nothing: the panel may have moved while this one worked
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(p.running || boot_alert_at ? 1000 : 30000));
+        uint32_t wait_s = p.running || boot_alert_at ? 1 : 30;
+        if (p.confirm_in && p.confirm_in < wait_s) wait_s = p.confirm_in;   // R03: up at the next resend
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_s * 1000));
     }
 }
 
@@ -726,8 +826,12 @@ bool attr_filter(const Event& e) {
     uint8_t ch = 0;
     const bool skey = alarm_key_parse(z.key, &key, &ch);
     bool pass, woke = false;
+    const int v = bool_value(z);
     {
         Lock l;
+        // R03: a device that shows what its output command asked for confirms it.
+        for (Confirm& c : s_confirm)
+            if (c.used && c.report && v == c.want && c.out.ieee == z.ieee && !std::strcmp(z.key, out_key(c.out.kind))) c.used = false;
         const int slot = skey ? alarm_cfg_sensor(*s_cfg, z.ieee) : -1;
         pass = slot >= 0 || alarm_cfg_keypad(*s_cfg, z.ieee);
         if (slot >= 0 && (z.val_type == VAL_BOOL || z.val_type == VAL_INT)) {
@@ -1270,6 +1374,7 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
             std::swap(s_cfg, next);   // `next` and `panel` now hold the old ones, freed below
             std::swap(s_panel, panel);
             s_live = s_persist_due = 0;   // by the old config's slots (the new panel adopted the values by ieee)
+            for (Confirm& c : s_confirm) c.used = false;   // R03: by the old config's outputs
             states = alarm_states_pack(*s_cfg, *s_panel, buf, kStatesMax, have_st ? st : nullptr);
         }
         // ponytail: till the task's next pass, flash may hold this record over a change the task wrote since the pack, or

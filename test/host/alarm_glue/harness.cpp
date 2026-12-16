@@ -97,6 +97,8 @@ bool visit_fails = false;   // device_shadow_visit_attrs knows no such device
 bool sub_fails = false;     // event_bus_subscribe refuses (its type's table full, no memory)
 const char* start_failure = nullptr;   // the first sys_note_start_failure (review 2026-12-16 R13)
 std::function<void()> after_seed_read;   // runs once at the end of the next device_shadow_visit_attrs (R04)
+uint64_t refuse_ieee = 0;   // device_cmd_set_attr refuses this device's next `refuse_n` commands (R03)
+int      refuse_n = 0;
 
 void trace(const std::string& s) { g_trace.push_back(s); }
 int idx(const char* sub, size_t from = 0) {
@@ -335,6 +337,7 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t, const char* key, const 
     h::trace(b);
     g_all_cmds.push_back(b);
     if (h::on_cmd) { auto f = h::on_cmd; h::on_cmd = nullptr; f(); }
+    if (ieee == h::refuse_ieee && h::refuse_n > 0) { h::refuse_n--; return DEVCMD_NO_MEMORY; }
     return DEVCMD_OK;
 }
 const char* device_cmd_result_str(DevCmdResult) { return "x"; }
@@ -493,6 +496,7 @@ int main_flow() {
     emit(0x3, "water_leak", 1);
     run_task();
     CHECK(idx("cmd:11:state=0") >= 0 && idx("cmd:10:warning=emergency,high,1,20") > idx("cmd:11:state=0"), "valve first, then the siren takes the flood's tone");
+    emit(0x11, "state", 0);   // the valve reports closed (R03: else the hub sends it the command again)
     CHECK(idx("Kitchen leak (Flood) at ") >= 0 && cnt("attr:alarm_state") == 0 && cnt("attr:alarm_sensor") == 0, "the flood alert; alarm_state and alarm_sensor untouched");
     g_trace.clear();
     run_task(11);   // away's 10 s end, the flood's 20 s do not
@@ -1399,6 +1403,76 @@ int restart_flow() {
         uint8_t n_open = 0;
         CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK && n_open == 0,
               "the closing reported during the seed read stands, not the older seed: away arms");
+    });
+
+    // ── Outputs confirmed, sent again, and told when they do not answer (review 2026-12-16 R03): a valve (state) that
+    //    reports, a siren (IAS warning) that does not ──
+    g_nvs.clear();
+    boot_run([] {
+        h::boot();
+        run_task();
+        std::string why;
+        CHECK(h::save(R"({"profiles":[{"id":"flood","name":"Flood","class":"water","arm_delay":0,"trigger_delay":0,"siren_time":600,
+            "notify_arm":false,"sensors":[{"ieee":"0x3","entry":false}],"outputs":[{"ieee":"0x12","kind":"state","value":"off","keep":true},
+            {"ieee":"0x10","kind":"warning","mode":"emergency","level":"high","strobe":true}]}]})", &why), why.c_str());
+        run_task();
+    });
+    const std::map<std::string, std::string> flood = g_nvs;
+    auto told = [] {   // the notifications that an output has not confirmed (one Telegram line each)
+        int n = 0;
+        for (const auto& t : g_trace) n += t.rfind("tg:", 0) == 0 && t.find("has not confirmed") != std::string::npos;
+        return n;
+    };
+    boot_run([&] {
+        h::boot();
+        run_task();
+        emit(0x3, "water_leak", 1);
+        run_task();
+        CHECK(cnt("cmd:12:state=0") == 1, "the leak closes the valve");
+        emit(0x12, "state", 0);   // the valve reports closed
+        run_task(20);
+        CHECK(cnt("cmd:12:state=0") == 1 && told() == 0, "a valve that reports closed is not sent the command again");
+    });
+    g_nvs = flood;
+    boot_run([&] {
+        h::boot();
+        run_task();
+        emit(0x3, "water_leak", 1);
+        run_task();
+        run_task(16);
+        CHECK(cnt("cmd:12:state=0") == 2 && told() == 0, "no report: sent again after 15 s");
+        run_task(46);
+        CHECK(cnt("cmd:12:state=0") == 3 && told() == 1, "and after 60 s, with one notification that it has not confirmed");
+        run_task(240);
+        CHECK(cnt("cmd:12:state=0") == 4, "and after 5 min");
+        run_task(60);
+        CHECK(cnt("cmd:12:state=0") == 4 && told() == 1, "then given up, told once");
+        CHECK(cnt("cmd:10:warning=emergency") == 1, "the siren, which reports nothing and took its command, is not sent it again");
+    });
+    g_nvs = flood;
+    boot_run([&] {
+        h::boot();
+        run_task();
+        h::refuse_ieee = 0x10;
+        h::refuse_n = 1;
+        emit(0x3, "water_leak", 1);
+        run_task();
+        CHECK(cnt("cmd:10:warning=emergency") == 1, "the siren's command is refused");
+        run_task(16);
+        CHECK(cnt("cmd:10:warning=emergency") == 2, "it is tried again after 15 s");
+        run_task(60);
+        CHECK(cnt("cmd:10:warning=emergency") == 2, "and taken: not again");
+        h::refuse_ieee = 0;
+    });
+    g_nvs = flood;
+    boot_run([&] {
+        h::boot();
+        run_task();
+        emit(0x3, "water_leak", 1);
+        run_task();
+        CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms before the valve reports");
+        run_task(30);
+        CHECK(cnt("cmd:12:state=0") == 1, "a disarmed profile's valve is not sent its alarm command again");
     });
     return 0;
 }

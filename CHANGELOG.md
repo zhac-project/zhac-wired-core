@@ -33,6 +33,13 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Alarm outputs are checked and sent again** (review 2026-12-16 R03): each output command went out once and a
+  refusal was a log line. Now a `state` output (relay, valve) or an `alarm` output (Tuya siren) is confirmed by
+  the device's report of the value it was told; without one the hub sends the command again at +15 s, +60 s and
+  +5 min (as device timers do), then gives up, and with the +60 s one notifies "<device> (<profile>) has not
+  confirmed …: sent again". A `warning` output (IAS siren, no report) is sent again only after a refusal. A newer
+  command for the device replaces a waiting one; a disarm drops the alarm's starts; a save drops all. The task
+  wakes for the next resend instead of polling.
 - **Alarm: a door's opening is not lost on a busy hub** (review 2026-12-16 R04): sensor reports reached the alarm
   through its event queue (16, oldest out); while the event pump was held up (a slow browser, R16) a burst could push
   out an "open" and keep its "closed", which looks like no change. The alarm's filter now hands a configured sensor's
