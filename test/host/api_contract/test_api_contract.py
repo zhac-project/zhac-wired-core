@@ -160,6 +160,29 @@ bool reg2(httpd_handle_t hd) {
         doc = self.scan({"main/a.cpp": reg('    u.uri = "/a"; u.method = HTTP_GET;\n    bool k = ok && auth_register_uri(hd, &u);')})
         self.assertEqual(doc["rest"], [route("GET", "/a"), WS_ROUTE])
 
+    def test_calls_after_an_operator_or_keyword_are_calls(self):
+        uri = '    u.uri = "/a"; u.method = HTTP_GET;\n'
+        for kw in ("and", "or", "not", "xor", "throw", "new", "delete", "sizeof", "co_return", "co_await", "co_yield"):
+            with self.subTest(kw):
+                doc = self.scan({"main/a.cpp": reg(uri + f"    {kw} auth_register_uri(hd, &u);")})
+                self.assertEqual(doc["rest"], [route("GET", "/a"), WS_ROUTE])
+        for name, stmt in {
+                "bitwise and": "ok = ok & auth_register_uri(hd, &u);",
+                "x and": "bool k = x and auth_register_uri(hd, &u);",
+                "if (not": "if (not auth_register_uri(hd, &u)) { return false; }",
+                "not in a condition": "if (x && not auth_register_uri(hd, &u)) { return false; }"}.items():
+            with self.subTest(name):
+                doc = self.scan({"main/a.cpp": reg(uri + "    " + stmt)})
+                self.assertEqual(doc["rest"], [route("GET", "/a"), WS_ROUTE])
+
+    def test_a_bodyless_declaration_is_not_a_call(self):
+        # a prototype with a default string argument, and a definition: neither registers or pushes anything
+        files = {"main/a.cpp": 'static void push_event(const char* event, const char* tag = "x");\n'
+                               'esp_err_t auth_register_uri(httpd_handle_t hd, const httpd_uri_t* u);\n'
+                               'Foo& ws_push(const char* e, JsonDocument& d);\n'}
+        doc = self.scan(files)
+        self.assertEqual((doc["rest"], doc["pushes"]), ([WS_ROUTE], []))
+
     def test_tables(self):
         groups = """\
 bool api_groups_register(httpd_handle_t hd) {
@@ -321,6 +344,76 @@ bool f(httpd_handle_t hd) {
             r("/e", "!CONFIG_D && CONFIG_E"), r("/f", "!CONFIG_D && !CONFIG_E"), r("/g", "CONFIG_A && !CONFIG_C"),
             r("/h", "defined(X) && Y"), r("/i", "A || B"), r("/j", "!(A || B)"), WS_ROUTE])
 
+    def test_or_is_parenthesized_when_joined(self):
+        src = """\
+bool f(httpd_handle_t hd) {
+    httpd_uri_t u{};
+    u.method = HTTP_GET;
+    static const Route kRoutes[] = {
+#ifdef C
+        {"/d", HTTP_GET, h},
+#endif
+    };
+#if A || B
+#ifdef C
+    u.uri = "/a"; auth_register_uri(hd, &u);
+#endif
+#else
+#ifdef C
+    u.uri = "/b"; auth_register_uri(hd, &u);
+#endif
+#endif
+#if X
+    u.uri = "/c"; auth_register_uri(hd, &u);
+#elif A || B
+    u.uri = "/e"; auth_register_uri(hd, &u);
+#endif
+#if A || B
+    for (const auto& r : kRoutes) { u.uri = r.uri; u.method = r.method; auth_register_uri(hd, &u); }
+#endif
+#if (A || B) && Y
+    u.method = HTTP_GET;
+#ifdef C
+    u.uri = "/f"; auth_register_uri(hd, &u);
+#endif
+#endif
+    return true;
+}
+"""
+        self.assertEqual(self.scan({"main/a.cpp": src})["rest"], [
+            route("GET", "/a", cond="(A || B) && C"), route("GET", "/b", cond="!(A || B) && C"), route("GET", "/c", cond="X"),
+            route("GET", "/d", cond="(A || B) && C"), route("GET", "/e", cond="!X && (A || B)"),
+            route("GET", "/f", cond="(A || B) && Y && C"), WS_ROUTE])
+
+    def test_elifdef_and_elifndef(self):
+        src = """\
+bool f(httpd_handle_t hd) {
+    httpd_uri_t u{};
+    u.method = HTTP_GET;
+#if A
+    u.uri = "/a"; auth_register_uri(hd, &u);
+#elifdef B
+    u.uri = "/b"; auth_register_uri(hd, &u);
+#elifndef C
+    u.uri = "/c"; auth_register_uri(hd, &u);
+#else
+    u.uri = "/d"; auth_register_uri(hd, &u);
+#endif
+    return true;
+}
+"""
+        self.assertEqual(self.scan({"main/a.cpp": src})["rest"], [
+            route("GET", "/a", cond="A"), route("GET", "/b", cond="!A && B"), route("GET", "/c", cond="!A && !B && !C"),
+            route("GET", "/d", cond="!A && !B && C"), WS_ROUTE])
+        src = "#ifdef B\n    int x;\n#elifndef B\n    int y;\n#endif\n"      # B and !B: nothing to record, but it must parse
+        self.scan({"main/b.cpp": src})
+
+    def test_an_unknown_el_directive_fails(self):
+        for directive in ("#elseif B", "#elsif B", "#elifx B", "#elifdef", "#elifndef", "#elif"):
+            with self.subTest(directive):
+                text = f"#if A\nint x;\n{directive}\nint y;\n#endif\n"
+                self.fails({"main/a.cpp": text}, "main/a.cpp", directive)
+
     def test_unbalanced_conditionals_fail(self):
         for name, text in {"#endif alone": "#endif\n", "#else alone": "#else\n", "never closed": "#if A\nint x;\n",
                            "continued": "#if A && \\\n B\n#endif\n"}.items():
@@ -377,6 +470,28 @@ static void other(const char* cmd) { if (std::strcmp(cmd, "not.a.command") == 0)
 """
         self.assertEqual(self.scan({"main/ws_bridge.cpp": top})["ws_commands"],
                          [{"name": "auth"}, {"name": "device.bind"}, {"name": "ping"}])
+
+    def test_every_use_of_cmd_in_the_chain_is_attributed(self):
+        cases = {
+            "the literal first": (dispatch(PING, '    if (std::strcmp("x.y", cmd) == 0) { x(); return; }'), '"x.y", cmd'),
+            "strncmp": (dispatch(PING, '    if (std::strncmp(cmd, "sub.", 4) == 0) { x(); return; }'), "strncmp(cmd"),
+            "strcasecmp": (dispatch(PING, '    if (strcasecmp(cmd, "x.y") == 0) { x(); return; }'), "strcasecmp(cmd"),
+            "an alias": (dispatch(PING, "    const char* c = cmd;", '    if (std::strcmp(c, "x.y") == 0) { x(); return; }'),
+                         "c = cmd;"),
+            "a string_view of it": (dispatch(PING, "    std::string_view sv(cmd);", "    if (sv == \"x.y\") { x(); return; }"),
+                                    "sv(cmd)"),
+            "a helper that gets it": (dispatch(PING, "    if (handle_other(fd, cmd)) return;"), "handle_other"),
+            "a compare of three arguments": (dispatch(PING, '    if (std::strcmp(cmd, "a", cmd) == 0) { return; }'), '"a", cmd'),
+        }
+        for name, (text, needle) in cases.items():
+            with self.subTest(name):
+                self.fails({"main/ws_bridge.cpp": text}, "main/ws_bridge.cpp", needle)
+
+    def test_the_known_uses_of_cmd_stay_fine(self):
+        # a null check, the declaration, and strcmp(cmd, literal), also in a function other than dispatch_envelope
+        chain = dispatch("    if (!cmd) { send_err(fd, id, \"missing cmd\"); return; }", PING) + \
+            'static void other(const char* cmd) { if (std::strncmp(cmd, "z.", 2) == 0) { alias(cmd); } }\n'
+        self.assertEqual(self.scan({"main/ws_bridge.cpp": chain})["ws_commands"], [{"name": "ping"}])
 
     def test_no_command_in_the_chain_fails(self):
         with self.assertRaises(ac.ContractError):
@@ -489,6 +604,9 @@ class Output(Base):
             self.assertEqual(ac.main(["--root", str(root), "--components", str(comps), "--write"]), 1)
         self.assertIn("nowhere", err.getvalue())
         self.assertIn("main/a.cpp:1:", err.getvalue())
+        self.assertEqual(err.getvalue().rstrip("\n").split("\n")[-1],
+                         'see docs/API_CONTRACT.md, section 6 ("When the generator fails")')   # the last line, after the errors
+        self.assertEqual(err.getvalue().count("see docs/API_CONTRACT.md"), 2)                      # one per failed run
         self.assertFalse((root / "api").exists())
 
 
@@ -714,6 +832,25 @@ class Baseline(Base):
         rc, out, err = run("--root", str(root), "--components", str(comps), "--compat")
         self.assertEqual(rc, 1)
         self.assertIn("v2026121601", err)
+
+    def test_a_shallow_clone_is_an_error_not_a_pass(self):
+        root, comps = self.tree()
+        git(root, "init", "-q")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "one")
+        git(root, "tag", "v2026121601")
+        (root / "main" / "note.txt").write_text("x", encoding="utf-8")
+        git(root, "add", "main/note.txt")
+        git(root, "commit", "-q", "-m", "two")
+        clone = root.parent / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{root}", str(clone)], check=True, capture_output=True)
+        with self.assertRaises(ac.ContractError) as cm:
+            ac.baseline(clone)
+        self.assertIn("shallow clone: fetch tags (fetch-depth 0) to check compatibility", str(cm.exception))
+        rc, out, err = run("--root", str(clone), "--components", str(comps), "--compat")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("shallow clone: fetch tags (fetch-depth 0) to check compatibility", err)
+        self.assertEqual(ac.baseline(root)[0], "v2026121601")                      # the full repository it came from is fine
 
     def test_no_git_repo_means_no_tag(self):
         root, comps = self.tree()

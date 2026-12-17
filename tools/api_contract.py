@@ -6,12 +6,14 @@
     python3 tools/api_contract.py --write       regenerate api/api.json (prints one summary line)
     python3 tools/api_contract.py --check       CI: api/api.json is current and api/schemas.json covers its scope
     python3 tools/api_contract.py --compat      CI: nothing the newest release tag offered is gone without a major bump
-                                                (with --check: freshness first, and compatibility only when it passes)
+                                                (with --check: freshness first, and compatibility only when it passes;
+                                                a shallow clone is an error: it has no tags)
 
 The file lists the REST routes (method, path, auth), the WS commands and the pushes (name, reach), each with the
 build condition it depends on. Python standard library only. The scanner FAILS CLOSED: every registration call,
-emitter call and strcmp(cmd, ...) it meets is either attributed or a ContractError that names file:line. When a new
-registration style makes it fail, teach it that style here (and in test/host/api_contract/), never loosen a rule.
+emitter call and use of `cmd` in the dispatch chain that it meets is either attributed or a ContractError that names
+file:line. It reads .c and .cpp files outside test/ directories only. When a new registration style makes it fail,
+teach it that style here (and in test/host/api_contract/), never loosen a rule.
 
 How a route's uri and method are read: an `httpd_uri_t` variable keeps the last value assigned in the text before the
 registration call (carried over), and lives to the end of the block it is declared in. Two accepted limits: the text
@@ -64,17 +66,23 @@ SCHEMA_KEYS = {"commands": ("params", "data", "$comment"), "pushes": ("data", "$
 HTTP = r"HTTP_(GET|POST|PUT|DELETE|PATCH)"
 LIT = re.compile(r'"([^"\\]*)"')
 IDENT = re.compile(r"[A-Za-z_]\w*")
-DIRECTIVE = re.compile(r"\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)")
+DIRECTIVE = re.compile(r"\s*#\s*(ifdef|ifndef|if|elifdef|elifndef|elif|else|endif|el\w*)\b(.*)")   # el\w*: an unknown one
 # the text before NAME( on its line: "static void ", "esp_err_t ", "Foo& " -- a definition or declaration, not a call.
-# A single "&" only: "ok && NAME(" and a label "case X: NAME(" are calls.
-DEF_BEFORE = re.compile(r"(?:^|[\s(,])(?!(?:return|else|case|do)\b)[A-Za-z_](?:\w|::|[<>])*(?:[\s*]+|[\s*]*&[\s*]*)$")
+# A single "&" only: "ok && NAME(" and a label "case X: NAME(" are calls; so is a word that is an operator or a statement
+# keyword ("x and NAME(", "not NAME(", "throw NAME(").
+DEF_BEFORE = re.compile(r"(?:^|[\s(,])(?!(?:return|else|case|do|and|or|not|xor|bitand|bitor|compl|throw|new|delete|sizeof|"
+                        r"co_return|co_await|co_yield)\b)[A-Za-z_](?:\w|::|[<>])*(?:[\s*]+|[\s*]*&[\s*]*)$")
+DEFAULT_ARG = re.compile(r"(?<![=!<>])=(?!=)")      # "const char* tag = "x"": a default value, in a declaration
+FIX_HINT = 'see docs/API_CONTRACT.md, section 6 ("When the generator fails")'     # the last line of a scan error
+KINDS = {"if", "ifdef", "ifndef", "elif", "elifdef", "elifndef", "else", "endif"}
 BRACKET = re.compile(r"[()\[\]{},]")
 PAIR = {"(": ")", "[": "]", "{": "}"}
 RAW_PREFIX = re.compile(r"(?<!\w)(?:u8|u|U|L)?R$")
 OPENER = re.compile(r'//|/\*|"|\'')
 STRING = re.compile(r'"(?:[^"\\\n]|\\[\s\S])*"')
 CHAR = re.compile(r"'(?:[^'\\\n]|\\[\s\S])*'")
-STRCMP = re.compile(r"(?<!\w)strcmp\s*\(")
+STRCMP = re.compile(r"(?<!\w)strcmp\s*(\()\s*(cmd)\b")               # strcmp(cmd, ...): its "(" and the cmd
+CMD = re.compile(r"(?<![\w.])cmd\b")                                  # the variable dispatch_envelope reads the command into
 
 
 class ContractError(Exception):
@@ -162,6 +170,24 @@ def neg(c: str) -> str:
     return "!(" + c + ")"
 
 
+def _top_or(c: str) -> bool:
+    """c has a || outside every parenthesis: it binds weaker than && and needs its own parentheses in a conjunction."""
+    depth = 0
+    for m in re.finditer(r"[()]|\|\|", c):
+        depth += {"(": 1, ")": -1}.get(m.group(), 0)
+        if m.group() == "||" and depth == 0:
+            return True
+    return False
+
+
+def join(parts) -> str | None:
+    """The conjuncts of a line as the text api.json shows: "A && B"; "(A || B) && C" when a part has a top-level ||."""
+    parts = list(parts)
+    if len(parts) > 1:
+        parts = [f"({p})" if _top_or(p) else p for p in parts]
+    return " && ".join(parts) or None
+
+
 def conditions(code: str) -> list[tuple[str, ...]]:
     """parts[line] (1-based) = the preprocessor conditions the line sits under, outer to inner: its conjuncts."""
     stack: list[tuple[list[str], str | None]] = []   # per open #if: (conditions of its earlier branches, this branch's)
@@ -174,21 +200,22 @@ def conditions(code: str) -> list[tuple[str, ...]]:
             continue
         out.append(())
         kind, arg = m.group(1), " ".join(m.group(2).split())
-        if kind in ("if", "ifdef", "ifndef", "elif") and (not arg or arg.endswith("\\")):
+        if kind not in KINDS:
+            raise _Bad(no, f"#{kind}: a preprocessor directive the scanner does not know")
+        if kind not in ("else", "endif") and (not arg or arg.endswith("\\")):
             raise _Bad(no, f"#{kind} with no condition, or one continued on the next line")
-        if kind == "if" or kind == "ifdef":
-            stack.append(([], arg))
-        elif kind == "ifndef":
-            stack.append(([], neg(arg)))
+        branch = neg(arg) if kind.endswith("ndef") else arg    # #ifdef X is X, #ifndef X is !X (the same text as #if X)
+        if kind in ("if", "ifdef", "ifndef"):
+            stack.append(([], branch))
         elif not stack:
             raise _Bad(no, f"#{kind} without an #if")
         elif kind == "endif":
             stack.pop()
-        else:                                           # elif / else: the branch just left joins the earlier ones
+        else:                                           # elif* / else: the branch just left joins the earlier ones
             earlier, cur = stack[-1]
             if cur is None:
                 raise _Bad(no, f"#{kind} after #else")
-            stack[-1] = (earlier + [cur], arg if kind == "elif" else None)
+            stack[-1] = (earlier + [cur], None if kind == "else" else branch)
     if stack:
         raise _Bad(len(out) - 1, "an #if is never closed")
     return out
@@ -201,7 +228,7 @@ class Src:
         self.name = name
         self.code, self.bare = strip(text)
         self.parts = conditions(self.code)
-        self.cond = [" && ".join(p) or None for p in self.parts]   # cond[line]: the text api.json shows, or None
+        self.cond = [join(p) for p in self.parts]   # cond[line]: the text api.json shows, or None
         self.nl = [m.start() for m in re.finditer("\n", self.code)]
 
     def line(self, off: int) -> int:
@@ -256,18 +283,20 @@ class Occ:
             tail = re.compile(r"\s*(?:(?:const|noexcept|override|final)\b\s*)*").match(src.bare, close + 1)
             if tail and src.bare.startswith("{", tail.end()):
                 self.body = (tail.end(), src.walk(tail.end())[0])
+            elif any(a.startswith("&") or ('"' in a and not DEFAULT_ARG.search(a)) for a in self.args):
+                self.is_def = False             # "ok = ok & NAME(hd, &u)": no parameter starts with & or is a literal
 
     def inside(self, bodies: list[tuple[int, int]]) -> bool:
         return any(a < self.off < b for a, b in bodies)
 
 
 # ---- One file -------------------------------------------------------------------------------------------------------
-def _cond_and(*conds: str | None) -> str | None:
+def _cond_and(*conds: tuple[str, ...]) -> str | None:
+    """The conditions (conjuncts, see Src.parts) of two places, as one condition."""
     seen: list[str] = []
     for c in conds:
-        if c and c not in seen:
-            seen.append(c)
-    return " && ".join(seen) or None
+        seen += [x for x in c if x not in seen]
+    return join(seen)
 
 
 def _value(kind: str, text: str, loop) -> tuple | None:
@@ -395,7 +424,7 @@ def _register(src: Src, call: Occ, name: str | None, v: dict | None, bad: list) 
         return [dict(method=got["method"][1], path=got["uri"][1], auth=auth, cond=cond, file=src.name, line=line)]
     if got["uri"][0] == "row" and got["method"][0] == "row" and got["uri"][1:] == got["method"][1:] and call.off < got["uri"][2]:
         rows = _table(src, got["uri"][1], call, bad)
-        return [dict(method=m, path=p, auth=auth, cond=_cond_and(cond, src.cond[ln]), file=src.name, line=line)
+        return [dict(method=m, path=p, auth=auth, cond=_cond_and(src.parts[line], src.parts[ln]), file=src.name, line=line)
                 for m, p, ln in rows or []]
     bad.append((line, f"{call.name}: the uri and method of {name} are not both literals or both from one table loop"))
     return []
@@ -433,10 +462,12 @@ def scan_commands(src: Src, bodies: list[tuple[int, int]], bad: list) -> list[di
     cmds: list[dict] = []
     guards: list[tuple[int, str, tuple[int, int]]] = []
     for body in bodies:
+        attributed: set[int] = set()                     # where a `cmd` is the first argument of a strcmp that is read below
         for m in STRCMP.finditer(src.bare, body[0], body[1]):
-            args, _ = src.args(m.end() - 1)
+            args, _ = src.args(m.start(1))
             if len(args) != 2 or args[0] != "cmd":
                 continue
+            attributed.add(m.start(2))
             line = src.line(m.start())
             if LIT.fullmatch(args[1]):
                 cmds.append(dict(name=args[1][1:-1], cond=src.cond[line], file=src.name, line=line))
@@ -444,6 +475,11 @@ def scan_commands(src: Src, bodies: list[tuple[int, int]], bad: list) -> list[di
                 guards.append((line, args[1], body))
             else:
                 bad.append((line, "strcmp(cmd, ...) with something other than a string literal or a guard variable"))
+        for m in CMD.finditer(src.bare, body[0], body[1]):   # any other use could be a comparison the scan does not see
+            before, after = src.bare[max(0, m.start() - 8):m.start()].rstrip(), src.bare[m.end():m.end() + 8].lstrip()
+            if m.start() not in attributed and not before.endswith("!") and not re.match(r"=(?!=)", after):
+                bad.append((src.line(m.start()), "`cmd` is used here other than as strcmp(cmd, ...), as `!cmd` or in its own "
+                                                 "declaration: an alias, strncmp or a helper hides a command from the scan"))
     names = {c["name"] for c in cmds}
     for line, var, body in guards:
         text = src.bare[body[0]:body[1]]
@@ -650,7 +686,10 @@ def _git(root: Path, *args: str) -> str | None:
 
 
 def baseline(root: Path) -> tuple[str | None, dict | None]:
-    """(the newest tag without a "-", its api/api.json). (None, None): no tag. (tag, None): that tag has no api.json."""
+    """(the newest tag without a "-", its api/api.json). (None, None): no tag. (tag, None): that tag has no api.json.
+    A shallow clone is an error: it has no tags to find, and "no tag" would pass the check."""
+    if (_git(root, "rev-parse", "--is-shallow-repository") or "").strip() == "true":
+        raise ContractError("shallow clone: fetch tags (fetch-depth 0) to check compatibility")
     tag = (_git(root, "describe", "--tags", "--abbrev=0", "--exclude", "*-*") or "").strip()
     if not tag:
         return None, None
@@ -766,6 +805,7 @@ def main(argv: list[str] | None = None) -> int:
         doc, limit = _scan(args.root, components)
     except ContractError as e:
         print(e, file=sys.stderr)
+        print(FIX_HINT, file=sys.stderr)
         return 1
     if args.write:
         (args.root / "api").mkdir(exist_ok=True)
