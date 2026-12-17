@@ -338,6 +338,50 @@ int main() {
         CHECK(ok, "release_keys_well_formed: one or two keys, each named, 0x04 + a point on P-256, none repeated");
     }
 
+    // ---- what the OTA glue decides from the pieces (ota_sig.cpp gathers them on the device) ----
+    {
+        char out[64];
+        CHECK(relsig::sig_url("https://github.com/o/r/releases/download/v1/zhac-ota.bin", out, sizeof out) &&
+                  strcmp(out, "https://github.com/o/r/releases/download/v1/zhac-ota.bin.sig") == 0,
+              "sig_url_is_image_url_plus_suffix: the image URL and .sig");
+        CHECK(relsig::sig_url("https://h/a.bin?token=1&x=y", out, sizeof out) && strcmp(out, "https://h/a.bin.sig?token=1&x=y") == 0,
+              "sig_url_is_image_url_plus_suffix: with a query the suffix goes before the ?");
+        CHECK(relsig::sig_url("https://h/a.bin?", out, sizeof out) && strcmp(out, "https://h/a.bin.sig?") == 0 &&
+                  relsig::sig_url("https://h/a.bin#f", out, sizeof out) && strcmp(out, "https://h/a.bin.sig#f") == 0,
+              "sig_url_is_image_url_plus_suffix: a bare ? and a #fragment likewise");
+        const char* u = "https://h/path/a.bin";   // 20 chars: needs 25 bytes with the suffix and the NUL
+        char fit[25], nofit[24];
+        CHECK(relsig::sig_url(u, fit, sizeof fit) && strcmp(fit, "https://h/path/a.bin.sig") == 0,
+              "sig_url_too_long_refused: the exact fit is taken");
+        memset(nofit, 'x', sizeof nofit);
+        CHECK(!relsig::sig_url(u, nofit, sizeof nofit) && !relsig::sig_url("https://h/a?q=1", nofit, 14) &&
+                  !relsig::sig_url(nullptr, out, sizeof out) && !relsig::sig_url(u, nullptr, 40) && !relsig::sig_url(u, out, 0),
+              "sig_url_too_long_refused: one byte short, a query that no longer fits, null and zero cap refused");
+        CHECK(nofit[0] == '\0', "sig_url_too_long_refused: and the output is left empty, never half a URL");
+    }
+    {
+        CHECK(strcmp(relsig::sig_outcome_text(relsig::SigOutcome::Missing), "signature missing") == 0 &&
+                  strcmp(relsig::sig_outcome_text(relsig::SigOutcome::Unreadable), "signature unreadable") == 0 &&
+                  strcmp(relsig::sig_outcome_text(relsig::SigOutcome::NoKey), "signature does not match a release key") == 0 &&
+                  strcmp(relsig::sig_outcome_text(relsig::SigOutcome::CheckFailed), "signature check failed") == 0 &&
+                  strcmp(relsig::sig_outcome_text(relsig::SigOutcome::Ok), "") == 0,
+              "outcome_texts_match_ui_strings: the four UI texts, empty for Ok");
+        CHECK(relsig::sig_outcome_text(static_cast<relsig::SigOutcome>(99)) != nullptr &&
+                  *relsig::sig_outcome_text(static_cast<relsig::SigOutcome>(99)) != '\0',
+              "outcome_texts_match_ui_strings: a value outside the enum is still a refusal text, never null or empty");
+        CHECK(relsig::kSigMax == 80 && relsig::sig_body_ok(1) && relsig::sig_body_ok(70) && relsig::sig_body_ok(80),
+              "sig_body_cap_refused: up to 80 bytes pass the size gate");
+        CHECK(!relsig::sig_body_ok(81) && !relsig::sig_body_ok(4096) && !relsig::sig_body_ok(0),
+              "sig_body_cap_refused: 81 bytes and more are refused (so is nothing at all)");
+        using relsig::SigOutcome;
+        using relsig::OtaStep;
+        CHECK(relsig::ota_decide(SigOutcome::Ok) == OtaStep::Finish, "abort_not_finish_on_failure: only Ok finishes");
+        CHECK(relsig::ota_decide(SigOutcome::Missing) == OtaStep::Abort && relsig::ota_decide(SigOutcome::Unreadable) == OtaStep::Abort &&
+                  relsig::ota_decide(SigOutcome::NoKey) == OtaStep::Abort && relsig::ota_decide(SigOutcome::CheckFailed) == OtaStep::Abort &&
+                  relsig::ota_decide(static_cast<SigOutcome>(99)) == OtaStep::Abort,
+              "abort_not_finish_on_failure: the other four abort, and so does anything unknown");
+    }
+
     printf("%s (%d failure(s))\n", s_fail ? "FAILED" : "ALL PASS", s_fail);
     return s_fail;
 }

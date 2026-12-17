@@ -7,6 +7,7 @@
 #include "boot_guard_rule.h"
 #include "ota_image.h"
 #include "ota_redirect.h"
+#include "ota_sig.h"
 
 #include <atomic>
 #include <cstdio>
@@ -216,44 +217,6 @@ void event(const char* name, bool has_ok, bool ok, int offset, int total, const 
     ws_push(name, d);
 }
 
-struct Hop { char* loc; size_t cap; bool cut; };   // the Location a hop answered with
-
-esp_err_t on_hop_event(esp_http_client_event_t* e) {
-    auto* h = static_cast<Hop*>(e->user_data);
-    if (h && e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
-        strcasecmp(e->header_key, "Location") == 0 &&
-        snprintf(h->loc, h->cap, "%s", e->header_value) >= static_cast<int>(h->cap))
-        h->cut = true;
-    return ESP_OK;
-}
-
-// One request, headers only, redirects off: the HTTP status, and for a 3xx
-// the Location value as sent (ota_follow resolves a relative one). Negative
-// when the server cannot be reached or the Location does not fit. Not
-// esp_http_client_get_url(): it leaves the query out, and a signed download
-// URL carries its signature there (review 2026-10-24 F-04).
-int fetch_hop(const char* url, char* next, size_t cap) {
-    Hop hop{next, cap, false};
-    next[0] = '\0';
-    esp_http_client_config_t c{};
-    c.url = url;
-    c.crt_bundle_attach = zap_tls_attach;   // the CA bundle; dates once the clock is set (HS-11)
-    c.disable_auto_redirect = true;
-    c.buffer_size_tx = 2048;   // a signed URL in the request line, as below
-    c.event_handler = on_hop_event;
-    c.user_data = &hop;
-    esp_http_client_handle_t cl = esp_http_client_init(&c);
-    if (!cl) return -1;
-    int status = -1;
-    if (esp_http_client_open(cl, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(cl);
-        status = esp_http_client_get_status_code(cl);
-        if (status <= 0 || (hop.cut && ota_is_redirect(status))) status = -1;
-    }
-    esp_http_client_cleanup(cl);
-    return status;
-}
-
 // Set if the download itself meets a redirect after ota_resolve_redirects
 // found none: the image is then not taken.
 volatile bool s_late_redirect = false;
@@ -288,7 +251,7 @@ void run(const char* url) {
         event("ota.complete", true, false, 0, 0, "not enough memory to start the update");
         return;
     }
-    const OtaResolve r = ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, fetch_hop);
+    const OtaResolve r = ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, ota_fetch_hop);
     if (r != OtaResolve::OK) {
         const char* why = r == OtaResolve::INSECURE ? "the update server redirected to an insecure http:// address"
                         : r == OtaResolve::TOO_MANY ? "the update server redirected too many times"
@@ -382,6 +345,20 @@ void run(const char* url) {
         }
     }
     if (ret == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
+#if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
+        // R3: the image installs only with a valid release signature. Checked here, with every byte written and
+        // before esp_https_ota_finish() switches the boot slot: on any failure the update is aborted and the
+        // running image stays.
+        const relsig::SigOutcome sig = ota_sig_check(next, static_cast<size_t>(esp_https_ota_get_image_len_read(h)), url);
+        if (relsig::ota_decide(sig) == relsig::OtaStep::Abort) {
+            esp_https_ota_abort(h);
+            ESP_LOGE(TAG, "update refused: %s", relsig::sig_outcome_text(sig));
+            event("ota.complete", true, false, 0, total, relsig::sig_outcome_text(sig));
+            return;
+        }
+#else
+        ESP_LOGW(TAG, "release signature not checked: CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE is off");
+#endif
         ret = esp_https_ota_finish(h);      // validates the image, switches the boot slot
     } else {
         esp_https_ota_abort(h);

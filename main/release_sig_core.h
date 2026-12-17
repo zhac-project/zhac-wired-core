@@ -81,4 +81,48 @@ inline int verify(const Key* keys, size_t n_keys, const uint8_t digest[32], cons
     return -1;
 }
 
+// ---- what the OTA flow decides once the download is complete (ota_sig.cpp gathers the pieces, ota_update.cpp acts) ----
+
+// What the signature check found. Anything but Ok refuses the update.
+enum class SigOutcome { Ok, Missing, Unreadable, NoKey, CheckFailed };
+
+// The error text of the ota.complete event, the four texts the web UI shows. "" for Ok. A value outside the enum
+// reads as a failed check, never as a null or empty text.
+inline const char* sig_outcome_text(SigOutcome o) {
+    switch (o) {
+        case SigOutcome::Ok: return "";
+        case SigOutcome::Missing: return "signature missing";       // HTTP 404 / 410 on the .sig
+        case SigOutcome::Unreadable: return "signature unreadable"; // too big, too slow, not a DER signature
+        case SigOutcome::NoKey: return "signature does not match a release key";
+        case SigOutcome::CheckFailed: break;                        // the hash or a read failed
+    }
+    return "signature check failed";
+}
+
+inline constexpr size_t kSigMax = 80;   // a P-256 DER signature is at most 72 bytes
+
+// The size gate on the .sig body: 1..kSigMax bytes.
+inline bool sig_body_ok(size_t len) { return len >= 1 && len <= kSigMax; }
+
+// The URL of an image's signature: the image URL with ".sig" appended to its path, before any "?query" or "#fragment"
+// (GitHub's asset naming, and a signed query then rides along to the redirect). False, with `out` left empty, when
+// it does not fit `cap` bytes with its NUL.
+inline bool sig_url(const char* image_url, char* out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    if (!image_url) return false;
+    const size_t path = strcspn(image_url, "?#");
+    const size_t total = strlen(image_url);
+    if (total + 4 >= cap) return false;
+    memcpy(out, image_url, path);
+    memcpy(out + path, ".sig", 4);
+    memcpy(out + path + 4, image_url + path, total - path + 1);
+    return true;
+}
+
+// The one call after the download: finish (validate the image and switch the boot slot) only on Ok, otherwise abort
+// and leave the slot as it was.
+enum class OtaStep { Finish, Abort };
+inline OtaStep ota_decide(SigOutcome o) { return o == SigOutcome::Ok ? OtaStep::Finish : OtaStep::Abort; }
+
 }  // namespace relsig
