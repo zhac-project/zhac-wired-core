@@ -15,8 +15,11 @@
 #
 # The hub installs only an OTA image with a valid signature (R3): the `sign`
 # job at the end signs every -ota.bin and uploads <asset>.sig next to it.
-# It needs the release-signing environment and its ZHAC_RELEASE_KEY secret;
-# without them the run ends red. Setup and rotation: docs/RELEASE_SIGNING.md.
+# The release stays a DRAFT until that is done and the sign job publishes it,
+# so a published release never lacks its signatures. The job needs the
+# release-signing environment and its ZHAC_RELEASE_KEY secret; without them the
+# run ends red and the release stays a draft. Setup and rotation:
+# docs/RELEASE_SIGNING.md.
 name: release
 on:
   push:
@@ -312,13 +315,15 @@ jobs:
           path: zhac-wired-*-ota.bin
           if-no-files-found: error
 
+      # A DRAFT: the sign job publishes it once every .sig is uploaded. (make_latest
+      # is set there too: a draft cannot be "latest".)
       # A tag with a suffix (v2026100301-rc1) is a test build: a pre-release,
       # which the hub's Firmware page labels and GitHub never marks "latest",
       # so the browser flasher keeps offering the last real release.
       - uses: softprops/action-gh-release@v2
         with:
+          draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
           body_path: notes.md
           files: |
             zhac-wired-s31-*.bin
@@ -335,8 +340,8 @@ jobs:
   # to the same release: the hub fetches it next to the image and refuses the update without a match
   # (docs/RELEASE_SIGNING.md). The private key is the secret ZHAC_RELEASE_KEY of the release-signing environment,
   # which holds the required reviewers: this job waits for one of them. Without the secret the job FAILS -- a tagged
-  # release is never left quietly unsigned. The release itself is already published by then; a hub that requires
-  # signatures refuses it until the .sig files are there.
+  # release is never published unsigned. The release job leaves the release a draft; the last step here publishes it,
+  # after every -ota.bin has its .sig. If anything before fails, the release stays a draft (fix, re-run this job).
   sign:
     needs: release
     runs-on: ubuntu-latest
@@ -412,3 +417,13 @@ jobs:
             grep -qx -e "$a.sig" "$RUNNER_TEMP/assets.txt" || { echo "::error::$a has no .sig in the release"; exit 1; }
           done
           echo "OK: every -ota.bin in the release has its .sig"
+
+      # Last: nothing above failed, so every -ota.bin in the draft has a verified .sig. Publish (and mark "latest"
+      # unless it is a test build; a draft could not be).
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LATEST: ${{ !contains(github.ref_name, '-') }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$LATEST"

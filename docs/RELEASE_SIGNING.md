@@ -67,9 +67,12 @@ rights on the GitHub repository.
      "Default n only until..." paragraph from its help text.
    - Run `sh test/host/release_sig/run.sh` (it checks the key table is well formed), and build.
 
-5. **Tag a release.** The `release` job builds and publishes as before; then the `sign` job waits for a reviewer.
-   Open the run, check that the workflow file of the tag is the one you expect, and approve. The job signs each
-   `-ota.bin`, checks every signature with the public key, and uploads the `.sig` files to the release.
+5. **Tag a release.** The `release` job builds and uploads everything to a draft release (visible only to people
+   with write access); then the `sign` job waits for a reviewer. Open the run, check that the workflow file of the
+   tag is the one you expect, and approve. The job signs each `-ota.bin`, checks every signature with the public
+   key, uploads the `.sig` files, checks that every `-ota.bin` in the draft has one, and only then publishes the
+   release. Until then the release does not exist for the Firmware page, the browser flasher or the "latest"
+   link.
 
 6. **Check it once by hand.** Download an `-ota.bin` and its `.sig` from the release, then:
 
@@ -84,9 +87,10 @@ Protection starts on a hub with the first release that has the keys built in. Th
 is still running the old firmware, which does not check, so that one update goes in unchecked; every update after it
 is checked.
 
-If the secret is missing (a fork, or before step 3) the `sign` job ends red with the message "release not signed".
-The release it ran for is already published without signatures; a hub that requires them refuses it. Add the
-secret and re-run the failed `sign` job (it re-signs from the artifacts of the same run).
+If the secret is missing (a fork, or before step 3), or any signing step fails, the `sign` job ends red (for a
+missing secret with the message "release not signed") and the release stays a draft: nothing is published without
+its signatures. Fix the cause (add the secret, correct the key) and re-run the failed `sign` job; it re-signs from
+the artifacts of the same run and publishes. A draft you no longer want can be deleted on the Releases page.
 
 ## Rotation
 
