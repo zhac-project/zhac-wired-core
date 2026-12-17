@@ -6,6 +6,7 @@
 
 #include <ArduinoJson.h>
 #include <cstring>
+#include <ctime>
 
 #include "backup_format.h"
 #include "json_buf.h"   // utf8_safe_copy, JsonWriter
@@ -257,6 +258,31 @@ void to_record(const Device& d, ZapDevice* out) {
     out->interview_state = (uint8_t)(n_ep && identity ? InterviewState::IDENTITY_READY : InterviewState::NONE);
     out->support_state = (uint8_t)SupportState::UNKNOWN;
     out->configure_state = (uint8_t)ConfigureState::PENDING;
+}
+
+size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, const char* fw, uint32_t now, char* out, size_t cap) {
+    if (!out || cap == 0 || (!rows && n_rows)) return 0;
+    JsonWriter w(out, cap - 1);   // room for the NUL
+    w.raw("{\"metadata\":{\"format\":\"zigpy/open-coordinator-backup\",\"version\":1,\"source\":\"zhac@");
+    if (fw) w.str(fw, strlen(fw));
+    w.raw("\",\"internal\":{");
+    const time_t t = now;
+    struct tm tm;
+    if (now && gmtime_r(&t, &tm))   // "+00:00", not "Z": Python's datetime.fromisoformat (zigpy) reads the former before 3.11
+        w.fmt("\"date\":\"%04d-%02d-%02dT%02d:%02d:%02d+00:00\"", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    w.fmt("}},\"coordinator_ieee\":\"%016llx\",\"pan_id\":\"%04x\",\"extended_pan_id\":\"%016llx\",", (unsigned long long)n.coordinator_ieee,
+          n.pan_id, (unsigned long long)n.ext_pan);
+    w.fmt("\"nwk_update_id\":0,\"security_level\":5,\"channel\":%u,\"channel_mask\":[%u],\"network_key\":{\"key\":\"", n.channel, n.channel);
+    for (uint8_t b : n.key) w.fmt("%02x", b);   // straight into the reply: no second copy of the key on the stack
+    w.fmt("\",\"sequence_number\":0,\"frame_counter\":%u},\"devices\":[", (unsigned)n.nwk_fc);
+    for (size_t i = 0; i < n_rows && w.ok(); i++)
+        w.fmt("%s{\"nwk_address\":\"%04x\",\"ieee_address\":\"%016llx\",\"is_child\":false}", i ? "," : "", rows[i].nwk,
+              (unsigned long long)rows[i].ieee);
+    w.raw("]}");
+    const size_t len = w.finish();
+    if (!len) memset(out, 0, w.len() + 1);   // overflow: no half-written key left in the caller's buffer, an empty string
+    else out[len] = 0;
+    return len;
 }
 
 uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now) {

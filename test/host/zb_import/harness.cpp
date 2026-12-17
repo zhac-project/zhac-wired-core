@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Host check of the network import core (main/zb_import_core.cpp, R2): parsing and validating the import JSON v1, the
-// preview reply, the device records, the frame counter target. The network key is a secret: only the fake key below.
+// preview reply, the device records, the frame counter target, the open backup export. The network key is a secret: only the fake key below.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -384,6 +385,167 @@ static void test_frame_counter() {
     CHECK(nc.err == Err::None && nc.plan.net.created == 0, "no created member = 0");
 }
 
+// The open backup export. The network is the sample's, the key the fake one; rows have a-f digits to show the case.
+static Network ex_net() {
+    Network n{};
+    n.coordinator_ieee = 0x00124b00abcdef12ull;
+    n.pan_id = 0x1a6b;
+    n.ext_pan = 0xdddddddd0000beefull;
+    n.channel = 15;
+    for (int i = 0; i < 16; i++) n.key[i] = (uint8_t)i;
+    n.nwk_fc = 123456;
+    return n;
+}
+static const ExportRow kRows[] = {{0x00158d0001234567ull, 0xc9e8}, {0x00124b00deadbeefull, 0x0001}};
+static const time_t kNow = 1765965030;   // 2025-12-17T09:50:30Z
+
+static std::string export_str(const Network& n, const ExportRow* rows, size_t nr, const char* fw, uint32_t now, size_t cap = 4096) {
+    std::vector<char> b(cap);
+    const size_t len = open_backup_json(n, rows, nr, fw, now, b.data(), cap);
+    if (len && (len >= cap || b[len] != 0 || strlen(b.data()) != len)) { s_fail++; printf("  FAIL: test bug, the export is not NUL-terminated at its length\n"); }
+    return std::string(b.data(), len);
+}
+
+static void test_export() {
+    printf("open backup export\n");
+    const std::string j = export_str(ex_net(), kRows, 2, "v2026121601", (uint32_t)kNow);
+    JsonDocument d;
+    CHECK(!j.empty() && !deserializeJson(d, j), "the export is JSON");
+    JsonObject m = d["metadata"];
+    CHECK(strcmp(m["format"] | "", "zigpy/open-coordinator-backup") == 0 && m["version"] == 1 && strcmp(m["source"] | "", "zhac@v2026121601") == 0,
+          "metadata: format, version 1, source zhac@<fw>");
+    struct tm t{};
+    const char* date = m["internal"]["date"] | "";
+    const char* end = strptime(date, "%Y-%m-%dT%H:%M:%S+00:00", &t);
+    CHECK(end && !*end && timegm(&t) == kNow, "internal.date parses back to the clock, as UTC");
+    CHECK(strcmp(date, "2025-12-17T09:50:30+00:00") == 0, "internal.date reads 2025-12-17T09:50:30+00:00");
+    CHECK(strcmp(d["coordinator_ieee"] | "", "00124b00abcdef12") == 0 && strcmp(d["pan_id"] | "", "1a6b") == 0 &&
+          strcmp(d["extended_pan_id"] | "", "dddddddd0000beef") == 0, "coordinator ieee and extended pan 16 digits, pan id 4, lower case");
+    CHECK(d["nwk_update_id"] == 0 && d["security_level"] == 5 && d["channel"] == 15 && d["channel_mask"].is<JsonArray>() &&
+          d["channel_mask"].size() == 1 && d["channel_mask"][0] == 15, "nwk_update_id 0, security level 5, channel, channel_mask [channel]");
+    JsonObject k = d["network_key"];
+    CHECK(strcmp(k["key"] | "", kKeyHex) == 0 && k["sequence_number"] == 0 && k["frame_counter"] == 123456, "network key in byte order, sequence 0, frame counter");
+    JsonArray dv = d["devices"];
+    CHECK(dv.size() == 2 && strcmp(dv[0]["ieee_address"] | "", "00158d0001234567") == 0 && strcmp(dv[0]["nwk_address"] | "", "c9e8") == 0 &&
+          strcmp(dv[1]["ieee_address"] | "", "00124b00deadbeef") == 0 && strcmp(dv[1]["nwk_address"] | "", "0001") == 0, "devices in order, 16 and 4 digits");
+    CHECK(dv[0]["is_child"].is<bool>() && dv[0]["is_child"] == false && dv[1]["is_child"] == false, "is_child is false");
+    CHECK(!dv[0].as<JsonObject>()["link_key"] && !d["devices"][1]["link_key"].is<JsonObject>() && j.find("link_key") == std::string::npos, "no link keys");
+    size_t keys = 0;
+    for (const char* at = j.c_str(); (at = strstr(at, kKeyHex)); at += 32) keys++;
+    CHECK(keys == 1, "the key appears once");
+
+    const Network hi = [] { Network n = ex_net(); n.nwk_fc = UINT32_MAX; n.channel = 26; return n; }();
+    JsonDocument dh;
+    CHECK(!deserializeJson(dh, export_str(hi, nullptr, 0, "x", 1)) && dh["network_key"]["frame_counter"] == UINT32_MAX && dh["channel"] == 26 &&
+          dh["devices"].is<JsonArray>() && dh["devices"].size() == 0, "frame counter 2^32-1, channel 26, no devices = []");
+    JsonDocument de;
+    CHECK(!deserializeJson(de, export_str(ex_net(), kRows, 2, "a\"b\\c\n\xd0\x96", 1)) && strcmp(de["metadata"]["source"] | "", "zhac@a\"b\\c\n\xd0\x96") == 0,
+          "a firmware text with quotes, backslash, newline, Cyrillic is escaped, the JSON stays valid");
+    JsonDocument dn;
+    CHECK(!deserializeJson(dn, export_str(ex_net(), nullptr, 0, nullptr, 1)) && strcmp(dn["metadata"]["source"] | "", "zhac@") == 0, "no firmware text: zhac@");
+}
+
+static void test_export_clock() {
+    printf("open backup export, clock\n");
+    JsonDocument d;
+    const std::string j = export_str(ex_net(), kRows, 2, "v1", 0);
+    CHECK(!deserializeJson(d, j), "an unset clock: still JSON");
+    CHECK(d["metadata"]["internal"].is<JsonObject>() && !d["metadata"]["internal"].as<JsonObject>()["date"] && j.find("\"date\"") == std::string::npos,
+          "an unset clock: no date, internal stays an object");
+    CHECK(d["devices"].size() == 2 && strcmp(d["network_key"]["key"] | "", kKeyHex) == 0, "an unset clock: the rest is whole");
+    JsonDocument e;
+    CHECK(!deserializeJson(e, export_str(ex_net(), kRows, 2, "v1", 1)) && strcmp(e["metadata"]["internal"]["date"] | "", "1970-01-01T00:00:01+00:00") == 0,
+          "one second past the epoch is a date");
+    JsonDocument f;
+    CHECK(!deserializeJson(f, export_str(ex_net(), kRows, 2, "v1", UINT32_MAX)) && strcmp(f["metadata"]["internal"]["date"] | "", "2106-02-07T06:28:15+00:00") == 0,
+          "2^32-1 is 2106-02-07T06:28:15+00:00");
+}
+
+// The export's network part, wrapped as import JSON v1, parses back to the same network.
+static void test_export_roundtrip() {
+    printf("open backup export, round trip\n");
+    const Network n = ex_net();
+    const std::string j = export_str(n, kRows, 2, "v2026121601", (uint32_t)kNow);
+    JsonDocument d;
+    if (deserializeJson(d, j)) { s_fail++; printf("  FAIL: test bug, the export is not JSON\n"); return; }
+    struct tm t{};
+    strptime(d["metadata"]["internal"]["date"] | "", "%Y-%m-%dT%H:%M:%S+00:00", &t);
+    JsonDocument w;
+    w["format"] = "zhac-network-import";
+    w["version"] = 1;
+    w["source"] = "zhac";
+    w["created"] = (uint32_t)timegm(&t);
+    JsonObject jn = w["network"].to<JsonObject>();
+    jn["coordinator_ieee"] = d["coordinator_ieee"];
+    jn["pan_id"] = d["pan_id"];
+    jn["extended_pan_id"] = d["extended_pan_id"];
+    jn["channel"] = d["channel"];
+    jn["network_key"] = d["network_key"]["key"];
+    jn["network_key_seq"] = d["network_key"]["sequence_number"];
+    jn["nwk_frame_counter"] = d["network_key"]["frame_counter"];
+    JsonArray jd = w["devices"].to<JsonArray>();
+    for (JsonObject e : d["devices"].as<JsonArray>()) {
+        JsonObject x = jd.add<JsonObject>();
+        x["ieee"] = e["ieee_address"];
+        x["nwk"] = e["nwk_address"];
+        x["type"] = "end_device";
+    }
+    std::string imp;
+    serializeJson(w, imp);
+    Run r(imp);
+    CHECK(r.err == Err::None && strcmp(r.plan.source, "zhac") == 0, "the wrapped export is a valid import");
+    const Network& g = r.plan.net;
+    CHECK(g.coordinator_ieee == n.coordinator_ieee && g.pan_id == n.pan_id && g.ext_pan == n.ext_pan && g.channel == n.channel &&
+          memcmp(g.key, n.key, 16) == 0 && g.key_seq == n.key_seq && g.nwk_fc == n.nwk_fc && g.created == (uint32_t)kNow,
+          "the same network back: addresses, channel, key, key seq, frame counter, date");
+    CHECK(r.plan.n_devices == 2 && r.plan.devices[0].ieee == kRows[0].ieee && r.plan.devices[0].nwk == kRows[0].nwk &&
+          r.plan.devices[1].ieee == kRows[1].ieee && r.plan.devices[1].nwk == kRows[1].nwk, "the same devices back");
+    ZapDevice z;
+    to_record(r.plan.devices[0], &z);
+    CHECK(z.interview_state == (uint8_t)InterviewState::NONE && z.configure_state == (uint8_t)ConfigureState::PENDING,
+          "an exported device has no details: it is interviewed again");
+}
+
+static void test_export_buffer() {
+    printf("open backup export, buffer\n");
+    const std::string full = export_str(ex_net(), kRows, 2, "v2026121601", (uint32_t)kNow);
+    const size_t len = full.size();
+    CHECK(len > 0 && len < 600, "the full export fits well under 600 bytes for two devices");
+    // Heap buffers of exactly `cap` bytes: ASan catches any write past them.
+    bool zero = true, whole = true, wiped = true;
+    for (size_t cap = 0; cap <= len + 1; cap++) {
+        std::vector<char> b(cap ? cap : 1, 0x55);
+        const size_t got = open_backup_json(ex_net(), kRows, 2, "v2026121601", (uint32_t)kNow, cap ? b.data() : nullptr, cap);
+        if (cap < len + 1) {
+            zero = zero && got == 0;
+            if (cap) wiped = wiped && b[0] == 0 && !contains(b.data(), cap, "0001020304", 10);   // no half-written key behind
+        } else {
+            whole = whole && got == len && memcmp(b.data(), full.data(), len) == 0 && b[len] == 0;
+        }
+    }
+    CHECK(zero, "every buffer smaller than the export + NUL: 0, never cut JSON");
+    CHECK(wiped, "a failed export leaves an empty string and no piece of the key");
+    CHECK(whole, "a buffer of exactly length + 1 holds the whole export");
+    char one[8];
+    CHECK(open_backup_json(ex_net(), nullptr, 1, "v1", 0, one, sizeof one) == 0 && open_backup_json(ex_net(), kRows, 2, "v1", 0, nullptr, 100) == 0,
+          "rows missing for n_rows > 0, or no buffer: 0");
+
+    // The size bound the caller allocates by: the widest values, 32 characters of firmware text.
+    Network n = ex_net();
+    n.nwk_fc = UINT32_MAX;
+    n.channel = 26;
+    const char* fw32 = "0123456789abcdef0123456789abcdef";
+    ExportRow many[200];
+    for (size_t i = 0; i < 200; i++) many[i] = {0xfffffffffffffffeull - i, (uint16_t)(0xfff7 - i)};
+    bool bound = true;
+    for (size_t nr : {(size_t)0, (size_t)1, (size_t)200}) {
+        const size_t l = export_str(n, many, nr, fw32, UINT32_MAX, 32768).size();
+        bound = bound && l > 0 && l + 1 <= kExportBase + nr * kExportPerDevice;
+        printf("        %zu devices: %zu bytes (bound %zu)\n", nr, l, kExportBase + nr * kExportPerDevice);
+    }
+    CHECK(bound, "kExportBase + n * kExportPerDevice bounds the widest export");
+}
+
 int main() {
     test_parse();
     test_refusals();
@@ -395,6 +557,10 @@ int main() {
     test_no_key_leak();
     test_record();
     test_frame_counter();
+    test_export();
+    test_export_clock();
+    test_export_roundtrip();
+    test_export_buffer();
     printf("%s (%d failed)\n", s_fail ? "FAILED" : "all ok", s_fail);
     return s_fail;
 }

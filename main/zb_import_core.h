@@ -3,11 +3,12 @@
 //
 // Network import (R2): move a Zigbee2MQTT / ZHA network onto this hub without re-pairing. The browser turns the other
 // system's files into one normalised "ZHAC network import v1" JSON; this is the hub's pure side of it: parse and
-// validate that JSON, build the preview reply, turn the devices into ZapDevice records. No IDF, no FreeRTOS: host
-// check test/host/zb_import/. Plan: extra/docs/superpowers/plans/2026-12-17-r2-network-import.md.
+// validate that JSON, build the preview reply, turn the devices into ZapDevice records, and write the hub's own
+// network as an open coordinator backup (the way out). No IDF, no FreeRTOS: host check test/host/zb_import/. Plan:
+// extra/docs/superpowers/plans/2026-12-17-r2-network-import.md.
 //
 // The network key is a secret. It is read into Network::key and nowhere else: never logged, never in the preview,
-// never in an error text (err_text takes no input).
+// never in an error text (err_text takes no input). The one place it is written out is open_backup_json (the export).
 #pragma once
 
 #include <cstddef>
@@ -89,5 +90,25 @@ void to_record(const Device& d, ZapDevice* out);
 
 // The NWK frame counter the imported network must start from: backup::fc_target(n.nwk_fc, n.created, now, fc_now).
 uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now);
+
+// One device of the running network for the export: what the hub's records hold, nothing else.
+struct ExportRow { uint64_t ieee; uint16_t nwk; };
+
+// The widest open_backup_json output is kExportBase + n_rows * kExportPerDevice bytes with the NUL (a firmware text of
+// up to 32 plain characters; each added escape costs the text more): size the buffer with it.
+constexpr size_t kExportBase = 450, kExportPerDevice = 80;
+
+// The running network as a zigpy "open coordinator backup" v1 (what zigpy and ZHA restore, and what the SPA turns
+// into an import), NUL-terminated, and its length; 0 when it does not fit `cap` (never cut JSON) or `rows` is null
+// with n_rows > 0. A failed call leaves an empty string, not a piece of the key.
+//   {"metadata":{"format":"zigpy/open-coordinator-backup","version":1,"source":"zhac@<fw>","internal":{"date":"..."}},
+//    "coordinator_ieee","pan_id","extended_pan_id","nwk_update_id":0,"security_level":5,"channel","channel_mask":[channel],
+//    "network_key":{"key","sequence_number":0,"frame_counter"},"devices":[{"nwk_address","ieee_address","is_child":false}]}
+// Hex is lower case, in the digits parse() reads: IEEE and extended PAN 16, PAN id and NWK 4, key 32 in byte order.
+// `fw` is the firmware version text (escaped; null = empty). `now` is epoch seconds, 0 = the clock is not set: then
+// "internal" is an empty object (no date). n.nwk_fc is the frame counter to write (the caller passes the live one);
+// n.key_seq and n.created are not used. The rows go out as given, in order; no link keys. THE ONLY OUTPUT THAT HOLDS
+// THE NETWORK KEY: never log it, never keep the buffer longer than the reply.
+size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, const char* fw, uint32_t now, char* out, size_t cap);
 
 }  // namespace zbimport
