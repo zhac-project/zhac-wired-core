@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The hub's API contract (R5, ruling D2): read the firmware sources as they are and write api/api.json.
+
+    python3 tools/api_contract.py --write       regenerate api/api.json (prints one summary line)
+
+The file lists the REST routes (method, path, auth), the WS commands and the pushes (name, reach), each with the
+build condition it depends on. Python standard library only. The scanner FAILS CLOSED: every registration call,
+emitter call and strcmp(cmd, ...) it meets is either attributed or a ContractError that names file:line. When a new
+registration style makes it fail, teach it that style here (and in test/host/api_contract/), never loosen a rule.
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import json
+import re
+import sys
+from pathlib import Path
+
+# ---- What the scanner knows: extend these when the firmware gains a new way to register or emit ----------------------
+# Functions that register an httpd URI handler, and the auth the route gets: auth_register_uri wraps the handler in the
+# sign-in gate (token); a raw httpd_register_uri_handler is open (public; /ws signs in with its first frame).
+REGISTER = {"auth_register_uri": "token", "httpd_register_uri_handler": "public"}
+WRAPPERS = {"auth_register_uri"}             # its body registers on the caller's behalf: not a route
+# Functions whose first argument is a push's name, and who hears it: the browsers on the hub (local), the hub's remote
+# link (cloud), or both. ws_server_broadcast sends a ready frame to the browsers: it names no push.
+EMITTERS = {"push_event": "both", "ws_push": "both", "remote_client_publish_event": "cloud",
+            "on_netmap_event": "local", "ws_server_broadcast": "local"}
+# An emitter that exists in one file only (a local wrapper that forwards to a shared one), keyed by the file's name.
+FILE_EMITTERS = {"main/ota_update.cpp": {"event": "both"},                          # forwards to ws_push
+                 "components/esp_zigbee_backend/esp_zb_netmap.cpp": {"emit": "local"}}  # to on_netmap_event
+# Raw ws_server_broadcast calls allowed outside an emitter, per file: the legacy {"type":"log"} frame is not an event.
+RAW_FRAMES = {"main/log_ring.cpp": 1}
+DISPATCH = ("main/ws_bridge.cpp", "dispatch_envelope")   # the WS command chain: file, function
+ROW_URI, ROW_METHOD = {"uri"}, {"m", "method"}           # the fields of a route table's row struct that hold them
+COMPONENTS_NAME = "zhac-components/components/"           # how a file under --components is named
+LIMIT_HEADER = "ws_server/include/ws_server.h"            # under --components: WS_SERVER_MAX_URI_HANDLERS = <n>
+VERSION_HEADER = "main/api_version.h"                     # under --root
+
+HTTP = r"HTTP_(GET|POST|PUT|DELETE|PATCH)"
+LIT = re.compile(r'"([^"\\]*)"')
+IDENT = re.compile(r"[A-Za-z_]\w*")
+DIRECTIVE = re.compile(r"\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)")
+# the text before NAME( on its line: "static void ", "esp_err_t ", "Foo& " -- a definition or declaration, not a call.
+# A single "&" only: "ok && NAME(" and a label "case X: NAME(" are calls.
+DEF_BEFORE = re.compile(r"(?:^|[\s(,])(?!(?:return|else|case|do)\b)[A-Za-z_](?:\w|::|[<>])*(?:[\s*]+|[\s*]*&[\s*]*)$")
+BRACKET = re.compile(r"[()\[\]{},]")
+PAIR = {"(": ")", "[": "]", "{": "}"}
+RAW_PREFIX = re.compile(r"(?<!\w)(?:u8|u|U|L)?R$")
+OPENER = re.compile(r'//|/\*|"|\'')
+STRING = re.compile(r'"(?:[^"\\\n]|\\[\s\S])*"')
+CHAR = re.compile(r"'(?:[^'\\\n]|\\[\s\S])*'")
+STRCMP = re.compile(r"(?<!\w)strcmp\s*\(")
+
+
+class ContractError(Exception):
+    """The sources hold something the scanner cannot attribute: one line per problem, sorted, "<file>:<line>: <what>"
+    (or "<file>: <what>" for a whole-file problem)."""
+
+
+class _Bad(Exception):
+    """Inside one file: (line, what). The caller adds the file's name."""
+
+    def __init__(self, line: int, what: str):
+        super().__init__(what)
+        self.line, self.what = line, what
+
+
+# ---- Text -----------------------------------------------------------------------------------------------------------
+def _blank(seg: str) -> str:
+    return re.sub(r"[^\n]", " ", seg)
+
+
+def strip(text: str) -> tuple[str, str]:
+    """(code, bare), both as long as text and with its line breaks. Comments become spaces in both; the contents of
+    string and char literals become spaces in bare only (the quotes stay). A raw string literal is an error."""
+    code: list[str] = []
+    bare: list[str] = []
+    i = 0
+    while True:
+        m = OPENER.search(text, i)
+        if not m:
+            code.append(text[i:])
+            bare.append(text[i:])
+            break
+        code.append(text[i:m.start()])
+        bare.append(text[i:m.start()])
+        s, kind = m.start(), m.group()
+        line = text.count("\n", 0, s) + 1
+        if kind == "//":
+            j = m.end()
+            while True:                                   # a backslash before the line break continues the comment
+                k = text.find("\n", j)
+                if k < 0:
+                    k = len(text)
+                elif text[k - 1] == "\\":
+                    j = k + 1
+                    continue
+                break
+            end = k
+            code.append(_blank(text[s:end]))
+            bare.append(_blank(text[s:end]))
+        elif kind == "/*":
+            k = text.find("*/", m.end())
+            if k < 0:
+                raise _Bad(line, "a /* comment is never closed")
+            end = k + 2
+            code.append(_blank(text[s:end]))
+            bare.append(_blank(text[s:end]))
+        else:
+            if kind == '"' and RAW_PREFIX.search(text[max(0, s - 3):s]):
+                raise _Bad(line, "a raw string literal (R\"...\"): the scanner does not read those")
+            if kind == "'":
+                k = s
+                while k > 0 and (text[k - 1].isalnum() or text[k - 1] in "_'"):
+                    k -= 1
+                if text[k:s][:1].isdigit():               # a digit separator (1'000), not a char literal
+                    code.append("'")
+                    bare.append("'")
+                    i = m.end()
+                    continue
+            lit = (STRING if kind == '"' else CHAR).match(text, s)
+            if not lit:
+                raise _Bad(line, "a string or char literal is not closed on its line")
+            end = lit.end()
+            code.append(lit.group())
+            bare.append(kind + _blank(lit.group()[1:-1]) + kind)
+        i = end
+    return "".join(code), "".join(bare)
+
+
+def neg(c: str) -> str:
+    """The condition of the opposite branch."""
+    if re.fullmatch(r"!\w+", c):
+        return c[1:]
+    if re.fullmatch(r"\w+", c):
+        return "!" + c
+    return "!(" + c + ")"
+
+
+def conditions(code: str) -> list[str | None]:
+    """cond[line] (1-based) = the preprocessor condition the line sits under, outer to inner, or None."""
+    stack: list[tuple[list[str], str | None]] = []   # per open #if: (conditions of its earlier branches, this branch's)
+    out: list[str | None] = [None]
+    for no, text in enumerate(code.split("\n"), 1):
+        m = DIRECTIVE.fullmatch(text)
+        if not m:
+            parts = [x for earlier, cur in stack for x in [neg(e) for e in earlier] + ([cur] if cur is not None else [])]
+            out.append(" && ".join(parts) or None)
+            continue
+        out.append(None)
+        kind, arg = m.group(1), " ".join(m.group(2).split())
+        if kind in ("if", "ifdef", "ifndef", "elif") and (not arg or arg.endswith("\\")):
+            raise _Bad(no, f"#{kind} with no condition, or one continued on the next line")
+        if kind == "if" or kind == "ifdef":
+            stack.append(([], arg))
+        elif kind == "ifndef":
+            stack.append(([], neg(arg)))
+        elif not stack:
+            raise _Bad(no, f"#{kind} without an #if")
+        elif kind == "endif":
+            stack.pop()
+        else:                                           # elif / else: the branch just left joins the earlier ones
+            earlier, cur = stack[-1]
+            if cur is None:
+                raise _Bad(no, f"#{kind} after #else")
+            stack[-1] = (earlier + [cur], arg if kind == "elif" else None)
+    if stack:
+        raise _Bad(len(out) - 1, "an #if is never closed")
+    return out
+
+
+class Src:
+    """One source file: code and bare (see strip), and the condition of each line."""
+
+    def __init__(self, name: str, text: str):
+        self.name = name
+        self.code, self.bare = strip(text)
+        self.cond = conditions(self.code)
+        self.nl = [m.start() for m in re.finditer("\n", self.code)]
+
+    def line(self, off: int) -> int:
+        return bisect.bisect_left(self.nl, off) + 1
+
+    def walk(self, i: int) -> tuple[int, list[int]]:
+        """bare[i] opens a bracket: (the index of its closing bracket, the indices of its commas at depth 1)."""
+        stack: list[str] = []
+        commas: list[int] = []
+        for m in BRACKET.finditer(self.bare, i):
+            c = m.group()
+            if c in PAIR:
+                stack.append(PAIR[c])
+            elif c == ",":
+                if len(stack) == 1:
+                    commas.append(m.start())
+            elif not stack or stack.pop() != c:
+                raise _Bad(self.line(m.start()), "brackets do not match here (a branch of an #if that changes them?)")
+            elif not stack:
+                return m.start(), commas
+        raise _Bad(self.line(i), "a bracket is never closed")
+
+    def args(self, i: int) -> tuple[list[str], int]:
+        """The arguments of the call whose "(" is at bare[i], as stripped code text; and the index of its ")"."""
+        close, commas = self.walk(i)
+        edges = [i] + commas + [close]
+        return [self.code[a + 1:b].strip() for a, b in zip(edges, edges[1:])], close
+
+    def stmt_end(self, i: int) -> int:
+        """The ";" that ends the statement running through bare[i:] (brackets balanced), or the end of the text."""
+        depth = 0
+        for m in re.finditer(r"[;()\[\]{}]", self.bare[i:]):
+            c = m.group()
+            if c == ";" and depth == 0:
+                return i + m.start()
+            depth += 1 if c in PAIR else -1
+            if depth < 0:
+                return i + m.start()
+        return len(self.bare)
+
+
+class Occ:
+    """One NAME( in a file: where, and whether it defines (or declares) NAME or calls it."""
+
+    def __init__(self, src: Src, m: re.Match):
+        self.name, self.off, self.open = m.group(1), m.start(1), m.end() - 1
+        before = src.bare[src.bare.rfind("\n", 0, self.off) + 1:self.off]
+        self.is_def = bool(DEF_BEFORE.search(before))
+        self.args, close = src.args(self.open)
+        self.body: tuple[int, int] | None = None
+        if self.is_def:
+            tail = re.compile(r"\s*(?:(?:const|noexcept|override|final)\b\s*)*").match(src.bare, close + 1)
+            if tail and src.bare.startswith("{", tail.end()):
+                self.body = (tail.end(), src.walk(tail.end())[0])
+
+    def inside(self, bodies: list[tuple[int, int]]) -> bool:
+        return any(a < self.off < b for a, b in bodies)
+
+
+# ---- One file -------------------------------------------------------------------------------------------------------
+def _cond_and(*conds: str | None) -> str | None:
+    seen: list[str] = []
+    for c in conds:
+        if c and c not in seen:
+            seen.append(c)
+    return " && ".join(seen) or None
+
+
+def _value(kind: str, text: str, loop) -> tuple | None:
+    """A uri or method value: ("lit", s), ("row", table, end of the loop) or None (unknown)."""
+    if kind == "uri":
+        m = LIT.fullmatch(text)
+    else:
+        m = re.fullmatch(HTTP, text)
+    if m:
+        return ("lit", m.group(1))
+    m = re.fullmatch(r"(\w+)\.(\w+)", text)
+    if m and loop and m.group(1) == loop[0] and m.group(2) in (ROW_URI if kind == "uri" else ROW_METHOD):
+        return ("row", loop[1], loop[2])
+    return None
+
+
+def _table(src: Src, name: str, call: Occ, bad: list) -> list[tuple[str, str, int]] | None:
+    """The rows (method, path, line) of `name[] = { {"/path", HTTP_X, handler}, ... }`; every { must be such a row."""
+    m = re.search(r"(?<!\w)" + re.escape(name) + r"\s*\[\s*\]\s*=\s*\{", src.bare)
+    if not m:
+        bad.append((src.line(call.off), f"{call.name}: the route table {name} is not in this file"))
+        return None
+    end = src.walk(m.end() - 1)[0]
+    rows, i = [], m.end()
+    while i < end:
+        c = src.bare[i]
+        if c.isspace() or c == ",":
+            i += 1
+        elif c == "#":                                  # #if lines between rows: each row has its own line's condition
+            nl = src.bare.find("\n", i)
+            i = nl if nl >= 0 else end
+        elif c == "{":
+            j = src.walk(i)[0]
+            row = re.fullmatch(r'\{\s*"([^"\\]*)"\s*,\s*' + HTTP + r'\s*,\s*[\w:&]+\s*\}', src.code[i:j + 1])
+            if not row:
+                bad.append((src.line(i), f"a row of {name} is not {{\"<path>\", HTTP_<METHOD>, <handler>}}"))
+                return None
+            rows.append((row.group(2), row.group(1), src.line(i)))
+            i = j + 1
+        else:
+            bad.append((src.line(i), f"{name} holds something other than rows"))
+            return None
+    return rows
+
+
+def scan_rest(src: Src, calls: list[Occ], wrappers: list[tuple[int, int]], bad: list) -> list[dict]:
+    events: list[tuple[int, str, object]] = []
+    for m in re.finditer(r"(?<!\w)httpd_uri_t\s+(\w+)\s*(?=[{=;])", src.bare):
+        events.append((m.start(), "decl", m))
+    for m in re.finditer(r"(?<![\w.])(\w+)\.(uri|method)\s*=(?!=)", src.bare):
+        events.append((m.start(), "set", m))
+    for m in re.finditer(r"(?<!\w)for\s*\(([^;()]*?)(\w+)\s*:\s*(\w+)\s*\)", src.bare):
+        events.append((m.start(), "for", m))
+    for c in calls:
+        if c.name in REGISTER and not c.is_def and not c.inside(wrappers):
+            events.append((c.off, "call", c))
+    events.sort(key=lambda e: e[0])
+    declared: dict[str, dict] = {}
+    loop = None
+    routes: list[dict] = []
+    for off, kind, x in events:
+        if kind == "for":
+            after = re.compile(r"\s*").match(src.bare, x.end()).end()
+            end = src.walk(after)[0] if src.bare.startswith("{", after) else src.stmt_end(after)
+            loop = (x.group(2), x.group(3), end)
+        elif kind == "decl":
+            v = declared[x.group(1)] = {"uri": None, "method": None}
+            init = re.compile(r"\s*=\s*\{").match(src.bare, x.end())
+            if init:                                    # {.uri = "/ws", .method = HTTP_GET, ...}
+                for text in src.args(init.end() - 1)[0]:
+                    d = re.fullmatch(r"\.(uri|method)\s*=\s*([\s\S]+)", text)
+                    if d:
+                        v[d.group(1)] = _value(d.group(1), d.group(2).strip(), None)
+        elif kind == "set":
+            if x.group(1) in declared:
+                text = src.code[x.end():src.stmt_end(x.end())].strip()
+                declared[x.group(1)][x.group(2)] = _value(x.group(2), text, loop)
+        else:
+            routes += _register(src, x, declared, bad)
+    return routes
+
+
+def _register(src: Src, call: Occ, declared: dict, bad: list) -> list[dict]:
+    line = src.line(call.off)
+    arg = re.fullmatch(r"&\s*(\w+)", call.args[1]) if len(call.args) == 2 else None
+    if not arg:
+        bad.append((line, f"{call.name}: the second argument is not &<an httpd_uri_t variable>"))
+        return []
+    if arg.group(1) not in declared:
+        bad.append((line, f"{call.name}: {arg.group(1)} is not an httpd_uri_t declared in this file"))
+        return []
+    v, auth, cond = declared[arg.group(1)], REGISTER[call.name], src.cond[line]
+    for field in ("uri", "method"):
+        if v[field] is None:
+            bad.append((line, f"{call.name}: the {field} of {arg.group(1)} is not a literal, an HTTP_ constant or a table row"))
+            return []
+    if v["uri"][0] == "lit" and v["method"][0] == "lit":
+        return [dict(method=v["method"][1], path=v["uri"][1], auth=auth, cond=cond, file=src.name, line=line)]
+    if v["uri"][0] == "row" and v["method"][0] == "row" and v["uri"][1:] == v["method"][1:] and call.off < v["uri"][2]:
+        rows = _table(src, v["uri"][1], call, bad)
+        return [dict(method=m, path=p, auth=auth, cond=_cond_and(cond, src.cond[ln]), file=src.name, line=line)
+                for m, p, ln in rows or []]
+    bad.append((line, f"{call.name}: the uri and method of {arg.group(1)} are not both literals or both from one table loop"))
+    return []
+
+
+def scan_pushes(src: Src, calls: list[Occ], bodies: list[tuple[int, int]], bad: list) -> list[dict]:
+    reach = {**EMITTERS, **FILE_EMITTERS.get(src.name, {})}
+    pushes: list[dict] = []
+    raw: list[Occ] = []
+    for c in calls:
+        if c.name not in reach or c.is_def:
+            continue
+        line = src.line(c.off)
+        first = c.args[0]
+        if c.name == "ws_server_broadcast":             # a ready frame: it names no push
+            if not c.inside(bodies):
+                raw.append(c)
+            continue
+        names = [first[1:-1]] if LIT.fullmatch(first) else None
+        t = re.fullmatch(r'[^"?]+\?\s*"([^"\\]*)"\s*:\s*"([^"\\]*)"', first)
+        if t:
+            names = [t.group(1), t.group(2)]
+        if names is None:
+            if not c.inside(bodies):
+                bad.append((line, f"{c.name}: the name of the push is not a string literal (nor a ternary of two)"))
+            continue
+        pushes += [dict(name=n, reach=reach[c.name], cond=src.cond[line], file=src.name, line=line) for n in names]
+    for c in raw[RAW_FRAMES.get(src.name, 0):][:1]:
+        bad.append((src.line(c.off), "ws_server_broadcast outside an emitter: a raw frame the contract does not name "
+                                     f"(RAW_FRAMES allows {RAW_FRAMES.get(src.name, 0)} in this file)"))
+    return pushes
+
+
+def scan_commands(src: Src, bodies: list[tuple[int, int]], bad: list) -> list[dict]:
+    cmds: list[dict] = []
+    guards: list[tuple[int, str, tuple[int, int]]] = []
+    for body in bodies:
+        for m in STRCMP.finditer(src.bare, body[0], body[1]):
+            args, _ = src.args(m.end() - 1)
+            if len(args) != 2 or args[0] != "cmd":
+                continue
+            line = src.line(m.start())
+            if LIT.fullmatch(args[1]):
+                cmds.append(dict(name=args[1][1:-1], cond=src.cond[line], file=src.name, line=line))
+            elif IDENT.fullmatch(args[1]):
+                guards.append((line, args[1], body))
+            else:
+                bad.append((line, "strcmp(cmd, ...) with something other than a string literal or a guard variable"))
+    names = {c["name"] for c in cmds}
+    for line, var, body in guards:
+        text = src.bare[body[0]:body[1]]
+        loop = re.search(r"for\s*\(\s*const\s+char\s*\*\s*" + var + r"\s*:\s*(\w+)\s*\)", text)
+        arr = loop and re.search(r"(?<!\w)" + loop.group(1) + r"\s*\[\s*\]\s*=\s*\{", text)
+        if not arr:
+            bad.append((line, f"strcmp(cmd, {var}): {var} is not the loop variable of a `for (const char* {var} : <array>)` over an array"))
+            continue
+        items = src.args(body[0] + arr.end() - 1)[0]
+        for item in [i for i in items if i]:
+            if not LIT.fullmatch(item):
+                bad.append((line, f"the guard {loop.group(1)} holds something other than string literals"))
+            elif item[1:-1] not in names:
+                bad.append((line, f"the guard {loop.group(1)} names {item}, which {DISPATCH[1]} does not dispatch"))
+    return cmds
+
+
+def scan_file(src: Src, bad: list) -> tuple[list[dict], list[dict], list[dict]]:
+    watched = set(REGISTER) | set(EMITTERS) | set(FILE_EMITTERS.get(src.name, {}))
+    if src.name == DISPATCH[0]:
+        watched.add(DISPATCH[1])
+    pattern = re.compile(r"(?<!\w)(" + "|".join(sorted(watched)) + r")\s*\(")
+    occs = [Occ(src, m) for m in pattern.finditer(src.bare)]
+
+    def defs(names):
+        return [o.body for o in occs if o.is_def and o.body and o.name in names]
+
+    emitters = set(EMITTERS) | set(FILE_EMITTERS.get(src.name, {}))
+    rest = scan_rest(src, occs, defs(WRAPPERS), bad)
+    pushes = scan_pushes(src, occs, defs(emitters), bad)
+    cmds: list[dict] = []
+    if src.name == DISPATCH[0]:
+        bodies = defs({DISPATCH[1]})
+        if not bodies:
+            bad.append((0, f"no definition of {DISPATCH[1]}"))
+        else:
+            cmds = scan_commands(src, bodies, bad)
+            if not cmds:
+                bad.append((0, f"no strcmp(cmd, \"...\") command in {DISPATCH[1]}"))
+    return rest, cmds, pushes
+
+
+# ---- The tree -------------------------------------------------------------------------------------------------------
+def _sources(root: Path, components: Path) -> list[tuple[str, Path]]:
+    out = []
+    for base, prefix, names in ((root, "", ("main", "components")), (components, COMPONENTS_NAME, (".",))):
+        for sub in names:
+            for p in (base / sub).rglob("*") if (base / sub).is_dir() else []:
+                rel = p.relative_to(base)
+                if p.suffix in (".c", ".cpp") and p.is_file() and "test" not in rel.parent.parts:
+                    out.append((prefix + rel.as_posix(), p))
+    return sorted(out)
+
+
+def _merge_cond(conds: list[str | None]) -> str | None:
+    if None in conds:
+        return None
+    seen = set(conds)
+    return None if any(neg(c) in seen for c in seen) else " || ".join(sorted(seen))  # type: ignore[arg-type]
+
+
+def _version(root: Path, bad: list) -> str:
+    try:
+        text = strip((root / VERSION_HEADER).read_text(encoding="utf-8", errors="replace"))[0]
+    except (OSError, _Bad) as e:
+        bad.append((VERSION_HEADER, 0, f"cannot read the API version: {e}"))
+        return ""
+    got = dict(re.findall(r"^#define ZHAC_API_VERSION_(MAJOR|MINOR) (\d+)[ \t]*$", text, re.M))
+    for k in ("MAJOR", "MINOR"):
+        if k not in got:
+            bad.append((VERSION_HEADER, 0, f"no `#define ZHAC_API_VERSION_{k} <digits>` line"))
+    return f"{got.get('MAJOR')}.{got.get('MINOR')}"
+
+
+def _limit(components: Path, bad: list) -> int:
+    name = COMPONENTS_NAME + LIMIT_HEADER
+    try:
+        text = strip((components / LIMIT_HEADER).read_text(encoding="utf-8", errors="replace"))[0]
+    except (OSError, _Bad) as e:
+        bad.append((name, 0, f"cannot read the URI-handler limit: {e}"))
+        return 0
+    m = re.search(r"\bWS_SERVER_MAX_URI_HANDLERS\s*=\s*(\d+)", text)
+    if not m:
+        bad.append((name, 0, "no `WS_SERVER_MAX_URI_HANDLERS = <n>`"))
+    return int(m.group(1)) if m else 0
+
+
+def _scan(root: Path, components: Path) -> tuple[dict, int]:
+    root, components = Path(root), Path(components)
+    bad: list[tuple[str, int, str]] = []
+    if not components.is_dir():
+        raise ContractError(f"{components}: no such directory (the zhac-components checkout: pass --components DIR)")
+    rest: list[dict] = []
+    cmds: list[dict] = []
+    pushes: list[dict] = []
+    for name, path in _sources(root, components):
+        problems: list[tuple[int, str]] = []
+        try:
+            found = scan_file(Src(name, path.read_text(encoding="utf-8", errors="replace")), problems)
+        except _Bad as e:
+            problems.append((e.line, e.what))
+            found = ([], [], [])
+        bad += [(name, line, what) for line, what in problems]
+        for acc, got in zip((rest, cmds, pushes), found):
+            acc += got
+    version = _version(root, bad)
+    limit = _limit(components, bad)
+
+    routes: dict[tuple[str, str], dict] = {}
+    for r in rest:
+        e = routes.setdefault((r["method"], r["path"]), dict(r, conds=[]))
+        if e["auth"] != r["auth"]:
+            bad.append((r["file"], r["line"], f"{r['method']} {r['path']} is {r['auth']} here and {e['auth']} at {e['file']}:{e['line']}"))
+        e["conds"].append(r["cond"])
+    out_rest = []
+    for k in sorted(routes, key=lambda k: (k[1], k[0])):
+        e = routes[k]
+        out_rest.append({"method": k[0], "path": k[1], "auth": e["auth"], **_if(_merge_cond(e["conds"]))})
+    if limit and len(out_rest) > limit:
+        bad.append((COMPONENTS_NAME + LIMIT_HEADER, 0,
+                    f"{len(out_rest)} REST routes need URI handlers, WS_SERVER_MAX_URI_HANDLERS is {limit}: raise it"))
+
+    names: dict[str, list] = {}
+    for c in cmds:
+        names.setdefault(c["name"], []).append(c["cond"])
+    out_cmds = [{"name": n, **_if(_merge_cond(names[n]))} for n in sorted(names)]
+
+    pn: dict[str, tuple[set, list]] = {}
+    for p in pushes:
+        aud, conds = pn.setdefault(p["name"], (set(), []))
+        aud |= {"local", "cloud"} if p["reach"] == "both" else {p["reach"]}
+        conds.append(p["cond"])
+    out_pushes = [{"name": n, "reach": "both" if len(pn[n][0]) == 2 else next(iter(pn[n][0])), **_if(_merge_cond(pn[n][1]))}
+                  for n in sorted(pn)]
+
+    if bad:
+        raise ContractError("\n".join(f"{f}:{ln}: {w}" if ln else f"{f}: {w}" for f, ln, w in sorted(set(bad))))
+    return {"api_version": version, "rest": out_rest, "ws_commands": out_cmds, "pushes": out_pushes}, limit
+
+
+def _if(cond: str | None) -> dict:
+    return {"if": cond} if cond else {}
+
+
+def scan(root: Path, components: Path) -> dict:
+    """{"api_version", "rest", "ws_commands", "pushes"}, each list sorted; ContractError for what it cannot attribute."""
+    return _scan(root, components)[0]
+
+
+def render(doc: dict) -> str:
+    """The exact bytes of api/api.json: one entry per line, two-space indent, a final newline."""
+    def block(key: str) -> str:
+        rows = [f"    {json.dumps(e, ensure_ascii=False)}" for e in doc[key]]
+        return f'  "{key}": [\n' + "".join(r + ("," if n < len(rows) - 1 else "") + "\n" for n, r in enumerate(rows)) + "  ]"
+    parts = [f'  "api_version": {json.dumps(doc["api_version"])}'] + [block(k) for k in ("rest", "ws_commands", "pushes")]
+    return "{\n" + ",\n".join(parts) + "\n}\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    here = Path(__file__).resolve().parent.parent
+    ap = argparse.ArgumentParser(prog="api_contract.py", description="The hub's API contract: api/api.json from the sources.")
+    ap.add_argument("--root", type=Path, default=here, help="the zhac-wired-core checkout (default: this script's repo)")
+    ap.add_argument("--components", type=Path, help="the zhac-components/components directory (default: <root>/../zhac-components/components)")
+    ap.add_argument("--write", action="store_true", help="write <root>/api/api.json")
+    args = ap.parse_args(argv)
+    if not args.write:
+        ap.print_usage(sys.stderr)
+        return 2
+    components = args.components or args.root.parent / "zhac-components" / "components"
+    try:
+        doc, limit = _scan(args.root, components)
+    except ContractError as e:
+        print(e, file=sys.stderr)
+        return 1
+    (args.root / "api").mkdir(exist_ok=True)
+    (args.root / "api" / "api.json").write_bytes(render(doc).encode("utf-8"))
+    print(f"api/api.json: REST routes {len(doc['rest'])} (URI handlers {len(doc['rest'])} of {limit}), "
+          f"WS commands {len(doc['ws_commands'])}, pushes {len(doc['pushes'])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
