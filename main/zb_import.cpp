@@ -10,7 +10,8 @@
 //   GET  /api/network/backup?confirm=1  this hub's network as a zigpy open coordinator backup: THE KEY IN CLEAR
 //
 // Refusals: 400 {"error":"<err_text>"}; 409 {"error":"take a full backup first"} unless a full backup went out in the
-// last 30 minutes or the hub has no Zigbee devices (plan ruling 3). Both bodies carry the network key's hex: read
+// last 30 minutes or the hub has no Zigbee devices (plan ruling 3); 409 {"error":"on_trial"} while a firmware update is
+// on trial (a restart could boot the previous image). Both bodies carry the network key's hex: read
 // into PSRAM and wiped once parsed, as is every copy of the key here. They run on the web server's task, the apply
 // for seconds (it rewrites every device record), as the full backup does.
 #include "zb_import.h"
@@ -33,6 +34,7 @@
 #include "http_body.h"
 #include "log_cloud.h"
 #include "nvs.h"
+#include "ota_update.h"
 #include "zap_store.h"
 #include "zb_import_core.h"
 #include "zb_import_stage.h"
@@ -58,10 +60,12 @@ struct WipingPsram : ArduinoJson::Allocator {
         heap_caps_free(p);
     }
     void* reallocate(void* p, size_t n) override {
+        // A shrink stays in place and never fails: ArduinoJson 7.4.3 uses a shrink's result unchecked
+        // (StringBuilder::save, MemoryPoolList::shrinkToFit). The block is wiped whole when it is freed.
+        if (p && n <= heap_caps_get_allocated_size(p)) return p;
         void* q = allocate(n);
         if (q && p) {
-            const size_t old = heap_caps_get_allocated_size(p);
-            memcpy(q, p, old < n ? old : n);
+            memcpy(q, p, heap_caps_get_allocated_size(p));   // a growth: all of the old block fits
             deallocate(p);
         }
         return q;   // nullptr: `p` stays as it was, as realloc leaves it
@@ -72,6 +76,15 @@ esp_err_t reply(httpd_req_t* req, const char* status, const char* body) {
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
+}
+
+// True once it answered 409: the firmware is on trial or rolling back (zbimport::ota_settled: a restart may boot the
+// previous image, which leaves the mark and the stage for a later update), or an import is staged already.
+bool refused_now(httpd_req_t* req) {
+    if (!zbimport::ota_settled(ota_update_state())) reply(req, "409 Conflict", "{\"error\":\"on_trial\"}");
+    else if (s_restarting) reply(req, "409 Conflict", "{\"error\":\"restarting\"}");
+    else return false;
+    return true;
 }
 
 esp_err_t reply_err(httpd_req_t* req, zbimport::Err e) {
@@ -139,15 +152,6 @@ Counts pool_counts() {
     return c;
 }
 
-// The running PAN id, 0 while there is none.
-uint16_t current_pan() {
-    zbstage::Stage st{};
-    uint32_t fc = 0;
-    const uint16_t pan = esp_zigbee_backend_network_params(&st, &fc) ? st.pan_id : 0;
-    zbstage::wipe(&st, sizeof st);
-    return pan;
-}
-
 // The write's result committed, the handle closed either way.
 bool commit(nvs_handle_t h, esp_err_t e) {
     if (e == ESP_OK) e = nvs_commit(h);
@@ -185,6 +189,10 @@ struct PoolIo : zbimport::ApplyIo {
         nvs_handle_t h;
         return nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && commit(h, nvs_set_u8(h, zbstage::kMarkKey, 1));
     }
+    void drop_stage() override {
+        nvs_handle_t h;
+        if (nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK) commit(h, nvs_erase_key(h, zbstage::kStageKey));
+    }
 };
 
 // As backup.cpp's: off the web server's task once the reply is out; 6 KB because esp_restart() runs the store
@@ -195,7 +203,7 @@ void restart_task(void*) {
 }
 
 esp_err_t handle_preview(httpd_req_t* req) {
-    if (s_restarting) return reply(req, "409 Conflict", "{\"error\":\"restarting\"}");
+    if (refused_now(req)) return ESP_OK;
     Scratch s;
     if (!read_request(req, zbimport::kMaxJson, &s)) return ESP_OK;
     const Counts c = pool_counts();
@@ -205,13 +213,13 @@ esp_err_t handle_preview(httpd_req_t* req) {
     s.drop_body();
     if (e != zbimport::Err::None) return reply_err(req, e);
     char out[512];   // the widest preview is under 400 bytes (host check)
-    const size_t n = zbimport::preview_json(plan, c.zigbee, current_pan(), out, sizeof out);
+    const size_t n = zbimport::preview_json(plan, c.zigbee, esp_zigbee_backend_pan_id(), out, sizeof out);
     zbstage::wipe(&plan, sizeof plan);
     return n ? reply(req, "200 OK", out) : reply(req, "500 Internal Server Error", "{\"error\":\"preview\"}");
 }
 
 esp_err_t handle_apply(httpd_req_t* req) {
-    if (s_restarting) return reply(req, "409 Conflict", "{\"error\":\"restarting\"}");
+    if (refused_now(req)) return ESP_OK;
     Scratch s;
     if (!read_request(req, zbimport::kMaxApply, &s)) return ESP_OK;
     const Counts c = pool_counts();

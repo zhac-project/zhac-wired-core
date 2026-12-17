@@ -650,12 +650,12 @@ static void test_stage_bad_crc() {
 // ── The apply (zbimport::apply): records, then the stage, then the mark ──────────────────────────────────────────
 
 // The hub side, faked: the records in a list, the stage and the mark in the fake NVS, where fake_nvs_cut(n) fails
-// every write after the next n (a power cut).
+// every write after the next n (a power cut); stage_ok / mark_ok = false refuse that one write (the cut goes on).
 struct FakeIo : ApplyIo {
-    std::string log;             // f forget, a add, F flush, s stage, m mark
+    std::string log;             // f forget, a add, F flush, s stage, m mark, d drop the stage
     std::vector<ZapDevice> recs;
     int adds_ok = -1;            // adds that succeed before one fails; -1 = all
-    bool flush_ok = true;
+    bool flush_ok = true, stage_ok = true, mark_ok = true;
     void forget_all() override { log += 'f'; recs.clear(); }
     bool add(const ZapDevice& r) override {
         if (adds_ok == 0) return false;
@@ -668,23 +668,41 @@ struct FakeIo : ApplyIo {
     bool put_stage(const uint8_t* b, size_t n) override {
         log += 's';
         nvs_handle_t h;
-        return nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, zbstage::kStageKey, b, n) == ESP_OK;
+        return stage_ok && nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, zbstage::kStageKey, b, n) == ESP_OK;
     }
     bool put_mark() override {
         log += 'm';
         nvs_handle_t h;
-        return nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, zbstage::kMarkKey, 1) == ESP_OK;
+        return mark_ok && nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, zbstage::kMarkKey, 1) == ESP_OK;
+    }
+    void drop_stage() override {
+        log += 'd';
+        nvs_handle_t h;
+        if (nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK) nvs_erase_key(h, zbstage::kStageKey);
     }
 };
 
-// What the next boot finds (esp_zigbee_backend.cpp network_import_if_marked): no mark = nothing to do; a mark = a
-// stage that decodes, or a broken import.
-enum class Boot { Nothing, Forms, Broken };
+static bool stage_at_rest() {
+    nvs_handle_t h;
+    size_t n = 0;
+    return nvs_open(zbstage::kNs, NVS_READONLY, &h) == ESP_OK && nvs_get_blob(h, zbstage::kStageKey, nullptr, &n) == ESP_OK;
+}
+
+// The next boot (esp_zigbee_backend.cpp network_import_if_marked) over the fake NVS: zbstage::boot_step on the mark and
+// the stage. A mark forms a stage that decodes (or is a broken import); a stage without its mark is dropped.
+enum class Boot { Nothing, Forms, Broken, Dropped };
 static Boot boot_sees(zbstage::Stage* st) {
     nvs_handle_t h;
-    nvs_open(zbstage::kNs, NVS_READONLY, &h);
+    nvs_open(zbstage::kNs, NVS_READWRITE, &h);
     uint8_t mark = 0;
-    if (nvs_get_u8(h, zbstage::kMarkKey, &mark) != ESP_OK || !mark) return Boot::Nothing;
+    size_t len = 0;
+    const bool has_mark = nvs_get_u8(h, zbstage::kMarkKey, &mark) == ESP_OK && mark;
+    const bool has_stage = nvs_get_blob(h, zbstage::kStageKey, nullptr, &len) == ESP_OK;
+    switch (zbstage::boot_step(has_mark, has_stage)) {
+    case zbstage::BootStep::Nothing: return Boot::Nothing;
+    case zbstage::BootStep::DropStage: nvs_erase_key(h, zbstage::kStageKey); return Boot::Dropped;
+    case zbstage::BootStep::Import: break;
+    }
     uint8_t b[zbstage::kStageLen + 1];
     size_t n = sizeof b;
     return nvs_get_blob(h, zbstage::kStageKey, b, &n) == ESP_OK && zbstage::decode_stage(b, n, st) ? Boot::Forms : Boot::Broken;
@@ -722,13 +740,13 @@ static void test_apply_order() {
           "no devices: the network alone");
 
     // A cut after each step: either no mark (the old network stays, the import can run again) or the mark with a whole
-    // stage. A failed step stops the apply there.
+    // stage. A failed step stops the apply there; a failed stage or mark write also tries to drop the stage.
     struct Cut { int adds_ok; bool flush_ok; int nvs_writes; Stop want; const char* log; };
     const Cut cuts[] = {
         {0, true, -1, Stop::Records, "f"},        {1, true, -1, Stop::Records, "fa"},     {2, true, -1, Stop::Records, "faa"},
-        {-1, false, -1, Stop::Records, "faaaF"},  {-1, true, 0, Stop::Stage, "faaaFs"},   {-1, true, 1, Stop::Mark, "faaaFsm"},
+        {-1, false, -1, Stop::Records, "faaaF"},  {-1, true, 0, Stop::Stage, "faaaFsd"},  {-1, true, 1, Stop::Mark, "faaaFsmd"},
     };
-    bool stops = true, safe = true;
+    bool stops = true, safe = true, no_key = true;
     for (const Cut& c : cuts) {
         fake_nvs_clear();
         FakeIo x;
@@ -738,12 +756,39 @@ static void test_apply_order() {
         const Stop s = apply(r.plan, kMinFc, kStamp, x);
         fake_nvs_cut(-1);
         stops = stops && s == c.want && x.log == c.log;
-        safe = safe && boot_sees(&st) == Boot::Nothing;
+        const Boot b = boot_sees(&st);
+        safe = safe && (b == Boot::Nothing || b == Boot::Dropped);
+        no_key = no_key && !stage_at_rest();
     }
     CHECK(stops, "each failure stops the apply at that step: nothing after it runs");
-    CHECK(safe, "a cut after any step before the mark: no mark, the next boot changes nothing");
+    CHECK(safe, "a cut after any step before the mark: no mark, the next boot forms nothing");
+    CHECK(no_key, "... and after that boot no stage (no key) is left at rest");
 
-    // A stage left by a cut is replaced by the next apply, and only that one is formed.
+    // The stage or the mark write refused (no power cut): the apply drops its stage itself.
+    fake_nvs_clear();
+    FakeIo refused;
+    refused.mark_ok = false;
+    CHECK(apply(r.plan, kMinFc, kStamp, refused) == Stop::Mark && refused.log == "faaaFsmd" && !stage_at_rest() && boot_sees(&st) == Boot::Nothing,
+          "the mark write refused: the stage is dropped at once, the next boot finds nothing");
+    fake_nvs_clear();
+    FakeIo seed;   // a stage an earlier cut left behind
+    fake_nvs_cut(1);
+    apply(r.plan, kMinFc, kStamp, seed);
+    fake_nvs_cut(-1);
+    const bool seeded = stage_at_rest();
+    FakeIo nostage;
+    nostage.stage_ok = false;
+    CHECK(seeded && apply(r.plan, kMinFc, kStamp, nostage) == Stop::Stage && nostage.log == "faaaFsd" && !stage_at_rest(),
+          "the stage write refused: an older stage left by a cut is dropped too");
+    fake_nvs_clear();
+    FakeIo cut_mark;
+    fake_nvs_cut(1);   // the stage goes in, then the power fails: neither the mark nor the drop
+    apply(r.plan, kMinFc, kStamp, cut_mark);
+    fake_nvs_cut(-1);
+    CHECK(stage_at_rest() && boot_sees(&st) == Boot::Dropped && !stage_at_rest(),
+          "a power cut between the stage and the mark: the next boot drops the stage it finds without a mark");
+
+    // A stage left by a cut (before any boot) is replaced by the next apply, and only that one is formed.
     fake_nvs_clear();
     FakeIo cut;
     fake_nvs_cut(1);
@@ -888,6 +933,23 @@ static void test_export_rows() {
     CHECK(back, "the edge rows it passes are rows the import takes");
 }
 
+// The boot's decision on what it finds under zb_import (zbstage::boot_step, esp_zigbee_backend.cpp).
+static void test_boot_step() {
+    printf("boot step\n");
+    using zbstage::BootStep;
+    CHECK(zbstage::boot_step(false, false) == BootStep::Nothing, "no mark, no stage: nothing");
+    CHECK(zbstage::boot_step(true, true) == BootStep::Import, "the mark and a stage: the import");
+    CHECK(zbstage::boot_step(true, false) == BootStep::Import, "a mark without a stage: the import path, which reports it missing");
+    CHECK(zbstage::boot_step(false, true) == BootStep::DropStage, "a stage without its mark (an apply cut short): dropped");
+}
+
+static void test_ota_settled() {
+    printf("firmware on trial\n");
+    CHECK(ota_settled("verified"), "a kept image: the import may restart into it");
+    CHECK(!ota_settled("pending") && !ota_settled("rolling_back"), "on trial, or rolling back: refused (a restart may boot the old image)");
+    CHECK(!ota_settled("") && !ota_settled(nullptr) && !ota_settled("verifiedx") && !ota_settled("Verified"), "anything else: refused");
+}
+
 static void test_small_rules() {
     printf("gate, clock, export frame counter\n");
     CHECK(!backup_fresh(-1, 100) && backup_fresh(100, 100) && backup_fresh(100, 1900) && !backup_fresh(100, 1901) && !backup_fresh(100, 99),
@@ -921,6 +983,8 @@ int main() {
     test_apply_error_no_key();
     test_export_rows();
     test_small_rules();
+    test_boot_step();
+    test_ota_settled();
     printf("%s (%d failed)\n", s_fail ? "FAILED" : "all ok", s_fail);
     return s_fail;
 }

@@ -998,6 +998,12 @@ uint32_t esp_zigbee_backend_nwk_frame_counter(void) {
     return g ? ezb_nwk_get_frame_counter() : 0;
 }
 
+uint16_t esp_zigbee_backend_pan_id(void) {
+    if (!s_running) return 0;
+    zb_lock::Guard g;
+    return g && zb_network_ready() ? ezb_nwk_get_panid() : 0;
+}
+
 bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
     if (!out || !nwk_fc || !s_running) return false;
     zb_lock::Guard g;
@@ -1106,15 +1112,32 @@ static constexpr char kFcFloorKey[] = "min_fc";
 __attribute__((noinline)) static void network_import_if_marked() {
     uint8_t mark = 0;
     uint32_t fc_floor = 0;
+    bool stage = false;
     nvs_handle_t h;
     if (nvs_open(zbstage::kNs, NVS_READONLY, &h) == ESP_OK) {   // no namespace: never imported
         if (nvs_get_u8(h, zbstage::kMarkKey, &mark) != ESP_OK) mark = 0;
         if (nvs_get_u32(h, kFcFloorKey, &fc_floor) != ESP_OK) fc_floor = 0;
+        size_t len = 0;
+        stage = nvs_get_blob(h, zbstage::kStageKey, nullptr, &len) == ESP_OK;   // its size only: is there one
         nvs_close(h);
     }
     if (fc_floor > s_min_nwk_fc.load()) s_min_nwk_fc.store(fc_floor);
-    if (!mark) return;
-    esp_err_t e = nvs_open(zbstage::kNs, NVS_READWRITE, &h);
+    esp_err_t e = ESP_OK;
+    switch (zbstage::boot_step(mark != 0, stage)) {
+    case zbstage::BootStep::Nothing: return;
+    case zbstage::BootStep::DropStage:   // an apply cut between its stage and its mark: the key must not stay at rest
+        e = nvs_open(zbstage::kNs, NVS_READWRITE, &h);
+        if (e == ESP_OK) {
+            e = nvs_erase_key(h, zbstage::kStageKey);
+            if (e == ESP_OK) e = nvs_commit(h);
+            nvs_close(h);
+        }
+        ESP_LOGW(TAG, "network import: a staged network without its mark (an import cut short) %s",
+                 e == ESP_OK ? "-- dropped" : "could not be dropped");
+        return;
+    case zbstage::BootStep::Import: break;
+    }
+    e = nvs_open(zbstage::kNs, NVS_READWRITE, &h);
     if (e == ESP_OK) {
         e = nvs_erase_key(h, zbstage::kMarkKey);
         if (e == ESP_OK) e = nvs_commit(h);
@@ -1186,6 +1209,15 @@ static void import_params_apply() {
     if (ek != EZB_ERR_NONE || ep != EZB_ERR_NONE || es != EZB_ERR_NONE)
         ESP_LOGE(TAG, "network import: the stack refused the key (%d) or the channel (%d, %d) -- the network "
                       "formed now is not the imported one; import again", (int)ek, (int)ep, (int)es);
+}
+
+// zb_init gave up before the stack took the staged network (zb_storage, the boot guard, esp_zigbee_init): the key
+// leaves RAM and the import is lost (its mark is gone, zb_storage erased). Once, and only when one was pending.
+static void import_abandon() {
+    if (!s_import_pending) return;
+    zbstage::wipe(&s_import, sizeof s_import);
+    s_import_pending = false;
+    ESP_LOGE(TAG, "network import: the radio did not start -- the imported network is not formed; import again");
 }
 
 static bool has_server_cluster(const ZapDevice& d, uint16_t cluster) {
@@ -1635,6 +1667,7 @@ static bool zb_init() {
         ESP_LOGE(TAG, "zigbee storage partition '%s' unavailable: %s -- radio down, the network "
                       "data is kept (not erased)",
                  CONFIG_ZHAC_ZB_STORAGE_PARTITION, esp_err_to_name(nerr));
+        import_abandon();
         return false;
     }
 
@@ -1644,6 +1677,7 @@ static bool zb_init() {
                       "WITHOUT Zigbee this boot. On the P4 board this usually means "
                       "the ESP32-C6 has no ot_rcp firmware.", (unsigned)BootGuard::kTrips);
         schedule_radio_retry();
+        import_abandon();
         return false;
     }
     s_guard.arm();
@@ -1700,6 +1734,7 @@ static bool zb_init() {
         s_last_error = "radio_init_failed";
         s_guard.disarm();   // a failure, not a crash
         schedule_radio_retry();
+        import_abandon();
         return false;
     }
 

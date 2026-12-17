@@ -67,6 +67,10 @@ void esp_zigbee_backend_set_min_nwk_frame_counter(uint32_t min);
 // start with it. Any task; no radio traffic.
 uint16_t esp_zigbee_backend_forget_all_devices(void);
 
+// The running network's PAN id, 0 while the stack is not running or holds no
+// network. Nothing else is read (the import preview's "replaces").
+uint16_t esp_zigbee_backend_pan_id(void);
+
 // The running network, for the open backup export (R2): coordinator address,
 // PAN id, extended PAN id, channel and THE NETWORK KEY in `out` (min_fc 0),
 // the outgoing NWK frame counter in `nwk_fc`. False while the stack is not

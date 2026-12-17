@@ -75,6 +75,14 @@ inline size_t encode_stage(const Stage& s, uint8_t* out, size_t cap) {
     return kStageLen;
 }
 
+// What a boot does with what it finds under kNs (esp_zigbee_backend.cpp network_import_if_marked): the mark means the
+// apply finished, so the stage is formed (a missing or damaged one is reported there); a stage without its mark is an
+// apply cut short, dropped so the key does not stay at rest.
+enum class BootStep : uint8_t { Nothing, Import, DropStage };
+inline BootStep boot_step(bool mark, bool stage) {
+    return mark ? BootStep::Import : stage ? BootStep::DropStage : BootStep::Nothing;
+}
+
 // False, `*out` untouched, unless `in` is exactly one whole blob of this version with a channel 11..26 (the boot path
 // shifts by it).
 inline bool decode_stage(const uint8_t* in, size_t len, Stage* out) {

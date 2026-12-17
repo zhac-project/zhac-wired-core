@@ -47,6 +47,7 @@ esp_err_t nvs_set_u32(nvs_handle_t, const char* key, uint32_t v) {
 esp_err_t nvs_get_blob(nvs_handle_t, const char* key, void* out, size_t* len) {
     auto it = g_kv.find(key);
     if (it == g_kv.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (!out) { *len = it->second.size(); return ESP_OK; }   // as IDF: a null buffer asks the size
     if (*len < it->second.size()) return ESP_FAIL;
     std::memcpy(out, it->second.data(), it->second.size());
     *len = it->second.size();

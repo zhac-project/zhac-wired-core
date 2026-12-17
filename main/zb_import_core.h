@@ -113,6 +113,11 @@ uint32_t clock_s(int64_t t);
 constexpr int64_t kBackupFreshS = 1800;
 bool backup_fresh(int64_t at_s, int64_t now_s);
 
+// The firmware is kept (ota_update_state() "verified"), so a restart boots this image. On trial ("pending") or
+// "rolling_back", a restart may run the previous image, which ignores the import's mark and stage and runs the old
+// network on the imported records: preview and apply answer 409 on_trial, as the full restore does.
+bool ota_settled(const char* ota_state);
+
 // The hub's side of apply, called in this order by apply(): a false stops it there.
 struct ApplyIo {
     virtual void forget_all() = 0;                                   // every Zigbee device, record, state, options
@@ -120,13 +125,16 @@ struct ApplyIo {
     virtual bool flush() = 0;                                        // the records on flash
     virtual bool put_stage(const uint8_t* blob, size_t n) = 0;       // zb_import_stage.h's blob
     virtual bool put_mark() = 0;                                     // last: the next boot forms the staged network
+    virtual void drop_stage() = 0;                                   // best effort, after a failed stage or mark write
 };
 
 enum class Stop : uint8_t { Done, Records, Stage, Mark };   // where apply() stopped; Done = all written
 
 // Forget the hub's devices, add the plan's (to_record, last_seen = `now`: 0 while the clock is not set), flush, stage
 // the network (min_fc = frame_counter_target at apply time), write the mark. A cut anywhere leaves either no mark
-// (the next boot changes nothing; the import can run again) or the mark with a whole stage (Review Focus 1).
+// (the next boot changes nothing; the import can run again) or the mark with a whole stage (Review Focus 1). A stage
+// or mark write that fails drops the stage (best effort): the key does not stay at rest behind a failed apply, and a
+// stage a cut left behind is dropped by the next boot (zbstage::boot_step).
 Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io);
 
 // One device of the running network for the export: what the hub's records hold, nothing else.

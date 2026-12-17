@@ -329,6 +329,10 @@ bool backup_fresh(int64_t at_s, int64_t now_s) {
     return at_s >= 0 && now_s >= at_s && now_s - at_s <= kBackupFreshS;
 }
 
+bool ota_settled(const char* ota_state) {
+    return ota_state && strcmp(ota_state, "verified") == 0;   // anything else, unknown included, is not
+}
+
 Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io) {
     io.forget_all();
     for (size_t i = 0; i < p.n_devices; i++) {
@@ -354,8 +358,10 @@ Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io) {
     const bool staged = n && io.put_stage(blob, n);
     zbstage::wipe(&st, sizeof st);
     zbstage::wipe(blob, sizeof blob);
-    if (!staged) return Stop::Stage;
-    return io.put_mark() ? Stop::Done : Stop::Mark;   // last: only now does the next boot act
+    // The mark last: only now does the next boot act. A failed stage or mark write leaves no key at rest (best effort).
+    const Stop stop = !staged ? Stop::Stage : io.put_mark() ? Stop::Done : Stop::Mark;
+    if (stop != Stop::Done) io.drop_stage();
+    return stop;
 }
 
 bool export_row(const ZapDevice& d, uint64_t coordinator_ieee, ExportRow* out) {
