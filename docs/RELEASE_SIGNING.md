@@ -12,6 +12,10 @@ make a signature that fits.
 This page is for the maintainer. It covers what is signed, the one-time setup, how a release is signed, how to
 rotate the key, and what a hub does when a signature is missing or wrong.
 
+Signing is active only when `main/release_keys.h` at the tag holds at least one key whose name is not `test`; until
+then the release workflow publishes the release unsigned, with a warning, and neither the `release-signing`
+environment nor the secret is used.
+
 ## What is signed, and what the hub checks
 
 - The release workflow (`.github/workflows/release.yml`) signs every `-ota.bin` file: the app images the hub's
@@ -66,6 +70,8 @@ rights on the GitHub repository.
    - In `main/Kconfig.projbuild`, change `ZHAC_OTA_REQUIRE_SIGNATURE` from `default n` to `default y`, and drop the
      "Default n only until..." paragraph from its help text.
    - Run `sh test/host/release_sig/run.sh` (it checks the key table is well formed), and build.
+   - From the first tag with this commit on, every release must be signed: steps 1 to 3 have to be done before you
+     tag it.
 
 5. **Tag a release.** The `release` job builds and uploads everything to a draft release (visible only to people
    with write access); then the `sign` job waits for a reviewer. Open the run, check that the workflow file of the
@@ -87,9 +93,9 @@ Protection starts on a hub with the first release that has the keys built in. Th
 is still running the old firmware, which does not check, so that one update goes in unchecked; every update after it
 is checked.
 
-If the secret is missing (a fork, or before step 3), or any signing step fails, the `sign` job ends red (for a
-missing secret with the message "release not signed") and the release stays a draft: nothing is published without
-its signatures. Fix the cause (add the secret, correct the key) and re-run the failed `sign` job; it re-signs from
+Once a real key is in `release_keys.h`: if the secret is missing (step 3 not done, or a fork), or any signing step
+fails, the `sign` job ends red (for a missing secret with the message "release not signed") and the release stays a
+draft: nothing is published without its signatures. Fix the cause (add the secret, correct the key) and re-run the failed `sign` job; it re-signs from
 the artifacts of the same run and publishes. A draft you no longer want can be deleted on the Releases page.
 
 ## Rotation

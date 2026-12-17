@@ -16,10 +16,12 @@
 # The hub installs only an OTA image with a valid signature (R3): the `sign`
 # job at the end signs every -ota.bin and uploads <asset>.sig next to it.
 # The release stays a DRAFT until that is done and the sign job publishes it,
-# so a published release never lacks its signatures. The job needs the
-# release-signing environment and its ZHAC_RELEASE_KEY secret; without them the
-# run ends red and the release stays a draft. Setup and rotation:
-# docs/RELEASE_SIGNING.md.
+# so a published release never lacks its signatures. Signing is active only
+# when main/release_keys.h at the tag holds a key not named "test"; until then
+# `publish-unsigned` publishes the release as it always was, with a warning.
+# Once active, the job needs the release-signing environment and its
+# ZHAC_RELEASE_KEY secret; without them the run ends red and the release stays
+# a draft. Setup and rotation: docs/RELEASE_SIGNING.md.
 name: release
 on:
   push:
@@ -31,10 +33,23 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      signing: ${{ steps.keys.outputs.active }}
     steps:
       - uses: actions/checkout@v4
         with:
           path: zhac-wired-core
+
+      # Is signing set up? Decided from the key table of THIS tag, not from the secret: any entry
+      # whose name is not "test" (the throwaway key of the development builds) means the hubs of this
+      # release check signatures, so the release must be signed. An unreadable table fails here, early.
+      - name: Is a release key compiled in?
+        id: keys
+        run: |
+          names=$(grep -oE '^[[:space:]]*\{"[^"]+",' zhac-wired-core/main/release_keys.h | sed -E 's/^[[:space:]]*\{"([^"]+)",/\1/')
+          test -n "$names" || { echo "::error::no key entries found in main/release_keys.h" >&2; exit 1; }
+          echo "release keys in main/release_keys.h: $(echo $names)"
+          if echo "$names" | grep -qvx test; then echo "active=true" >> "$GITHUB_OUTPUT"; else echo "active=false" >> "$GITHUB_OUTPUT"; fi
 
       # Every sibling at the commit release-manifest.json names. The manifest
       # is part of the tagged tree, so the tag alone rebuilds the same inputs.
@@ -339,11 +354,13 @@ jobs:
   # Every app image the hub installs over OTA (the -ota.bin files) gets a detached signature, <asset>.sig, uploaded
   # to the same release: the hub fetches it next to the image and refuses the update without a match
   # (docs/RELEASE_SIGNING.md). The private key is the secret ZHAC_RELEASE_KEY of the release-signing environment,
-  # which holds the required reviewers: this job waits for one of them. Without the secret the job FAILS -- a tagged
-  # release is never published unsigned. The release job leaves the release a draft; the last step here publishes it,
-  # after every -ota.bin has its .sig. If anything before fails, the release stays a draft (fix, re-run this job).
+  # which holds the required reviewers: this job waits for one of them. Without the secret the job FAILS -- once a
+  # release key is compiled in, a tagged release is never published unsigned. The release job leaves the release a
+  # draft; the last step here publishes it, after every -ota.bin has its .sig. If anything before fails, the release
+  # stays a draft (fix, re-run this job). Skipped while only the "test" key is compiled in (publish-unsigned below).
   sign:
     needs: release
+    if: needs.release.outputs.signing == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release-signing
@@ -427,3 +444,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
           LATEST: ${{ !contains(github.ref_name, '-') }}
         run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$LATEST"
+
+  # No release key compiled in yet (only "test"): nothing to sign with and no hub that checks. Publish as before, with a
+  # warning; no environment, so no reviewer approval and no secret. The day main/release_keys.h gets a real key, the
+  # `sign` job above takes over.
+  publish-unsigned:
+    needs: release
+    if: needs.release.outputs.signing != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release without signatures
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LATEST: ${{ !contains(github.ref_name, '-') }}
+        run: |
+          echo "::warning::Release signing is not set up: only the test key is compiled in; see docs/RELEASE_SIGNING.md"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$LATEST"
