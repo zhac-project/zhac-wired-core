@@ -19,3 +19,10 @@ components/*/test/host/build/
 version.txt
 # a release private key must never be committed (tools/release-key.sh writes release-N.pem)
 release-*.pem
+# a crashing fuzz input: the gcc replay writes crash-replay-*, a libFuzzer run without -artifact_prefix (README: test/fuzz)
+# writes the rest in its working directory. Keep one as test/fuzz/seeds/<target>/regress-<name>.
+crash-replay-*
+/crash-*
+/leak-*
+/timeout-*
+/oom-*

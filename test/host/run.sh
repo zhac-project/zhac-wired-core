@@ -27,6 +27,9 @@
 #   release_sig/ the signed-release core (release_sig_core.h, release_keys.h, R3): a DER ECDSA signature into raw r||s, the
 #             release key that verifies it (rotation), DER edge cases under ASan; PSA verify on the IDF tree's TF-PSA-Crypto
 #             (no stubs, no MUTANT hook)
+#   fuzz_replay/ the fuzz targets of test/fuzz/ (R6): the device OTA file header, the backup headers, the network import, the
+#             WebSocket JSON helpers, the rule parsers and the device command JSON, each over its committed seeds and fixed
+#             mutations of them under ASan/UBSan; the same targets run as libFuzzer jobs in CI (test/fuzz/README.md)
 # Each runs the REAL code, cut out of main/ by sed or copied, against stubs of its neighbours, under ASan/UBSan,
 # and each takes MUTANT=<name> to show it can fail (see its run.sh). Needs the sibling checkouts next to this repo
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.

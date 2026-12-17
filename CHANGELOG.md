@@ -105,6 +105,10 @@ contents become the release-tag annotation at `just release`.
     signed release, rotation and the messages: `docs/RELEASE_SIGNING.md`; key script: `tools/release-key.sh`.
   - The update task now logs how much of its stack was never used, once per update, for the hardware check.
   - Host test `test/host/release_sig` (DER to raw signature, key table, PSA verify, texts, the order of the calls).
+- **Fuzz tests for the hub's input parsers:** the device OTA file header, the full-backup header, the network import,
+  the WebSocket command JSON helpers, rules and device commands. A replay of committed seeds runs with the host tests
+  (`test/host/fuzz_replay`). CI fuzzes each target for 45 seconds on every pull request and every push to master with
+  libFuzzer, and keeps any failing input as a download. See `test/fuzz/README.md`.
 
 ### Fixed
 
@@ -112,9 +116,6 @@ contents become the release-tag annotation at `just release`.
   under a byte of its manufacturer code. The frame is now read by its real header, so the attribute or command column
   is right, and each device keeps its own short log of the frames no converter took (cleared when the device is
   removed, and by a network reset or import). Not tested on hardware yet.
-
-### Fixed
-
 - **A full-backup restore refuses a file whose partitions add up to more than 1 GiB.** The partition sizes were added
   in 32 bits, so a file whose partitions added up past 4 GiB wrapped around in the restore's length checks. Not
   tested on hardware yet.

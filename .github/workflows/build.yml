@@ -143,3 +143,65 @@ jobs:
           target: ${{ matrix.target }}
           path: zhac-wired-core
           command: apt-get update -qq && apt-get install -y -qq libssl-dev python3-cryptography > /dev/null && sh tools/host_tests.sh
+
+  # libFuzzer on the hub's input parsers (test/fuzz/README.md): every target of test/fuzz/targets for 45 s, from its
+  # committed seeds. No matrix: the targets are host code, the board does not matter. Same pinned zhac-components
+  # as the build job (the targets need no other sibling).
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zhac-wired-core
+
+      - name: Pinned zhac-components revision
+        id: pins
+        working-directory: zhac-wired-core
+        run: echo "zhac_components=$(jq -er '.siblings["zhac-components"]' release-manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/zhac-components
+          ref: ${{ steps.pins.outputs.zhac_components }}
+          path: zhac-components
+
+      # -fsanitize=fuzzer links libclang_rt.fuzzer, which is in libclang-rt-<N>-dev, a mere "Recommends" of clang's
+      # libclang-common-<N>-dev: ask for it by name, for the major version of the clang that was installed.
+      - name: Install clang and the libFuzzer runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang
+          v=$(clang --version | sed -n '1s/.*version \([0-9][0-9]*\)\..*/\1/p')
+          sudo apt-get install -y -qq "libclang-rt-$v-dev"
+          clang --version | head -1
+
+      - name: Build the fuzz targets
+        working-directory: zhac-wired-core
+        run: sh test/fuzz/build.sh libfuzzer "$RUNNER_TEMP/fuzz"
+
+      # -timeout=10: a hang becomes a timeout-* file in 10 s, not a stalled job. -artifact_prefix: the directory is
+      # made first, and the failing input lands where the upload below looks. A target that fails does not stop the
+      # loop (every target gets its time); the job fails at the end, naming them.
+      - name: Fuzz each target for 45 s
+        working-directory: zhac-wired-core
+        run: |
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          failed=
+          while read -r t len; do
+            mkdir -p "$RUNNER_TEMP/corpus/$t"
+            "$RUNNER_TEMP/fuzz/$t" -max_total_time=45 -timeout=10 -max_len="$len" \
+              -artifact_prefix="$RUNNER_TEMP/artifacts/$t-" \
+              "$RUNNER_TEMP/corpus/$t" "test/fuzz/seeds/$t" < /dev/null || failed="$failed $t"
+          done < test/fuzz/targets
+          if [ -n "$failed" ]; then
+            echo "fuzz failed for:$failed" >&2
+            exit 1
+          fi
+
+      - name: Keep the failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: ${{ runner.temp }}/artifacts/
+          if-no-files-found: ignore

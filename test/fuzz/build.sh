@@ -6,8 +6,8 @@
 #   sh test/fuzz/build.sh MODE OUT [TARGET...]    builds OUT/<target>; no TARGET: every name in test/fuzz/targets;
 #                                                 an unknown name: exit 2
 #   replay     ${CXX:-g++} with test/fuzz/replay_driver.cpp: the host suite test/host/fuzz_replay runs it. ASan + UBSan,
-#              -Werror (-Wno-maybe-uninitialized: GCC 15 false positive in ArduinoJson 7.4.3). -O1, as the other host
-#              suites: at -O0 libstdc++'s span assertions abort before ASan reports an over-read.
+#              -Werror (-Wno-maybe-uninitialized: GCC 15 false positive in ArduinoJson 7.4.3). -O1, as ten of the host
+#              suites use: at -O0 libstdc++'s span assertions abort before ASan reports an over-read.
 #   libfuzzer  ${CXX:-clang++}, -fsanitize=fuzzer: the CI job. No -Werror: clang has not compiled all of this code
 #              before, and the gcc replay of the same targets gates the warnings.
 # Both: -std=gnu++23 -g -Wall -Wextra, one compiler call per target with all its sources.
