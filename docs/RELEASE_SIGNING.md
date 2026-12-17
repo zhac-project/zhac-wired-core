@@ -72,7 +72,9 @@ rights on the GitHub repository.
 
 4. **Put the public keys into the firmware**, in one commit:
    - In `main/release_keys.h`, replace the `test` entry with the `release-1` and `release-2` entries the script
-     printed (that order).
+     printed (that order). Keep the file plain: only `#pragma once` and `#include` lines, no `#if`, `#ifdef`, `#else`,
+     `#define` or the like. The `release` job stops at the first such line, because a key inside an excluded region
+     would count as present there while no hub has it.
    - In `main/Kconfig.projbuild`, change `ZHAC_OTA_REQUIRE_SIGNATURE` from `default n` to `default y`, and drop the
      "Default n only until..." paragraph from its help text. Do both in the same commit: after the builds, the
      `release` job reads the option as each hub build resolved it and fails if it does not match the key table
@@ -96,8 +98,21 @@ rights on the GitHub repository.
    with the keys is a test build:
    1. Tag `vYYYYMMDDVV-rc1` on the commit of step 4 (real keys, option on) and approve its run as in step 5. A tag
       with a suffix is published as a pre-release, never "latest".
-   2. Flash it over USB with esptool to one ESP32-S31 hub and one ESP32-P4 hub (the commands are in its release
-      notes; the browser flasher offers only the latest release). Keep a serial monitor open on each.
+   2. Flash it over USB with esptool to one ESP32-S31 hub and one ESP32-P4 hub (the browser flasher offers only the
+      latest release). Keep a serial monitor open on each.
+      - ESP32-S31: the four-part command in the release notes. It keeps the hub's devices, rules and settings.
+      - ESP32-P4: the release notes give only one merged file written at offset 0x0. **That file erases the hub's
+        settings and devices** (it covers the NVS area), so use it only on a bench hub whose data may be lost. On a
+        hub in use, write the four app-side parts instead, which keep its data (`-p4-rev3x-` instead of `-p4-rev1x-`
+        on a v3.x chip; `esptool flash-id` tells):
+        ```sh
+        esptool --chip esp32p4 --port /dev/ttyACM0 write-flash \
+          0x2000 zhac-wired-p4-rev1x-<tag>-bootloader.bin \
+          0xC000 zhac-wired-p4-rev1x-<tag>-partition-table.bin \
+          0x1D000 zhac-wired-p4-rev1x-<tag>-otadata.bin \
+          0x20000 zhac-wired-p4-rev1x-<tag>-ota.bin
+        ```
+        These are the offsets of `partitions.csv` (the same as the S31's); `nvs` at 0xD000 to 0x1D000 is not written.
    3. On each hub, install the same test build again from the web UI: Firmware page, "Advanced: install from a
       URL", with the address of that hub's `-ota.bin` in the test build's release. The same version is allowed;
       only an older one needs "allow older".

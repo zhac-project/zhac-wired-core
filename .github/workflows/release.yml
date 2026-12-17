@@ -43,11 +43,18 @@ jobs:
 
       # Is signing set up? Decided from the key table of THIS tag, not from the secret: any entry
       # whose name is not "test" (the throwaway key of the development builds) means the hubs of this
-      # release check signatures, so the release must be signed. An unreadable table fails here, early.
+      # release check signatures, so the release must be signed. An unreadable table fails here, early,
+      # and so does a header with a preprocessor conditional or define (it could hide a key).
       # After the builds, each hub build's ZHAC_OTA_REQUIRE_SIGNATURE must agree with this answer.
       - name: Is a release key compiled in?
         id: keys
         run: |
+          # The table must be plain data. A key inside #if 0 (or any excluded region) would still be read as an
+          # entry here, and the release would be published with hubs that trust only the test key.
+          if grep -nE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef|elif|else|endif|define|undef)' zhac-wired-core/main/release_keys.h; then
+            echo "::error title=preprocessor line in release_keys.h::main/release_keys.h may hold only #pragma once and #include besides the key table (lines above). A key in an excluded region is not compiled in. See docs/RELEASE_SIGNING.md."
+            exit 1
+          fi
           names=$(grep -oE '^[[:space:]]*\{"[^"]+",' zhac-wired-core/main/release_keys.h | sed -E 's/^[[:space:]]*\{"([^"]+)",/\1/')
           test -n "$names" || { echo "::error::no key entries found in main/release_keys.h" >&2; exit 1; }
           echo "release keys in main/release_keys.h: $(echo $names)"

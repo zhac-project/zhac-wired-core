@@ -76,7 +76,9 @@ contents become the release-tag annotation at `just release`.
     against its `.sig`, and only then publishes the release; until then the release stays a draft. Until a real key
     is in, releases are published as before, unsigned, with a warning. After the builds the workflow reads the
     option as each hub build resolved it and fails the release when it does not match the key table: on with only
-    the test key, or off with a release key. Re-run only the failed job of a release run, never "Re-run all jobs"
+    the test key, or off with a release key. The release workflow also refuses a `main/release_keys.h` that holds an
+    `#if`, `#ifdef`, `#else`, `#define` or similar line, since a key in an excluded region would not be compiled in.
+    Re-run only the failed job of a release run, never "Re-run all jobs"
     (the rebuilt images would no longer match the signatures). Setup, a test build on two hubs before the first
     signed release, rotation and the messages: `docs/RELEASE_SIGNING.md`; key script: `tools/release-key.sh`.
   - The update task now logs how much of its stack was never used, once per update, for the hardware check.
