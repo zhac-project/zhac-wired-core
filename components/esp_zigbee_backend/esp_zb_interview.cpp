@@ -993,7 +993,10 @@ bool zb_interview_trigger(uint64_t ieee) {
     }
     if (!s_join_q) return false;
     const JoinReq r{ieee, snap.nwk_addr, 0, false, ++s_join_seq};
-    // front: the owner woke the device for this (Re-interview); it goes next, not behind frame-queued attempts.
+    // front: the owner woke the device for this (Re-interview); it goes next, not behind frame-queued attempts. And,
+    // as for an announce, the attempt running on another device stops within a step slice, while this one is awake
+    // (set before the send: the task clears it at each dequeue, so a later set would cut this request's own attempt).
+    if (s_active_ieee != 0 && s_active_ieee != ieee) s_preempt = true;
     return xQueueSendToFront(s_join_q, &r, 0) == pdTRUE;
 }
 
