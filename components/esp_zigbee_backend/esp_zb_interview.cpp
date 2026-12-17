@@ -43,6 +43,7 @@
 #include "esp_zb_forget_log.h"
 #include "esp_zb_interview_merge.h"
 #include "esp_zb_ias_enroll.h"
+#include "esp_zb_iv_requeue.h"
 #include "esp_zb_req_gen.h"
 
 #include "esp_log.h"
@@ -77,6 +78,7 @@ struct JoinReq {
     uint64_t ieee;
     uint16_t nwk;
     uint8_t  attempts_done;   // > 0 when re-queued after yielding to a peer
+    bool     on_frame;        // queued by a frame (zb_interview_note_traffic): void once the device left NONE
     uint32_t seq;             // queue counter when first queued (esp_zb_forget_log.h)
 };
 
@@ -168,6 +170,30 @@ SemaphoreHandle_t s_wake_sem = nullptr;
 // remote waited behind every other sleepy device's retries and was asleep
 // again by its turn -- "no manufacturer, no model" after several re-pairs.
 volatile bool s_preempt = false;
+
+// The device under interview sent something: wake its retry loop. True when it is that device.
+bool wake_if_active(uint64_t ieee) {
+    if (ieee == 0 || ieee != s_active_ieee) return false;
+    if (s_wake_sem) xSemaphoreGive(s_wake_sem);
+    return true;
+}
+
+// A record's interview state and short address, read in place under the pool lock: no record copy per frame. iv 0xFF:
+// not in the pool, or removed.
+struct IvSeen { uint8_t iv = 0xFF; uint16_t nwk = 0; };
+IvSeen iv_seen(uint64_t ieee) {
+    IvSeen s;
+    zigbee_pool_with_device(ieee, [](ZapDevice* d, void* c) {
+        if (!zap_dev_is_removed(d)) *static_cast<IvSeen*>(c) = IvSeen{d->interview_state, d->nwk_addr};
+    }, &s);
+    return s;
+}
+
+// Which never-interviewed devices a frame queued an interview for (esp_zb_iv_requeue.h), and whether a full queue was
+// said: the Zigbee stack task only (zb_interview_note_traffic).
+IvRequeue s_requeue;
+bool      s_requeue_full_said = false;
+
 constexpr uint32_t kSliceMs = 200;
 constexpr uint32_t kZdoTimeoutMs   = 5000;
 constexpr uint32_t kBasicTimeoutMs = 5000;
@@ -676,6 +702,13 @@ void task_interview(void*) {
             ESP_LOGI(TAG, "%016llx was deleted -- queued interview dropped", (unsigned long long)req.ieee);
             continue;
         }
+        // A frame's request: void once another one (an adoption, an announce, the button) interviewed the device, or it
+        // went; else at the address the pool has now (it may have waited minutes, and pool_upsert writes this one).
+        if (req.on_frame) {
+            const IvSeen s = iv_seen(req.ieee);
+            if (s.iv != static_cast<uint8_t>(InterviewState::NONE) || s.nwk == 0) continue;
+            req.nwk = s.nwk;
+        }
 
         if (!pool_upsert(req.ieee, req.nwk)) continue;
         s_active_ieee = req.ieee;
@@ -705,7 +738,7 @@ void task_interview(void*) {
                 // the peer be interviewed first -- one sleepy remote must not
                 // block every other join for five minutes.
                 if (uxQueueMessagesWaiting(s_join_q) > 0) {
-                    const JoinReq back{req.ieee, req.nwk, static_cast<uint8_t>(attempt), req.seq};
+                    const JoinReq back{req.ieee, req.nwk, static_cast<uint8_t>(attempt), false, req.seq};
                     if (xQueueSend(s_join_q, &back, 0) == pdTRUE) {
                         ESP_LOGI(TAG, "%016llx yields to a queued peer after %d/%d%s -- "
                                       "back in the queue",
@@ -800,7 +833,7 @@ void zb_interview_enqueue(uint64_t ieee, uint16_t nwk) {
                  (unsigned long long)ieee);
         return;
     }
-    const JoinReq r{ieee, nwk, 0, ++s_join_seq};
+    const JoinReq r{ieee, nwk, 0, false, ++s_join_seq};
     if (s_active_ieee != 0) s_preempt = true;   // someone else is awake now: stop waiting on the sleeper
     if (xQueueSend(s_join_q, &r, 0) != pdTRUE) {
         ESP_LOGW(TAG, "join queue full -- dropping announce for %016llx",
@@ -883,9 +916,9 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
             return;
         }
         // Known but never identified -- a rejoin is exactly the wake window
-        // the retry loop was waiting for.
+        // the retry loop was waiting for. Queued below, not by the frame path.
         zap_store_mark_dirty(&c.snap, ZAP_PERSIST_LOW);
-        zb_interview_note_traffic(ieee);
+        wake_if_active(ieee);
     } else if (!admit_new(ieee, "announce")) {
         return;   // anyone can announce any address (ZR-02)
     }
@@ -956,12 +989,28 @@ bool zb_interview_trigger(uint64_t ieee) {
         return false;
     }
     if (!s_join_q) return false;
-    const JoinReq r{ieee, snap.nwk_addr, 0, ++s_join_seq};
+    const JoinReq r{ieee, snap.nwk_addr, 0, false, ++s_join_seq};
     return xQueueSend(s_join_q, &r, 0) == pdTRUE;
 }
 
 void zb_interview_note_traffic(uint64_t ieee) {
-    if (ieee != 0 && s_wake_sem && ieee == s_active_ieee) xSemaphoreGive(s_wake_sem);
+    if (wake_if_active(ieee) || ieee == 0 || !s_join_q) return;
+    // Never interviewed (an imported record without endpoints or identity, R2): joined devices do not announce again,
+    // so this frame is the sign it is there and awake. Unlike an announce it does not cut the running interview short
+    // (s_preempt): after an import many such devices talk at once, and each would cap every wait at one slice.
+    const IvSeen s = iv_seen(ieee);
+    const int64_t now = esp_timer_get_time();
+    if (s.nwk == 0 || !s_requeue.due(ieee, s.iv, now)) return;
+    const JoinReq r{ieee, s.nwk, 0, true, ++s_join_seq};
+    if (xQueueSend(s_join_q, &r, 0) != pdTRUE) {
+        if (!s_requeue_full_said)
+            ESP_LOGW(TAG, "join queue full -- %016llx (never interviewed) is queued at a later frame", (unsigned long long)ieee);
+        s_requeue_full_said = true;
+        return;
+    }
+    s_requeue_full_said = false;
+    s_requeue.queued(ieee, now);
+    ESP_LOGI(TAG, "%016llx at nwk 0x%04x was never interviewed -- interview queued at its frame", (unsigned long long)ieee, s.nwk);
 }
 
 bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,

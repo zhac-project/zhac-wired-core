@@ -56,10 +56,6 @@ bool zb_interview_forget(uint64_t ieee);
 bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,
                            const uint8_t* zcl, uint8_t zcl_len);
 
-// Any frame (or a rejoin announce) from the device currently under interview:
-// a sleepy end-device is awake right now, so the retry loop fires its next
-// attempt immediately instead of finishing its 30 s sleep. Cheap no-op for
-// every other device.
 // A frame from a device the stack knows but the pool does not (NVS wiped, or
 // it joined while ZHAC was down): create the pool entry and queue an
 // interview, when the admission gate lets it in. Joined devices never
@@ -67,6 +63,12 @@ bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,
 // in the pool.
 void zb_interview_adopt(uint64_t ieee, uint16_t nwk);
 
+// Any frame from a device, on the Zigbee stack task. The device under
+// interview is awake right now (a sleepy end-device), so its retry loop fires
+// the next attempt at once instead of finishing its 30 s sleep. A pool device
+// never interviewed (interview NONE: an imported record without endpoints or
+// identity, R2) gets its interview queued, at most once per 10 minutes
+// (esp_zb_iv_requeue.h). Every other device costs one pool lookup in place.
 void zb_interview_note_traffic(uint64_t ieee);
 
 // Register the configure transports (bind / report / cmd / read / write) with

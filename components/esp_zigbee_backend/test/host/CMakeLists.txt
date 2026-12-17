@@ -40,6 +40,9 @@ add_test(NAME forget_log COMMAND forget_log_tests)
 add_executable(admit_gate_tests test_admit_gate.cpp)
 add_test(NAME admit_gate COMMAND admit_gate_tests)
 
+add_executable(iv_requeue_tests test_iv_requeue.cpp)
+add_test(NAME iv_requeue COMMAND iv_requeue_tests)
+
 add_executable(boot_guard_tests test_boot_guard.cpp)
 add_test(NAME boot_guard COMMAND boot_guard_tests)
 
