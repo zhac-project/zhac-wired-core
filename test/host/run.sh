@@ -22,6 +22,8 @@
 #   mqtt_state/ the <root>/devices/<IEEE>/state publisher (mqtt_glue.cpp): the whole state per report, retained; a
 #             press at once, not retained; a secret never retained; a removed device's state cleared (research
 #             2026-11-18 A12)
+#   zb_import/ the network import core (zb_import_core.cpp, R2): the import JSON v1 parsed and validated, the preview
+#             reply (never the network key), the device records, the frame counter target (pure C++, no stubs, no MUTANT hook)
 # Each runs the REAL code, cut out of main/ by sed or copied, against stubs of its neighbours, under ASan/UBSan,
 # and each takes MUTANT=<name> to show it can fail (see its run.sh). Needs the sibling checkouts next to this repo
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.

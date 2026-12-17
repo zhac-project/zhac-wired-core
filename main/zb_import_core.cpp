@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Network import core (R2): see zb_import_core.h. Pure C++ over ArduinoJson, host check test/host/zb_import/.
+#include "zb_import_core.h"
+
+#include <ArduinoJson.h>
+#include <cstring>
+
+#include "backup_format.h"
+#include "json_buf.h"   // utf8_safe_copy, JsonWriter
+
+namespace zbimport {
+
+namespace {
+
+// Exactly `digits` (at most 16) hex digits, either case, most significant first.
+bool hex_str(const char* s, size_t digits, uint64_t* out) {
+    if (strlen(s) != digits) return false;
+    uint64_t r = 0;
+    for (size_t i = 0; i < digits; i++) {
+        const char c = s[i];
+        const int x = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (x < 0) return false;
+        r = r << 4 | (uint64_t)x;
+    }
+    *out = r;
+    return true;
+}
+
+bool hex_num(JsonVariantConst v, size_t digits, uint64_t* out) {
+    return v.is<const char*>() && hex_str(v.as<const char*>(), digits, out);
+}
+
+// 32 hex digits into 16 bytes.
+bool hex_key(JsonVariantConst v, uint8_t* out) {
+    if (!v.is<const char*>()) return false;
+    const char* s = v.as<const char*>();
+    char half[17] = {};
+    uint64_t hi, lo;
+    if (strlen(s) != 32) return false;
+    memcpy(half, s, 16);
+    if (!hex_str(half, 16, &hi) || !hex_str(s + 16, 16, &lo)) return false;
+    for (int i = 0; i < 8; i++) { out[i] = (uint8_t)(hi >> (56 - 8 * i)); out[8 + i] = (uint8_t)(lo >> (56 - 8 * i)); }
+    return true;
+}
+
+// A number in 0..max; absent = `dflt` when optional.
+bool num(JsonVariantConst v, uint32_t max, uint32_t* out, bool optional, uint32_t dflt = 0) {
+    if (v.isNull()) { *out = dflt; return optional; }
+    if (!v.is<uint32_t>() || v.as<uint32_t>() > max) return false;
+    *out = v.as<uint32_t>();
+    return true;
+}
+
+// Absent = empty; otherwise a string, cut to n - 1 bytes on a UTF-8 boundary (the cut is a warning).
+bool text(JsonVariantConst v, char* dst, size_t n, uint16_t* warn) {
+    dst[0] = 0;
+    if (v.isNull()) return true;
+    if (!v.is<const char*>()) return false;
+    const char* s = v.as<const char*>();
+    utf8_safe_copy(dst, n, s);
+    if (strlen(dst) != strlen(s)) *warn |= kWarnNamesCut;
+    return true;
+}
+
+bool clusters(JsonVariantConst v, uint16_t* dst, uint8_t* n, uint16_t* warn) {
+    *n = 0;
+    if (v.isNull()) return true;
+    if (!v.is<JsonArrayConst>()) return false;
+    for (JsonVariantConst c : v.as<JsonArrayConst>()) {
+        uint32_t id;
+        if (!num(c, 0xFFFF, &id, false)) return false;
+        if (*n == ZAP_CLUSTERS_PER_EP) { *warn |= kWarnClustersCut; continue; }
+        dst[(*n)++] = (uint16_t)id;
+    }
+    return true;
+}
+
+bool streq(JsonVariantConst v, const char* s) { return v.is<const char*>() && strcmp(v.as<const char*>(), s) == 0; }
+
+Err parse_endpoints(JsonVariantConst v, Device* d, uint16_t* warn) {
+    if (v.isNull()) return Err::None;
+    if (!v.is<JsonArrayConst>()) return Err::Format;
+    JsonArrayConst arr = v.as<JsonArrayConst>();
+    if (arr.size() > kMaxEp) return Err::TooMany;
+    for (JsonVariantConst e : arr) {
+        Endpoint& x = d->eps[d->n_ep];
+        uint32_t ep, profile, id;
+        if (!e.is<JsonObjectConst>() || !num(e["ep"], 240, &ep, false) || ep == 0 || !num(e["profile"], 0xFFFF, &profile, true) ||
+            !num(e["device_id"], 0xFFFF, &id, true) || !clusters(e["in"], x.in, &x.n_in, warn) || !clusters(e["out"], x.out, &x.n_out, warn))
+            return Err::Format;
+        x.ep = (uint8_t)ep;
+        x.profile = (uint16_t)profile;
+        x.device_id = (uint16_t)id;
+        d->n_ep++;
+    }
+    return Err::None;
+}
+
+Err parse_device(JsonVariantConst v, const Plan& p, const Device* before, size_t n_before, Device* d, uint16_t* warn) {
+    *d = Device{};
+    if (!v.is<JsonObjectConst>()) return Err::Format;
+    uint64_t ieee, nwk;
+    if (!hex_num(v["ieee"], 16, &ieee) || !hex_num(v["nwk"], 4, &nwk)) return Err::Hex;
+    if (ieee == p.net.coordinator_ieee) return Err::CoordAsDevice;
+    for (size_t i = 0; i < n_before; i++)
+        if (before[i].ieee == ieee) return Err::DupDevice;
+    if (nwk < 0x0001 || nwk > 0xFFF7) return Err::Nwk;
+    d->ieee = ieee;
+    d->nwk = (uint16_t)nwk;
+    if (streq(v["type"], "router")) d->router = true;
+    else if (!streq(v["type"], "end_device")) return Err::Format;
+    JsonVariantConst ps = v["power_source"];
+    if (streq(ps, "mains")) d->power = 1;
+    else if (streq(ps, "battery")) d->power = 2;
+    else if (!ps.isNull() && !streq(ps, "unknown")) return Err::Format;
+    uint32_t mc;
+    if (!text(v["name"], d->name, sizeof d->name, warn) || !text(v["manufacturer"], d->manufacturer, sizeof d->manufacturer, warn) ||
+        !text(v["model"], d->model, sizeof d->model, warn) || !num(v["manufacturer_code"], 0xFFFF, &mc, true))
+        return Err::Format;
+    d->manufacturer_code = (uint16_t)mc;
+    const Err e = parse_endpoints(v["endpoints"], d, warn);
+    if (e != Err::None) return e;
+    if (d->n_ep == 0) *warn |= kWarnNoEndpoints;
+    return Err::None;
+}
+
+Err parse_into(const char* json, size_t len, Plan* p, Device* storage, size_t cap) {
+    if (!json) return Err::Json;
+    if (len > kMaxJson) return Err::TooLarge;
+    JsonDocument doc;
+    if (deserializeJson(doc, json, len)) return Err::Json;
+    JsonVariantConst root = doc.as<JsonVariantConst>();
+    if (!root.is<JsonObjectConst>() || !streq(root["format"], "zhac-network-import")) return Err::Format;
+    if (!root["version"].is<uint32_t>() || root["version"].as<uint32_t>() != 1) return Err::Version;
+    const char* src = nullptr;
+    for (const char* s : {"zigbee2mqtt", "zha", "zhac"})
+        if (streq(root["source"], s)) src = s;
+    if (!src) return Err::Format;
+    memcpy(p->source, src, strlen(src) + 1);
+
+    Network& n = p->net;
+    JsonVariantConst jn = root["network"];
+    if (!jn.is<JsonObjectConst>() || !num(root["created"], UINT32_MAX, &n.created, true)) return Err::Format;
+    uint64_t v;
+    uint32_t u;
+    if (!hex_num(jn["coordinator_ieee"], 16, &n.coordinator_ieee) || !hex_num(jn["pan_id"], 4, &v)) return Err::Hex;
+    n.pan_id = (uint16_t)v;
+    if (n.pan_id == 0x0000 || n.pan_id == 0xFFFF) return Err::Pan;
+    if (!hex_num(jn["extended_pan_id"], 16, &n.ext_pan)) return Err::Hex;
+    if (n.ext_pan == 0 || n.ext_pan == UINT64_MAX) return Err::ExtPan;
+    if (!num(jn["channel"], 26, &u, false) || u < 11) return Err::Channel;
+    n.channel = (uint8_t)u;
+    if (!hex_key(jn["network_key"], n.key)) return Err::Key;
+    if (!num(jn["network_key_seq"], 255, &u, true)) return Err::Format;
+    n.key_seq = (uint8_t)u;
+    if (n.key_seq) p->warnings |= kWarnKeySeq;
+    if (!num(jn["nwk_frame_counter"], UINT32_MAX, &n.nwk_fc, false)) return Err::Format;   // absent would silently be 0
+
+    JsonVariantConst jd = root["devices"];
+    if (!jd.is<JsonArrayConst>()) return Err::Format;
+    if (jd.size() > cap) return Err::TooMany;
+    for (JsonVariantConst d : jd.as<JsonArrayConst>()) {
+        const Err e = parse_device(d, *p, storage, p->n_devices, &storage[p->n_devices], &p->warnings);
+        if (e != Err::None) return e;
+        p->n_devices++;
+    }
+    return Err::None;
+}
+
+}  // namespace
+
+Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap) {
+    *out = Plan{};
+    out->devices = storage;
+    const Err e = parse_into(json, len, out, storage, cap);
+    if (e != Err::None) { *out = Plan{}; out->devices = storage; }   // no key, no devices left behind
+    return e;
+}
+
+const char* err_text(Err e) {
+    switch (e) {
+        case Err::None:          return "ok";
+        case Err::Json:          return "The file is not valid JSON.";
+        case Err::Format:        return "The file is not a ZHAC network import, or a field has the wrong type.";
+        case Err::Version:       return "This import file version is not supported.";
+        case Err::Hex:           return "An address is not hexadecimal of the right length.";
+        case Err::Channel:       return "The channel must be 11 to 26.";
+        case Err::Pan:           return "The PAN id is reserved (0000 or ffff).";
+        case Err::ExtPan:        return "The extended PAN id is reserved (all 00 or all ff).";
+        case Err::Key:           return "The network key must be exactly 32 hex digits.";
+        case Err::DupDevice:     return "The same device is listed twice.";
+        case Err::CoordAsDevice: return "The coordinator is listed as a device.";
+        case Err::Nwk:           return "A device's network address is out of range (0001 to fff7).";
+        case Err::TooMany:       return "Too many devices for this hub, or a device with more than 8 endpoints.";
+        case Err::TooLarge:      return "The file is larger than 64 KiB.";
+    }
+    return "Unknown error.";
+}
+
+size_t preview_json(const Plan& p, size_t current_devices, uint16_t current_pan, char* out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    unsigned routers = 0, with_ep = 0;
+    for (size_t i = 0; i < p.n_devices; i++) {
+        routers += p.devices[i].router;
+        with_ep += p.devices[i].n_ep > 0;
+    }
+    const Network& n = p.net;
+    JsonWriter w(out, cap - 1);   // room for the NUL
+    w.raw("{\"source\":\"").str(p.source, sizeof p.source).raw("\",\"network\":{");
+    w.fmt("\"coordinator_ieee\":\"%016llx\",\"pan_id\":\"%04x\",\"extended_pan_id\":\"%016llx\",\"channel\":%u,\"key_seq\":%u},",
+          (unsigned long long)n.coordinator_ieee, n.pan_id, (unsigned long long)n.ext_pan, n.channel, n.key_seq);
+    w.fmt("\"devices\":%zu,\"routers\":%u,\"end_devices\":%zu,\"with_endpoints\":%u,\"warnings\":[", p.n_devices, routers,
+          p.n_devices - routers, with_ep);
+    const struct { uint16_t bit; const char* code; } kWarn[] = {{kWarnKeySeq, "key_seq"}, {kWarnClustersCut, "clusters_cut"},
+                                                                 {kWarnNamesCut, "names_cut"}, {kWarnNoEndpoints, "no_endpoints"}};
+    bool first = true;
+    for (const auto& k : kWarn) {
+        if (!(p.warnings & k.bit)) continue;
+        w.fmt("%s\"%s\"", first ? "" : ",", k.code);
+        first = false;
+    }
+    w.fmt("],\"replaces\":{\"devices\":%zu,\"pan_id\":\"%04x\"}}", current_devices, current_pan);
+    const size_t len = w.finish();
+    out[len] = 0;   // len is 0 on overflow: an empty string
+    return len;
+}
+
+void to_record(const Device& d, ZapDevice* out) {
+    memset(out, 0, sizeof *out);
+    out->ieee_addr = d.ieee;
+    out->nwk_addr = d.nwk;
+    out->protocol = PROTO_ZIGBEE;
+    out->device_type = d.router ? 1 : 2;   // the node descriptor's logical type: router, end device
+    out->manufacturer_code = d.manufacturer_code;
+    memcpy(out->model_id, d.model, strnlen(d.model, sizeof out->model_id - 1));
+    memcpy(out->manufacturer_name, d.manufacturer, strnlen(d.manufacturer, sizeof out->manufacturer_name - 1));
+    memcpy(out->friendly_name, d.name, strnlen(d.name, sizeof out->friendly_name - 1));
+    out->power_source = d.power == 1 ? 1 : d.power == 2 ? 3 : 0;   // ZCL Basic powerSource: 1 mains, 3 battery
+    const uint8_t n_ep = d.n_ep < kMaxEp ? d.n_ep : (uint8_t)kMaxEp;
+    out->endpoint_count = n_ep;
+    for (uint8_t i = 0; i < n_ep; i++) {
+        const Endpoint& e = d.eps[i];
+        out->endpoints[i] = e.ep;
+        for (uint8_t j = 0; j < e.n_in && j < ZAP_CLUSTERS_PER_EP; j++) out->clusters[i][j] = e.in[j];
+        for (uint8_t j = 0; j < e.n_out && j < ZAP_CLUSTERS_PER_EP; j++) out->clusters_out[i][j] = e.out[j];
+    }
+    out->interview_state = (uint8_t)(n_ep ? InterviewState::IDENTITY_READY : InterviewState::NONE);
+    out->support_state = (uint8_t)SupportState::UNKNOWN;
+    out->configure_state = (uint8_t)ConfigureState::PENDING;
+}
+
+uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now) {
+    return backup::fc_target(n.nwk_fc, n.created, now, fc_now);
+}
+
+}  // namespace zbimport
