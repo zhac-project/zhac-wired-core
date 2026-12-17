@@ -68,7 +68,8 @@ struct Plan {
     uint16_t warnings;     // kWarn* bits
 };
 
-enum class Err : uint8_t { None, Json, Format, Version, Hex, Channel, Pan, ExtPan, Key, DupDevice, CoordAsDevice, Nwk, TooMany, TooLarge, Confirm, KeySeq };
+enum class Err : uint8_t { None, Json, Format, Version, Hex, Channel, Pan, ExtPan, Key, DupDevice, CoordAsDevice, Nwk, TooMany, TooLarge, Confirm, KeySeq,
+                           NoMemory };
 
 // The file is usable, but not all of it: clusters past ZAP_CLUSTERS_PER_EP or a name past its field cut, a device
 // without endpoints (interviewed when it next talks to the hub).
@@ -79,14 +80,15 @@ constexpr uint16_t kWarnClustersCut = 2, kWarnNamesCut = 4, kWarnNoEndpoints = 8
 // an empty plan (no key, no devices): nothing half-imported. An IEEE of 0 or all FF (coordinator or device) is Err::Hex.
 // A network key sequence other than 0 (a key rotated before) is Err::KeySeq: the stack forms the network with
 // sequence 0, and switching to the file's (ezb_secur_switch_network_key) is not bench-tested yet.
-// `pool` is where the document's memory comes from (null: the heap).
+// `pool` is where the document's memory comes from (null: the heap); when it runs out, Err::NoMemory.
 Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool = nullptr);
 
 // The apply request {"confirm":"IMPORT","import":<import JSON v1>}, at most kMaxApply bytes: the import as parse()
 // reads it; Err::Confirm when "confirm" is not exactly "IMPORT" (the bare file included).
 Err parse_apply(const char* body, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool = nullptr);
 
-// English, short, never contains input bytes. Err::KeySeq is the code "key_seq_unsupported", which the browser words.
+// English, short, never contains input bytes. Err::KeySeq is the code "key_seq_unsupported", which the browser words;
+// Err::NoMemory the hub's "no_memory" (the web server answers it 503, as its other out-of-memory replies).
 const char* err_text(Err e);
 
 // The 400 reply {"error":"<err_text>"}, NUL-terminated, and its length; 0 and an empty string when it does not fit.

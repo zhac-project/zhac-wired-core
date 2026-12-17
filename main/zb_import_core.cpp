@@ -187,7 +187,10 @@ Err parse_into(const char* json, size_t len, Plan* out, Device* storage, size_t 
         e = Err::TooLarge;
     } else if (json) {
         JsonDocument doc = pool ? JsonDocument(pool) : JsonDocument();
-        if (!deserializeJson(doc, json, len)) {
+        const DeserializationError de = deserializeJson(doc, json, len);
+        if (de == DeserializationError::NoMemory) {
+            e = Err::NoMemory;   // the hub's memory, not the file
+        } else if (!de) {
             JsonVariantConst root = doc.as<JsonVariantConst>();
             if (apply && !streq(root["confirm"], "IMPORT")) e = Err::Confirm;
             else e = parse_root(apply ? root["import"] : root, out, storage, cap);
@@ -225,6 +228,7 @@ const char* err_text(Err e) {
         case Err::TooLarge:      return "The file is larger than 256 KiB.";   // kMaxJson (static_assert below)
         case Err::Confirm:       return "The import was not confirmed.";
         case Err::KeySeq:        return "key_seq_unsupported";
+        case Err::NoMemory:      return "no_memory";
     }
     return "Unknown error.";
 }

@@ -1048,6 +1048,9 @@ uint16_t esp_zigbee_backend_forget_all_devices(void) {
         if (!ieee) break;
         zb_interview_forget(ieee);
         device_shadow_remove(ieee);
+        // A tick off the CPU after every 16th, as the import's record loop: 200 flash deletes on one task would
+        // starve the idle task into the task watchdog.
+        if ((n + 1) % 16 == 0) vTaskDelay(1);
     }
     return n;
 }

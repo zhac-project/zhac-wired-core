@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <malloc.h>   // malloc_usable_size: the test allocators' shrink, as heap_caps_get_allocated_size on the hub
 #include <string>
 #include <vector>
 
@@ -349,7 +350,7 @@ static void test_no_key_leak() {
     }
     CHECK(clean, "err_text names no input byte, for each kind of bad file");
     bool texts = true;
-    for (int e = 0; e <= (int)Err::KeySeq; e++) {
+    for (int e = 0; e <= (int)Err::NoMemory; e++) {
         const char* t = err_text((Err)e);
         texts = texts && t && *t && strlen(t) < 120 && !strstr(t, kKeyHex) && strcmp(t, "Unknown error.") != 0;
         for (int f = 0; f < e; f++) texts = texts && strcmp(t, err_text((Err)f)) != 0;
@@ -887,6 +888,34 @@ static void test_apply_request() {
     st.assign(8, Device{});
     CHECK(parse(s.data(), s.size(), &p, st.data(), 8, &ca) == Err::None && ca.n > 0 &&
           parse_apply(ab.data(), ab.size(), &p, st.data(), 8, &cb) == Err::None && cb.n > 0, "parse and parse_apply use the given allocator");
+
+    // The document's memory runs out (a hub short of PSRAM): the hub's no_memory, not "not valid JSON". As the hub's
+    // WipingPsram, a shrink stays in place and never fails (ArduinoJson 7.4.3 uses its result unchecked: a failed one is
+    // a null dereference); only new blocks and growth run dry.
+    struct Dry : ArduinoJson::Allocator {
+        int left;   // allocations and growths that still succeed
+        explicit Dry(int n) : left(n) {}
+        void* allocate(size_t s) override { return left-- > 0 ? malloc(s) : nullptr; }
+        void deallocate(void* q) override { free(q); }
+        void* reallocate(void* q, size_t s) override {
+            if (q && s <= malloc_usable_size(q)) return q;
+            return left-- > 0 ? realloc(q, s) : nullptr;
+        }
+    } none(0), none2(0), mid(2), mid2(2);
+    const auto empty = [&] {
+        bool z = p.n_devices == 0;
+        for (int i = 0; i < 16; i++) z = z && p.net.key[i] == 0;
+        return z;
+    };
+    CHECK(parse(s.data(), s.size(), &p, st.data(), 8, &none) == Err::NoMemory && empty() &&
+          parse_apply(ab.data(), ab.size(), &p, st.data(), 8, &none2) == Err::NoMemory && empty(),
+          "no memory at all: Err::NoMemory from both parsers, an empty plan");
+    CHECK(parse(s.data(), s.size(), &p, st.data(), 8, &mid) == Err::NoMemory && empty() &&
+          parse_apply(ab.data(), ab.size(), &p, st.data(), 8, &mid2) == Err::NoMemory && empty(),
+          "memory running out halfway through the document: the same");
+    char nm[64];
+    CHECK(error_json(Err::NoMemory, nm, sizeof nm) && strcmp(nm, "{\"error\":\"no_memory\"}") == 0,
+          "its reply body is the hub's {\"error\":\"no_memory\"} (503 on the hub)");
 }
 
 // apply_error_text_has_no_key: every way an apply request is refused, each body holding the fake key. The reply

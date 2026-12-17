@@ -9,7 +9,8 @@
 //                                       then the hub restarts and forms the imported network
 //   GET  /api/network/backup?confirm=1  this hub's network as a zigpy open coordinator backup: THE KEY IN CLEAR
 //
-// Refusals: 400 {"error":"<err_text>"} (a rotated key: "key_seq_unsupported"); 409 {"error":"take a full backup first"}
+// Refusals: 400 {"error":"<err_text>"} (a rotated key: "key_seq_unsupported"); 503 {"error":"no_memory"} when PSRAM
+// runs out (the body, the devices, the parsed document); 409 {"error":"take a full backup first"}
 // unless a full backup went out in the last 30 minutes or the hub has no Zigbee devices (plan ruling 3); 409
 // {"error":"on_trial"} while a firmware update is on trial (a restart could boot the previous image), "restarting" while
 // an import is staged, "zigbee_not_running" while the stack holds no network. Both bodies carry the network key's hex:
@@ -93,7 +94,9 @@ bool refused_now(httpd_req_t* req) {
 
 esp_err_t reply_err(httpd_req_t* req, zbimport::Err e) {
     char b[160];   // the longest err_text is under 120
-    return zbimport::error_json(e, b, sizeof b) ? reply(req, "400 Bad Request", b)
+    // Out of PSRAM while parsing is the hub's state, not the file's: 503 no_memory, as read_request's.
+    const char* status = e == zbimport::Err::NoMemory ? "503 Service Unavailable" : "400 Bad Request";
+    return zbimport::error_json(e, b, sizeof b) ? reply(req, status, b)
                                                 : reply(req, "400 Bad Request", "{\"error\":\"invalid request\"}");
 }
 

@@ -64,7 +64,8 @@ void esp_zigbee_backend_set_min_nwk_frame_counter(uint32_t min);
 // Forget every Zigbee device: pool, adapter caches, device store, shadow
 // (states and options); the hub's own local devices (Hub I/O, alarm, sound)
 // stay. Returns how many. The network reset and the network import (R2)
-// start with it. Any task; no radio traffic.
+// start with it. Any task that may block (flash deletes, a tick off the CPU
+// after every 16 devices); no radio traffic.
 uint16_t esp_zigbee_backend_forget_all_devices(void);
 
 // The running network's PAN id, 0 while the stack is not running or holds no
