@@ -134,3 +134,8 @@ target_include_directories(link_settings_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/esp_zigbee_backend/include
     "${ZHAC_COMPONENTS}/components/arduinojson/src")
 add_test(NAME link_settings COMMAND link_settings_tests)
+
+# The last-crash download: the chunk loop over the stored core dump, with an injected reader and writer (R9).
+add_executable(coredump_stream_tests test_coredump_stream.cpp)
+target_include_directories(coredump_stream_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME coredump_stream COMMAND coredump_stream_tests)

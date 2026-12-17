@@ -164,6 +164,21 @@ contents become the release-tag annotation at `just release`.
     relay carries `via`, the node id of the hub's next hop toward it (a routing-table row is not drawn as a link: for a
     path of three hops or more it would say who hears whom wrongly). Host tests: `main/test/host`
     (`link_settings`), `test/host/device_get`, `test/host/switch`.
+- **Last crash in the web UI**: the hub now keeps the summary of the last crash for as long as its core dump is stored
+  in flash, not only for the boot right after it, and the web UI can show it, download the dump and clear it without
+  the remote link. Not tested on hardware yet. A new crash replaces the old dump.
+  - `system.crash.get` answers `{"present":false}`, or `{"present":true,"id":"<8 hex>","size":<bytes>,"fresh":<bool>}`
+    with the summary's `task`, `pc`, `cause` and `elf` (the firmware's ELF id) when it could be read. `fresh` is true
+    only on the boot that the crash caused. `last_crash` in `GET /api/status` (signed in) is unchanged (that boot only).
+  - `GET /api/system/coredump` (signed in) sends the stored dump as `application/octet-stream`, named
+    `zhac-coredump-<id>.elf`, in 4 KB pieces, never cached; 404 `{"error":"no_dump"}` when none is stored. Decode it
+    with the `.elf` of the same firmware: `esp-coredump info_corefile -c <file> zhac-wired-core.elf`. The hub does not
+    list a backtrace itself. The dump leaves the hub only through this route and is never logged.
+  - `system.crash.clear` erases the dump (the flash erase takes a few hundred milliseconds), forgets its summary and
+    drops a crash report the remote link has not had yet; with no dump stored it answers ok too, and a failed erase
+    answers an error and keeps the dump. The commands are WebSocket only and are not relayed from the remote link.
+  - The hub is now at 64 of 64 web server URI handlers: the next REST route needs `WS_SERVER_MAX_URI_HANDLERS` raised
+    in `zhac-components`. Host tests: `main/test/host` (`coredump_stream`, `log_cloud_core`).
 
 ### Fixed
 

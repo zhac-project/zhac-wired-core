@@ -129,9 +129,12 @@ To teach it a new style, change the tables at the top of `tools/api_contract.py`
 The scanner also fails when more routes are registered than `WS_SERVER_MAX_URI_HANDLERS` allows (the httpd handler
 slots), so a new route that does not fit shows up here and not at run time.
 
+The hub is at **64 of 64** URI handlers with `GET /api/system/coredump` (R9). The next REST route needs
+`WS_SERVER_MAX_URI_HANDLERS` raised in zhac-components (`ws_server/include/ws_server.h`) first; the scanner fails until it is.
+
 ## 7. `api/schemas.json`, v1
 
-It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 27 commands, and for the
+It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 28 commands, and for the
 `data` of 4 pushes. It is written by hand. The scope is in `tools/api_contract.py` (`SCOPE_COMMANDS`, `SCOPE_PUSHES`):
 
 - the commands and pushes that Home Assistant uses: `auth`, `ping`, `status`, `net.status`, `device.list`,
@@ -145,6 +148,12 @@ device the hub holds some for, with `weak`, the names of the weak-link flags tha
 own device list (only when something is weak) and `status`'s `link_thresholds` (the limits for those flags, signed in).
 The WS command `net.map.passive` (the network drawn from what the hub already knows, nothing sent) is in `api/api.json`
 and outside the schemas: like `net.map.get` it is not relayed from the cloud link.
+
+`system.crash.get` has a schema although it is outside the scope: the stored core dump as `{present}`,
+or with `id`, `size`, `fresh` and the summary's `task`, `pc`, `cause`, `elf`. Its companions are not in the schemas:
+`system.crash.clear` (answers `{id, ok}`, erases the dump) and the download `GET /api/system/coredump` (REST, token; the
+dump as `application/octet-stream`, 404 `{"error":"no_dump"}` when none is stored). None of the three is relayed from the
+remote link.
 
 A command whose reply never carries `data` has no `data` key and a `$comment` that says what it answers.
 

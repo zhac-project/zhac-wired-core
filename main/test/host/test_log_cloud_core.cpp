@@ -22,6 +22,8 @@ struct Block {                      // a ring block like the firmware's: 4 KB, 8
     alignas(8) uint8_t bytes[4096];
 };
 
+std::string as_string(const char* buf, size_t n) { return std::string(buf, n); }
+
 std::vector<Line> lines_of(const Ring& r) {
     std::vector<Line> out;
     r.for_each([&](const Line& l) { out.push_back(l); });
@@ -190,6 +192,56 @@ void test_crash_use() {
     CHECK(is(crash_use(Reset::Sw, 7, 7), false, false));
 }
 
+// The dump stays while it is stored (R9): whatever ended this boot and whatever the cloud has had, a dump that
+// exists is kept for the web UI; "fresh" is crash_use's show, so only the boot right after the crash says so.
+void test_crash_keep() {
+    const Reset all[] = {Reset::Other, Reset::PowerOn, Reset::Panic, Reset::IntWdt, Reset::TaskWdt, Reset::Wdt,
+                         Reset::Brownout, Reset::Sw, Reset::Ext};
+    for (const Reset r : all)
+        for (const uint32_t seen : {0u, 3u, 7u}) {
+            CHECK(crash_keep(7));                                       // a dump exists: kept, never dropped
+            const CrashUse u = crash_use(r, 7, seen);
+            const bool crashed = r == Reset::Panic || r == Reset::IntWdt || r == Reset::TaskWdt;
+            CHECK(u.show == (crashed && seen != 7));                    // fresh: this boot's reset, dump not seen before
+        }
+    CHECK(!crash_keep(0));                                              // no dump, no id
+}
+
+void test_crash_get_json() {
+    char out[400];
+    CrashInfo none{};
+    CHECK(as_string(out, crash_get_json(out, sizeof(out), none)) == "{\"present\":false}");
+    CHECK(std::strlen(out) == 17);
+
+    CrashInfo c{};
+    c.present = true; c.fresh = true; c.id = 0x3f2a9c1bu; c.size = 65536;
+    crash_json(c.json, sizeof(c.json), "zigbee", 0x4200abcdu, "load access fault", "3f2a9c1b9");
+    CHECK(as_string(out, crash_get_json(out, sizeof(out), c)) ==
+          "{\"present\":true,\"id\":\"3f2a9c1b\",\"size\":65536,\"fresh\":true,"
+          "\"task\":\"zigbee\",\"pc\":\"0x4200abcd\",\"cause\":\"load access fault\",\"elf\":\"3f2a9c1b9\"}");
+
+    c.fresh = false; c.id = 0x0000002au; c.size = 40000;                // an older crash: id is 8 hex digits, zero padded
+    CHECK(as_string(out, crash_get_json(out, sizeof(out), c)) ==
+          "{\"present\":true,\"id\":\"0000002a\",\"size\":40000,\"fresh\":false,"
+          "\"task\":\"zigbee\",\"pc\":\"0x4200abcd\",\"cause\":\"load access fault\",\"elf\":\"3f2a9c1b9\"}");
+
+    c.json[0] = '\0';                                                   // the summary could not be read: still downloadable
+    CHECK(as_string(out, crash_get_json(out, sizeof(out), c)) ==
+          "{\"present\":true,\"id\":\"0000002a\",\"size\":40000,\"fresh\":false}");
+
+    crash_json(c.json, sizeof(c.json), "zigbee", 1, "x", "y");          // too small a buffer: nothing, and a C string
+    CHECK(crash_get_json(out, 30, c) == 0 && out[0] == '\0');
+    CHECK(crash_get_json(out, 10, none) == 0 && out[0] == '\0');
+
+    // The widest summary crash_json can make still fits the reply the WS command builds (400 bytes, with its envelope).
+    const std::string cause(96, 'c');
+    CrashInfo big{};
+    big.present = true; big.fresh = true; big.id = 0xffffffffu; big.size = 65536;
+    CHECK(crash_json(big.json, sizeof(big.json), "0123456789abcde", 0xffffffffu, cause.c_str(), "0123456789abcde") > 0);
+    const size_t n = crash_get_json(out, 330, big);
+    CHECK(n > 0 && n < 330 && out[n - 1] == '}');
+}
+
 void test_prev_run() {
     const auto P  = [](Planned p) { return static_cast<uint32_t>(p); };
     const auto is = [](PrevRun r, bool use, Planned p) {
@@ -244,7 +296,6 @@ void test_ring_unsealed() {
     CHECK(lines_of(r).size() == 1);
 }
 
-std::string as_string(const char* buf, size_t n) { return std::string(buf, n); }
 
 void test_line_json() {
     char out[512];
@@ -374,6 +425,8 @@ int main() {
     test_ring_knows_its_image();
     test_prev_run();
     test_crash_use();
+    test_crash_keep();
+    test_crash_get_json();
     test_ring_clear_keeps_identity();
     test_ring_unsealed();
     test_line_json();

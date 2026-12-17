@@ -8,8 +8,8 @@
 
 #include "log_cloud_core.h"
 
-// Boot: takes the previous run's restart tail out of no-init RAM, starts a fresh one, reads a fresh core
-// dump's summary (once per dump) and allocates the backlog. Call from app_main after sys_state_init() and
+// Boot: takes the previous run's restart tail out of no-init RAM, starts a fresh one, reads the stored core
+// dump's summary (if there is a dump) and allocates the backlog. Call from app_main after sys_state_init() and
 // before log_ring_init(): the hook writes the tail from its first line.
 void log_cloud_boot();
 
@@ -33,6 +33,14 @@ void log_cloud_stats(uint32_t* sent, uint32_t* dropped);
 // summary (a JSON object) when this boot follows a crash, else nullptr. For /api/status.
 const char* log_cloud_reset_reason();
 const char* log_cloud_last_crash();
+
+// The stored core dump (R9), for as long as it is in flash: true and *out filled when there is one; false and
+// *out zeroed (present=false) when there is none or it was cleared. For WS system.crash.get and the download.
+bool log_cloud_crash_info(logcloud::CrashInfo* out);
+
+// WS system.crash.clear: erases the dump and forgets its summary, also for a cloud report that has not gone out.
+// true = no dump is stored now (also when there was none); false = the flash erase failed and the dump stays.
+bool log_cloud_crash_clear();
 
 // On the main task, every few seconds: once log.tail has carried the crash to the link, marks it reported in NVS
 // (the uploader may run on a PSRAM stack, which must not touch flash).

@@ -14,7 +14,7 @@
 #include <cstddef>
 
 // Registers POST /api/settings, POST /api/token/rotate,
-// GET /api/diagnostics/unhandled.
+// GET /api/diagnostics/unhandled, GET /api/logs, GET /api/system/coredump (and the network import routes).
 bool api_system_register(httpd_handle_t hd);
 
 // Shared with the WS command handlers (ws_bridge.cpp):

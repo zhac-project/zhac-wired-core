@@ -21,6 +21,12 @@
 #include "log_ring.h"
 #include "log_cloud.h"
 #include "esp_heap_caps.h"
+#include "coredump_stream.h"
+#include "sdkconfig.h"
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+#include "esp_core_dump.h"
+#include "esp_flash.h"
+#endif
 #include "ws_bridge.h"
 #include "zb_import.h"
 
@@ -264,6 +270,45 @@ static esp_err_t handle_logs_get(httpd_req_t* req) {
     return e;
 }
 
+// GET /api/system/coredump (R9): the stored core dump as it lies in the partition, for esp-coredump and the .elf of
+// the same firmware. 4 KB at a time through one heap buffer that every path frees, so a slow or vanished client holds
+// no more than that. Nothing of the dump is logged.
+static esp_err_t handle_coredump(httpd_req_t* req) {
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    constexpr size_t kChunk = 4096;
+    size_t addr = 0, size = 0;
+    if (esp_core_dump_image_check() == ESP_OK && esp_core_dump_image_get(&addr, &size) == ESP_OK && size) {
+        auto* buf = static_cast<uint8_t*>(heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (!buf) {
+            httpd_resp_set_status(req, "503 Service Unavailable");
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_sendstr(req, "{\"error\":\"no_memory\"}");
+        }
+        logcloud::CrashInfo ci;
+        char disposition[72];
+        if (log_cloud_crash_info(&ci))
+            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump-%08" PRIx32 ".elf\"", ci.id);
+        else
+            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump.elf\"");
+        httpd_resp_set_type(req, "application/octet-stream");
+        httpd_resp_set_hdr(req, "Content-Disposition", disposition);
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        const bool ok = coredump_stream(
+            size, kChunk,
+            [&](size_t off, size_t n) -> const uint8_t* {
+                return esp_flash_read(nullptr, buf, addr + off, n) == ESP_OK ? buf : nullptr;
+            },
+            [&](const uint8_t* p, size_t n) { return httpd_resp_send_chunk(req, reinterpret_cast<const char*>(p), n) == ESP_OK; });
+        heap_caps_free(buf);
+        if (!ok) ESP_LOGW(TAG, "core dump download stopped: the client went away or a flash read failed");
+        return ok ? ESP_OK : ESP_FAIL;
+    }
+#endif
+    httpd_resp_set_status(req, "404 Not Found");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"error\":\"no_dump\"}");
+}
+
 bool api_system_register(httpd_handle_t hd) {
     if (!hd) return false;
     httpd_uri_t u{};
@@ -288,7 +333,13 @@ bool api_system_register(httpd_handle_t hd) {
     u.handler = handle_logs_get;
     auth_register_uri(hd, &u);
 
-    zb_import_register(hd);   // network import / export (R2): 3 more URI handlers, 61 of WS_SERVER_MAX_URI_HANDLERS 64
+    u.uri = "/api/system/coredump"; u.method = HTTP_GET;
+    u.handler = handle_coredump;
+    auth_register_uri(hd, &u);
+
+    // Network import / export (R2): 3 more URI handlers. With the core dump download that is 64 of
+    // WS_SERVER_MAX_URI_HANDLERS 64 (tools/api_contract.py counts): the next route needs the limit raised, in zhac-components.
+    zb_import_register(hd);
 
     ESP_LOGI(TAG, "settings / token / diagnostics routes registered");
     return true;

@@ -2183,6 +2183,29 @@ static void cmd_system_restart(int fd, uint32_t id) {
     }
 }
 
+// ── system.crash.get / system.crash.clear (R9) ──────────────────────────
+// The core dump stored in flash, as the Info page shows it: {"present":false}, or the id, size, whether it caused this
+// boot and its summary (task, pc, cause, elf). The dump itself is GET /api/system/coredump. Not relayed from the
+// remote link (remote_allow.cpp does not list them). Not inlined, like cmd_hub_identify: their buffers would
+// otherwise grow every command's frame in dispatch_envelope.
+__attribute__((noinline)) static void cmd_system_crash_get(int fd, uint32_t id) {
+    logcloud::CrashInfo ci;
+    log_cloud_crash_info(&ci);
+    char buf[400];   // the envelope (about 35 B) around crash_get_json (at most about 270 B)
+    const int h = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":", id);
+    const size_t n = logcloud::crash_get_json(buf + h, sizeof(buf) - h - 1, ci);
+    if (!n) { send_err(fd, id, "failed"); return; }
+    buf[h + n] = '}';
+    ws_server_reply(fd, buf, h + n + 1);
+}
+
+// Erases the dump (a few hundred ms of flash) and forgets its summary; no dump stored still answers ok. The dump is not
+// recoverable, so the page asks first.
+__attribute__((noinline)) static void cmd_system_crash_clear(int fd, uint32_t id) {
+    ESP_LOGW(TAG, "core dump cleared from the web UI");
+    reply_ok_or_err(fd, id, log_cloud_crash_clear(), "erase failed");
+}
+
 // Dispatch a parsed command envelope. Shared by the local WS rx path and,
 // when remote is enabled, the relay path via dispatch_envelope_for_remote().
 static void dispatch_envelope(int fd, JsonDocument& doc) {
@@ -2282,6 +2305,8 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "zigbee.reset")        == 0) { cmd_zigbee_reset(fd, id);             return; }
     if (std::strcmp(cmd, "system.storage_reset") == 0) { cmd_storage_reset(fd, id);           return; }
     if (std::strcmp(cmd, "system.restart")       == 0) { cmd_system_restart(fd, id);          return; }
+    if (std::strcmp(cmd, "system.crash.get")     == 0) { cmd_system_crash_get(fd, id);        return; }
+    if (std::strcmp(cmd, "system.crash.clear")   == 0) { cmd_system_crash_clear(fd, id);      return; }
 #ifdef CONFIG_ZHAC_TEST_CRASH_CMD
     if (std::strcmp(cmd, "debug.crash")          == 0) { cmd_debug_crash(fd, id);             return; }
 #endif
