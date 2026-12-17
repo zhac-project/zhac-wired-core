@@ -149,3 +149,23 @@ in the scope has a schema, and that an entry holds nothing but `params`, `data` 
 **There is no validation yet.** The schemas are checked for coverage, not against real payloads: Python's standard
 library has no validator, and no dependency is added for it. They can drift from the payloads until one exists; a
 client that needs the guarantee should add one.
+
+## 8. Pairing (REST)
+
+Two public REST routes let a client (the Home Assistant setup card) get the API token by holding the hub's button
+instead of copying it. They are in `api/api.json` (`auth: public`) and outside `api/schemas.json`: their answers are
+fixed strings, and `status` carries `pair_button` (true when the board has the button) so a client can tell first.
+
+Both answer only the hub's own page (a foreign `Origin` or a Host that is not the hub's gets 403 `cross_site`), count
+toward the same per-peer lockout as sign-in (429 `too_many_attempts`, `Retry-After: 60`), and are LAN only: the remote
+link does not relay them. The hub logs the request and the approval with the peer's address; it never logs the token or
+the request id.
+
+| Call | Answer |
+|---|---|
+| `POST /api/auth/pair`, `Content-Type: application/json`, body `{}` | `200 {"request_id":"<32 hex>","expires_in":60}`: a request is open for 60 s. `200 {"ok":true,"auth":false}`: sign-in is off, nothing to pair. `501 {"error":"no_button"}`: this board has no pairing button. `409 {"error":"pair_busy"}`: a request (or an approval nobody collected yet) is open; this counts as a failure toward the lockout. |
+| `GET /api/auth/pair/<request_id>` | `200 {"status":"pending"}` until the owner holds the button; `200 {"status":"expired"}` after 60 s without a hold; `200 {"status":"approved","token":"<API token>"}` once, to the address that asked, after the owner held the button 3 to 10 seconds inside the minute. Then, and for any other id or address, `404 {"error":"unknown_request"}` (a failure toward the lockout). An approval nobody collects within 60 s lapses (`expired`). |
+
+The hold must start after the request and be released inside the window; a button already down when the request
+arrives, or held longer than 10 seconds, approves nothing until it is released and pressed again. One request at a time.
+Changing the password or turning sign-in off drops an open request.

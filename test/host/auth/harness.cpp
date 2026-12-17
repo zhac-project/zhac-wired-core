@@ -8,6 +8,9 @@
 // cycling source addresses, IPv6 peers count per /64, wrong passwords share one hub-wide budget, and a
 // lockout answers 429 (HS-06); the serial console shows the full token only while no password is set
 // or after a password lockout asked for it, and the first claim gets a fresh token (HS-07).
+// R7 link-button pairing: a client asks (POST /api/auth/pair), the owner holds the hub's button 3 to 10 s, and
+// the client that asked collects the API token once (GET /api/auth/pair/<id>); the routes are public, so they
+// answer only the hub's own page, share the lockout, and never put the token or the id in a log.
 #include "auth.h"
 
 #include <arpa/inet.h>
@@ -15,6 +18,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 // ── fakes ───────────────────────────────────────────────────────────────────
 static std::map<std::string, std::string> g_nvs;   // "key" -> bytes (one namespace is enough here)
@@ -23,6 +27,10 @@ static bool        g_ws_socket_authed = false;     // one open browser socket
 static int64_t     g_now_us = 1000000;
 static uint32_t    g_setup_left = 0;               // the first-claim window
 static std::string g_serial;                       // what auth.cpp printed on the console
+static std::string g_log;                          // every ESP_LOG line, "<level> <tag>: <text>"
+static bool        g_button = true;                // pair_button_present(): the board has a button
+static int         g_watch_on = 0, g_watch_off = 0;   // pair_button_watch calls
+static size_t      g_last_fill_len = 0;
 
 int64_t esp_timer_get_time() { return g_now_us; }
 static bool g_entropy_on = false;      // between bootloader_random_enable and _disable
@@ -30,8 +38,19 @@ static int  g_entropy_calls = 0;
 static bool g_last_fill_entropy = false;
 void bootloader_random_enable(void)  { g_entropy_on = true;  g_entropy_calls++; }
 void bootloader_random_disable(void) { g_entropy_on = false; g_entropy_calls++; }
+void host_log(const char* level, const char* tag, const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    g_log += std::string(level) + " " + tag + ": " + buf + "\n";
+}
+bool pair_button_present() { return g_button; }
+void pair_button_watch(bool on) { (on ? g_watch_on : g_watch_off)++; }
 void esp_fill_random(void* buf, size_t len) {
     static uint8_t n = 0;
+    g_last_fill_len = len;
     for (size_t i = 0; i < len; i++) static_cast<uint8_t*>(buf)[i] = n++;
     g_last_fill_entropy = g_entropy_on;
 }
@@ -155,8 +174,9 @@ extern "C" int __wrap_printf(const char* fmt, ...) {
 
 // POST `body` to `uri` from peer `fd`, the way the hub's own page would; returns the HTTP status.
 static std::string post(const char* uri, int fd, const std::string& body,
-                        const char* type = "application/json", const std::string& key = "") {
-    g_hdr = {{"Host", "192.168.1.5"}, {"Origin", "http://192.168.1.5"}};
+                        const char* type = "application/json", const std::string& key = "",
+                        const char* origin = "http://192.168.1.5", const char* host = "192.168.1.5") {
+    g_hdr = {{"Host", host}, {"Origin", origin}};
     if (type) g_hdr["Content-Type"] = type;
     if (!key.empty()) g_hdr["X-Api-Key"] = key;
     g_body = body;
@@ -167,6 +187,22 @@ static std::string post(const char* uri, int fd, const std::string& body,
     g_resp_hdr_dups = 0;
     const httpd_uri_t& u = g_routes.at(uri);
     httpd_req_t r{body.size(), u.user_ctx, fd};
+    u.handler(&r);
+    return g_status;
+}
+// GET `path` (the route's pattern is path minus the id) from peer `fd`, as the hub's own page would.
+static std::string get(const std::string& path, int fd, const char* origin = "http://192.168.1.5",
+                       const char* host = "192.168.1.5") {
+    g_hdr = {{"Host", host}, {"Origin", origin}};
+    g_body.clear();
+    g_status = "200 OK";
+    g_resp.clear();
+    g_retry_after.clear();
+    g_resp_hdr.clear();
+    g_resp_hdr_dups = 0;
+    const httpd_uri_t& u = g_routes.at("/api/auth/pair/*");
+    httpd_req_t r{0, u.user_ctx, fd};
+    std::snprintf(r.uri, sizeof(r.uri), "%s", path.c_str());
     u.handler(&r);
     return g_status;
 }
@@ -327,6 +363,220 @@ int main() {
     g_nvs_fail = false;
     boot();
     expect("  a reboot brings the saved off back: the owner was told it would", !auth_enabled());
+
+
+    // ── link-button pairing (R7) ──
+    // A request lasts a minute and the failures of the tests above have long left their window.
+    g_now_us += 61 * 1000000LL;
+    auth_set_enabled(true);
+    g_log.clear();
+    g_serial.clear();
+    const std::string tok = current_token();
+    std::vector<std::string> seen_ids;                 // every request id handed out: none may reach a log
+    std::vector<std::string> tokens = {tok};           // every token the hub had: none may reach a log
+    auto rid = [] {
+        const size_t at = g_resp.find("\"request_id\":\"");
+        return at == std::string::npos ? std::string() : g_resp.substr(at + 14, 32);
+    };
+    auto hex32 = [](const std::string& s) {
+        if (s.size() != 32) return false;
+        for (char c : s) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        return true;
+    };
+    auto sample = [](bool pressed) { g_now_us += 50 * 1000; return auth_pair_tick(pressed); };   // the 50 ms timer
+    auto hold = [&](int ms) {                          // press for `ms`, release; the release's answer
+        for (int t = 0; t < ms; t += 50) sample(true);
+        return sample(false);
+    };
+    auto open_request = [&](int fd, bool button_up = true) {   // a client asks; the timer's first sample follows
+        post("/api/auth/pair", fd, "{}");
+        const std::string id = rid();
+        seen_ids.push_back(id);
+        if (button_up && !id.empty()) sample(false);
+        return id;
+    };
+    const std::string kPoll = "/api/auth/pair/";
+
+    // pair_post_needs_json_and_hub_page_origin: a web page of another site, a rebinding name, or a non-JSON post
+    expect("pair: a foreign Origin gets 403 cross_site and starts nothing",
+           post("/api/auth/pair", 70, "{}", "application/json", "", "http://evil.example") == "403 Forbidden" &&
+           g_resp == "{\"error\":\"cross_site\"}" && g_watch_on == 0);
+    expect("  a Host that is not the hub's too, sign-in on",
+           post("/api/auth/pair", 70, "{}", "application/json", "", "http://rebind.example", "rebind.example") ==
+               "403 Forbidden" && g_watch_on == 0);
+    expect("  text/plain is refused 415",
+           post("/api/auth/pair", 70, "{}", "text/plain") == "415 Unsupported Media Type" && g_watch_on == 0);
+    expect("  a JSON post with no body is refused 400", post("/api/auth/pair", 70, "") == "400 Bad Request");
+    expect("  the poll of a foreign page gets 403 too",
+           get(kPoll + "0123456789abcdef0123456789abcdef", 70, "http://evil.example") == "403 Forbidden" &&
+           g_resp == "{\"error\":\"cross_site\"}");
+    expect("  and that answer has the security headers", sec());
+
+    // pair_with_sign_in_off_answers_auth_false
+    auth_set_enabled(false);
+    expect("pair: with sign-in off the answer is auth:false and nothing starts",
+           post("/api/auth/pair", 70, "{}") == "200 OK" && g_resp == "{\"ok\":true,\"auth\":false}" && g_watch_on == 0);
+    auth_set_enabled(true);
+
+    // pair_without_button_answers_501
+    g_button = false;
+    bool all501 = true;
+    for (int i = 0; i < 7; i++)
+        all501 = all501 && post("/api/auth/pair", 70, "{}") == "501 Not Implemented" && g_resp == "{\"error\":\"no_button\"}";
+    expect("pair: a hub without a button answers 501 no_button, and starts nothing", all501 && g_watch_on == 0);
+    expect("  asking it is no failure: the peer is never locked out", post("/api/auth/pair", 70, "{}") == "501 Not Implemented");
+    g_button = true;
+
+    // the whole way: ask, wait, hold, collect
+    const std::string id1 = open_request(71);
+    expect("pair: a request answers 200 with a 32-hex id and 60 s", hex32(id1) &&
+           g_status == "200 OK" && g_resp == "{\"request_id\":\"" + id1 + "\",\"expires_in\":60}");
+    expect("  the id is 16 bytes from the random generator", g_last_fill_len == 16);
+    expect("  and the button is watched", g_watch_on == 1);
+    expect("  the log names the peer and what to do",
+           g_log.find("pairing requested from 10.0.0.71: hold the hub button 3-10 s within 60 s") != std::string::npos);
+    expect("  the poll says pending, with a query string too",
+           get(kPoll + id1, 71) == "200 OK" && g_resp == "{\"status\":\"pending\"}" && sec() &&
+           get(kPoll + id1 + "?t=1", 71) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+
+    // pair_poll_other_peer_404, pair_poll_wrong_id_404_and_lockout
+    expect("pair_poll_other_peer_404: another peer with the right id gets 404",
+           get(kPoll + id1, 72) == "404 Not Found" && g_resp == "{\"error\":\"unknown_request\"}");
+    expect("  and a single wrong id too", get(kPoll + "00000000000000000000000000000000", 71) == "404 Not Found");
+    expect("  the right id with something after it is no id either",
+           get(kPoll + id1 + "0", 71) == "404 Not Found" && get(kPoll + id1 + "/", 71) == "404 Not Found");
+    expect("  the asker still sees its request, and nothing was taken",
+           get(kPoll + id1, 71) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+
+    // a press that is too short or too long, then the right one
+    hold(2000);
+    expect("  a 2 s press does not approve", get(kPoll + id1, 71) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+    for (int i = 0; i < 12 * 20; i++) sample(true);    // 12 s down
+    sample(false);
+    expect("  a 12 s press does not either", get(kPoll + id1, 71) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+    expect("  the timer keeps sampling while the request waits", hold(100) == true);
+    const int on_before = g_watch_on;
+    expect("  the hold itself says the request is done", hold(4000) == false);
+    expect("  the log says the button approved", g_log.find("pairing approved by the button") != std::string::npos);
+
+    // pair_poll_pending_then_approved_gives_token_once
+    expect("pair_poll_pending_then_approved_gives_token_once: another peer still gets nothing",
+           get(kPoll + id1, 72) == "404 Not Found" && g_resp.find("token") == std::string::npos);
+    expect("  the asker gets the API token", get(kPoll + id1, 71) == "200 OK" && resp_token() == tok &&
+           g_resp == "{\"status\":\"approved\",\"token\":\"" + tok + "\"}");
+    {
+        char via[33];
+        auth_token_copy(via, sizeof(via));
+        expect("  which is auth_token_copy's", resp_token() == via);
+    }
+    expect("  the log says it was handed over, to the peer",
+           g_log.find("pairing approved: token handed to 10.0.0.71") != std::string::npos);
+    expect("  the second poll gets 404", get(kPoll + id1, 71) == "404 Not Found" &&
+           g_resp == "{\"error\":\"unknown_request\"}" && g_resp.find(tok) == std::string::npos);
+    expect("  (the watch was started once and not again)", on_before == 1 && g_watch_on == 1);
+
+    // a press with no request waiting changes nothing, and does not approve the next one
+    expect("pair: a press with no request is ignored, the answer is 'not pending'", hold(5000) == false);
+    expect("  sign-in is still on with the same token", auth_enabled() && current_token() == tok && g_ws_token == tok);
+    const std::string id2 = open_request(73);
+    expect("  a press that ended before the next request approves nothing",
+           hex32(id2) && id2 != id1 && get(kPoll + id2, 73) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+    expect("  the first id is dead for good", get(kPoll + id1, 73) == "404 Not Found");
+
+    // pair_second_post_while_pending_409_then_429
+    bool busy = true;
+    for (int i = 0; i < 5; i++)
+        busy = busy && post("/api/auth/pair", 77, "{}") == "409 Conflict" && g_resp == "{\"error\":\"pair_busy\"}";
+    expect("pair_second_post_while_pending_409_then_429: a second ask while one waits is 409 pair_busy", busy);
+    expect("  the sixth is locked out: 429 with Retry-After",
+           post("/api/auth/pair", 77, "{}") == "429 Too Many Requests" && g_retry_after == "60");
+    expect("  and so is its poll", get(kPoll + id2, 77) == "429 Too Many Requests");
+    expect("  the waiting request is untouched, and no watch was started for the refused asks",
+           get(kPoll + id2, 73) == "200 OK" && g_resp == "{\"status\":\"pending\"}" && g_watch_on == 2);
+    expect("  even the asker itself is told 409 while it waits",
+           post("/api/auth/pair", 73, "{}") == "409 Conflict" && g_resp == "{\"error\":\"pair_busy\"}");
+
+    expect("pair: the second request's own hold approves it", hold(4000) == false && get(kPoll + id2, 73) == "200 OK" &&
+           resp_token() == tok);
+    expect("  and a second poll gets nothing", get(kPoll + id2, 73) == "404 Not Found");
+
+    // pair_expired_after_60s: with the timer running, and with nobody sampling
+    const std::string id3 = open_request(74);
+    for (int i = 0; i < 59 * 20; i++) sample(false);
+    expect("pair_expired_after_60s: still pending a second before the end",
+           get(kPoll + id3, 74) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+    bool pending = true;
+    for (int i = 0; i < 2 * 20 && pending; i++) pending = sample(false);
+    expect("  the timer is told it is done at the end", !pending);
+    expect("  the log says it expired", g_log.find("pairing request expired") != std::string::npos);
+    expect("  the poll says expired, with no token", get(kPoll + id3, 74) == "200 OK" &&
+           g_resp == "{\"status\":\"expired\"}");
+    expect("  a press after the end does not revive it", hold(4000) == false && get(kPoll + id3, 74) == "200 OK" &&
+           g_resp == "{\"status\":\"expired\"}");
+    const std::string id4 = open_request(74);
+    g_now_us += 61 * 1000000LL;                         // nobody sampled: the timer was off
+    expect("  a request nobody sampled expires on the poll", hex32(id4) && get(kPoll + id4, 74) == "200 OK" &&
+           g_resp == "{\"status\":\"expired\"}");
+    const std::string id5 = open_request(74, false);   // the button is down at the request
+    expect("  and an expired one gives way to a new ask", hex32(id5) && id5 != id4 && g_status == "200 OK");
+
+    // a button already down when the request arrives never approves (stuck low, or a finger on it)
+    for (int i = 0; i < 8 * 20; i++) sample(true);
+    sample(false);
+    expect("pair_button_down_at_request: held through the request and released, still pending",
+           get(kPoll + id5, 74) == "200 OK" && g_resp == "{\"status\":\"pending\"}");
+
+    // pair_poll_wrong_id_404_and_lockout: malformed and wrong ids count as failures
+    g_now_us += 61 * 1000000LL;                         // id5 lapses; the lockouts above clear
+    const char* bad[] = {"0123456789abcdef0123456789abcde", "0123456789ABCDEF0123456789ABCDEF",
+                         "0123456789abcdef0123456789abcdeg", "0123456789abcdef0123456789abcdef0", ""};
+    bool all404 = true;
+    for (int i = 0; i < 5; i++) all404 = all404 && get(kPoll + bad[i], 78) == "404 Not Found" &&
+                                         g_resp == "{\"error\":\"unknown_request\"}";
+    expect("pair_poll_wrong_id_404_and_lockout: a short, upper-case, non-hex, long or empty id is 404", all404);
+    expect("  five of them lock the peer out", get(kPoll + "0123456789abcdef0123456789abcdef", 78) == "429 Too Many Requests");
+    {   // the same peer as the asker: five wrong guesses lock it out, even when it holds a pending request
+        g_now_us += 61 * 1000000LL;
+        const std::string id6 = open_request(80);
+        for (int i = 0; i < 5; i++) get(kPoll + "ffffffffffffffffffffffffffffffff", 80);
+        expect("  a peer guessing ids is locked out of its own request", get(kPoll + id6, 80) == "429 Too Many Requests");
+    }
+
+    // the token changes or sign-in goes off between the approval and the pickup: nothing is handed out
+    g_now_us += 61 * 1000000LL;
+    {
+        const std::string id7 = open_request(81);
+        hold(4000);
+        char fresh[33];
+        auth_rotate_token(fresh, sizeof(fresh));
+        tokens.push_back(fresh);
+        expect("pair: a rotated token drops an approval that was not collected",
+               get(kPoll + id7, 81) == "404 Not Found" && g_resp.find("token") == std::string::npos);
+        const std::string id8 = open_request(81);
+        hold(4000);
+        auth_set_enabled(false);
+        auth_set_enabled(true);
+        expect("  and so does turning sign-in off", get(kPoll + id8, 81) == "404 Not Found");
+        g_now_us += 61 * 1000000LL;
+    }
+
+    // pair_logs_never_hold_the_token_or_id
+    {
+        bool clean = true;
+        const std::string all = g_log + g_serial;
+        for (const std::string& id : seen_ids) clean = clean && all.find(id) == std::string::npos;
+        for (const std::string& t : tokens) clean = clean && all.find(t) == std::string::npos;
+        clean = clean && all.find(current_token()) == std::string::npos;
+        expect("pair_logs_never_hold_the_token_or_id: no id, no token in the log or on the console", clean);
+        expect("  but the requests and approvals are there", g_log.find("pairing requested from") != std::string::npos &&
+               g_log.find("pairing approved by the button") != std::string::npos);
+        bool distinct = true;                            // a request id is never a token, nor another request's id
+        for (size_t i = 0; i < seen_ids.size(); i++) {
+            for (const std::string& t : tokens) distinct = distinct && seen_ids[i] != t;
+            for (size_t j = i + 1; j < seen_ids.size(); j++) distinct = distinct && seen_ids[i] != seen_ids[j];
+        }
+        expect("  and no request id repeats or is the token", distinct && seen_ids.size() >= 8);
+    }
 
     std::fprintf(stdout, g_fail ? "\n%d FAILURE(S)\n" : "\nauth OK\n", g_fail);
     return g_fail;

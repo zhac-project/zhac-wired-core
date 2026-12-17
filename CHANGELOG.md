@@ -115,6 +115,15 @@ contents become the release-tag annotation at `just release`.
     byte first); a wrong CRC is refused, unless `fix_crc` is true: some labels print a wrong CRC and the hub then
     writes the right one. The reply names the IEEE and the length. The code is never logged.
   - Host test `components/esp_zigbee_backend/test/host` (`install_code`): the vectors of zigbee-herdsman's tests.
+- **Pair a client with the hub's button instead of copying the token**: a client asks (`POST /api/auth/pair`), then
+  holding the hub's BOOT button for 3 to 10 seconds within a minute gives it the API token, once
+  (`GET /api/auth/pair/<id>`). On the S31 board the button is BOOT (GPIO61) and the status LED blinks white while a
+  request waits; boards without a usable button (the P4 boards: BOOT is the Ethernet line) answer that the hub has no
+  button, and a button on another pin can be set with `ZHAC_PAIR_BUTTON_GPIO`. Not tested on hardware yet.
+  - Both routes answer only the hub's own page and share the sign-in lockout; a second ask while one is open, a wrong
+    or foreign id and a wrong address count as failures. The token goes only to the address that asked, once, and the
+    token and the request id are never logged. A button already down when the request arrives, a hold under 3 or over
+    10 seconds, or one that ends after the minute approves nothing. `GET /api/status` says `pair_button`.
 
 ### Fixed
 

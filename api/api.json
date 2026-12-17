@@ -3,6 +3,8 @@
   "rest": [
     {"method": "GET", "path": "/*", "auth": "public"},
     {"method": "POST", "path": "/api/auth/login", "auth": "public"},
+    {"method": "POST", "path": "/api/auth/pair", "auth": "public"},
+    {"method": "GET", "path": "/api/auth/pair/*", "auth": "public"},
     {"method": "POST", "path": "/api/auth/password", "auth": "token"},
     {"method": "POST", "path": "/api/auth/setup", "auth": "public"},
     {"method": "POST", "path": "/api/backup/full", "auth": "token"},

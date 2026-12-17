@@ -26,10 +26,12 @@ constexpr uint8_t  kLevel      = 40;    // out of 255: a dev-board LED is bright
 constexpr uint32_t kTickMs     = 100;
 constexpr uint32_t kFlashMs    = 120;   // one blue flash per traffic burst
 constexpr uint32_t kBlinkTicks = 5;     // green: 500 ms on, 500 ms off
+constexpr uint32_t kAttentionMs = 250;  // white: 250 ms on, 250 ms off
 
 led_strip_handle_t s_strip = nullptr;
 esp_timer_handle_t s_tick  = nullptr;
 volatile uint32_t  s_flash_until_ms = 0;   // written on the pump task, read on the timer task
+volatile uint32_t  s_attention_until_ms = 0;   // 0 = none; written by whoever asks, read on the timer task
 uint32_t           s_ticks = 0;
 uint8_t            s_cur[3] = {0, 0, 0};
 
@@ -46,6 +48,12 @@ void show(uint8_t r, uint8_t g, uint8_t b) {
 
 void on_tick(void*) {
     s_ticks++;
+    const uint32_t until = s_attention_until_ms;
+    if (until != 0 && static_cast<int32_t>(until - now_ms()) > 0) {
+        const uint8_t w = ((now_ms() / kAttentionMs) & 1) ? 0 : kLevel;
+        show(w, w, w);
+        return;
+    }
     if (static_cast<int32_t>(s_flash_until_ms - now_ms()) > 0) { show(0, 0, kLevel); return; }
     bool open = false;
     int  remaining = 0;
@@ -97,6 +105,16 @@ void status_led_start(void) {
              CONFIG_ZHAC_STATUS_LED_GPIO);
 }
 
+bool status_led_present(void) { return s_strip != nullptr; }
+
+void status_led_attention(uint32_t ms) {
+    uint32_t until = ms ? now_ms() + ms : 0;
+    if (ms && until == 0) until = 1;   // 0 means "none"
+    s_attention_until_ms = until;
+}
+
 #else
 void status_led_start(void) {}
+bool status_led_present(void) { return false; }
+void status_led_attention(uint32_t) {}
 #endif

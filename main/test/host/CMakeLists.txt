@@ -111,3 +111,8 @@ else()
     message(WARNING "Lua 5.5 not found at ${LUA_DIR}: lua_io_tests not built "
                     "(configure the firmware with IDF once, or pass -DLUA_DIR=<georgik__lua>)")
 endif()
+
+# Link-button pairing: the request window, the button hold and the one-time pickup (R7).
+add_executable(pair_core_tests test_pair_core.cpp)
+target_include_directories(pair_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME pair_core COMMAND pair_core_tests)

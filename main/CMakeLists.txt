@@ -63,6 +63,7 @@ idf_component_register(
         "api_scripts.cpp"
         "api_system.cpp"
         "status_led.cpp"
+        "pair_button.cpp"
         "user_io_config.cpp"
         "user_io.cpp"
         "api_io.cpp"

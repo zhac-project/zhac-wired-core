@@ -176,6 +176,19 @@ menu "ZHAC wired-core board"
             Green blink while the join window is open, blue flash on Zigbee
             traffic, off otherwise. The S31 dev board has one on GPIO 60.
 
+    config ZHAC_PAIR_BUTTON_GPIO
+        int "Pairing button GPIO (active low), -1 = none"
+        default 61 if IDF_TARGET_ESP32S31
+        default -1
+        help
+            A client (the Home Assistant setup card) asks the hub to pair, and holding
+            this button for 3 to 10 seconds within a minute hands it the API token, once.
+            The button is read only while a request waits. GPIO 61 is the S31 board's BOOT
+            button: a strapping pin that only matters at reset (a hold at reset enters
+            download mode), free at run time. The P4 boards' BOOT (GPIO 35) is the Ethernet
+            TXD1 line and cannot be used: leave -1 there (the hub then says it has no
+            button) or wire an external button to a free pin, to ground, and set it here.
+
     config ZHAC_AUDIO
         bool "Hub speaker: generated sounds (ES8311 codec)"
         depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31

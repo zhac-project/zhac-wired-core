@@ -45,5 +45,11 @@ bool   auth_request_signed_in(httpd_req_t* req);
 // /api/auth/login, /api/auth/setup, the SPA), which apply the filter themselves.
 esp_err_t auth_register_uri(httpd_handle_t hd, const httpd_uri_t* u);
 
-// POST /api/auth/login and /api/auth/setup (public), /api/auth/password.
+// POST /api/auth/login and /api/auth/setup (public), /api/auth/password, and the link-button pairing routes
+// POST /api/auth/pair and GET /api/auth/pair/<request_id> (public; pair_core.h has the rules, the token is
+// handed out once to the client that asked after the owner held the hub's button 3-10 s).
 void auth_register(httpd_handle_t hd);
+
+// One sample of the pairing button (pair_button.cpp's 50 ms timer, `pressed` = the level is low). True while
+// a request is still waiting for the button; false when there is none (or it just ended): stop sampling.
+bool   auth_pair_tick(bool pressed);

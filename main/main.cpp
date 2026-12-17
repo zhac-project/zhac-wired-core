@@ -395,7 +395,7 @@ extern "C" void app_main() {
     httpd_handle_t hd = ws_server_get_handle();
     if (hd) {
         api_status_register(hd);
-        auth_register(hd);   // /api/auth/login|setup (public), /api/auth/password
+        auth_register(hd);   // /api/auth/login|setup|pair (public), /api/auth/password
         api_devices_register(hd);
         api_net_register(hd);      // replaces mono's api_wifi_register
         api_rules_register(hd);

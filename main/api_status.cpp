@@ -28,6 +28,7 @@
 #include "net_discovery.h"
 #include "ntp_cfg.h"
 #include "ota_update.h"
+#include "pair_button.h"
 #include "radio_state.h"
 #include "sdkconfig.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_last_error
@@ -77,6 +78,7 @@ static void fill_auth(JsonObject doc) {
     doc["auth_setup_required"] = sys_auth_enabled() && !auth_password_is_set();
     doc["auth_setup_secs_left"] = auth_setup_secs_left();   // 0 = closed; power-cycle the hub to reopen
     if (auth_storage_error()) doc["auth_storage_error"] = true;   // sign-in forced on, serial token only
+    doc["pair_button"] = pair_button_present();   // the setup card may offer "press the button on the hub"
 }
 
 void api_status_fill(JsonObject doc) {
