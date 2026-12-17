@@ -22,7 +22,10 @@
 
 namespace zbimport {
 
-constexpr size_t kMaxJson = 64 * 1024;       // the file, bytes
+// The file, bytes: about 200 devices of 8 endpoints with 12 + 12 clusters fit. zb_import.cpp reads a request body into
+// a PSRAM block of its Content-Length and wipes it after parsing (it holds the key's hex), so the size costs no
+// internal RAM.
+constexpr size_t kMaxJson = 256 * 1024;
 constexpr size_t kMaxApply = kMaxJson + 64;  // the apply request: the file in {"confirm":"IMPORT","import":...}
 constexpr size_t kMaxEp = 8;                 // endpoints a ZapDevice holds
 
@@ -32,8 +35,8 @@ struct Network {
     uint64_t ext_pan;
     uint8_t  channel;
     uint8_t  key[16];
-    uint8_t  key_seq;
-    uint32_t nwk_fc;      // the old coordinator's outgoing NWK frame counter
+    uint8_t  key_seq;     // always 0: a file with another one is refused (Err::KeySeq)
+    uint32_t nwk_fc;      // the old coordinator's outgoing NWK frame counter; 0 = unknown (0 in the file, or none)
     uint32_t created;     // unix seconds the file was made; 0 = unknown
 };
 
@@ -65,15 +68,17 @@ struct Plan {
     uint16_t warnings;     // kWarn* bits
 };
 
-enum class Err : uint8_t { None, Json, Format, Version, Hex, Channel, Pan, ExtPan, Key, DupDevice, CoordAsDevice, Nwk, TooMany, TooLarge, Confirm };
+enum class Err : uint8_t { None, Json, Format, Version, Hex, Channel, Pan, ExtPan, Key, DupDevice, CoordAsDevice, Nwk, TooMany, TooLarge, Confirm, KeySeq };
 
-// The file is usable, but not all of it: key_seq != 0 (the stack takes the key only), clusters past
-// ZAP_CLUSTERS_PER_EP or a name past its field cut, a device without endpoints (interviewed again after the import).
-constexpr uint16_t kWarnKeySeq = 1, kWarnClustersCut = 2, kWarnNamesCut = 4, kWarnNoEndpoints = 8;
+// The file is usable, but not all of it: clusters past ZAP_CLUSTERS_PER_EP or a name past its field cut, a device
+// without endpoints (interviewed when it next talks to the hub).
+constexpr uint16_t kWarnClustersCut = 2, kWarnNamesCut = 4, kWarnNoEndpoints = 8;
 
 // Parses and validates `json` (len bytes, no NUL needed). The devices go to `storage`, room for `cap` (the pool's
 // capacity); more than `cap` devices, or a device with more than 8 endpoints, is Err::TooMany. On any error `*out` is
 // an empty plan (no key, no devices): nothing half-imported. An IEEE of 0 or all FF (coordinator or device) is Err::Hex.
+// A network key sequence other than 0 (a key rotated before) is Err::KeySeq: the stack forms the network with
+// sequence 0, and switching to the file's (ezb_secur_switch_network_key) is not bench-tested yet.
 // `pool` is where the document's memory comes from (null: the heap).
 Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool = nullptr);
 
@@ -81,7 +86,7 @@ Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap, 
 // reads it; Err::Confirm when "confirm" is not exactly "IMPORT" (the bare file included).
 Err parse_apply(const char* body, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool = nullptr);
 
-// English, short, never contains input bytes.
+// English, short, never contains input bytes. Err::KeySeq is the code "key_seq_unsupported", which the browser words.
 const char* err_text(Err e);
 
 // The 400 reply {"error":"<err_text>"}, NUL-terminated, and its length; 0 and an empty string when it does not fit.
@@ -89,8 +94,8 @@ size_t error_json(Err e, char* out, size_t cap);
 
 // The preview reply, NUL-terminated, and its length; 0 when it does not fit `cap` (never cut JSON):
 //   {"source","network":{"coordinator_ieee","pan_id","extended_pan_id","channel","key_seq"},
-//    "devices":N,"routers":R,"end_devices":E,"with_endpoints":K,"warnings":["key_seq","clusters_cut","names_cut",
-//    "no_endpoints"],"replaces":{"devices":C,"pan_id":"xxxx"}}
+//    "devices":N,"routers":R,"end_devices":E,"with_endpoints":K,"warnings":["clusters_cut","names_cut","no_endpoints"],
+//    "replaces":{"devices":C,"pan_id":"xxxx"}}
 // `current_devices` / `current_pan` are what the import replaces. Never the key.
 size_t preview_json(const Plan& p, size_t current_devices, uint16_t current_pan, char* out, size_t cap);
 
@@ -101,7 +106,9 @@ size_t preview_json(const Plan& p, size_t current_devices, uint16_t current_pan,
 // last_seen 0.
 void to_record(const Device& d, ZapDevice* out);
 
-// The NWK frame counter the imported network must start from: backup::fc_target(n.nwk_fc, n.created, now, fc_now).
+// The NWK frame counter the imported network must start from: backup::fc_target(n.nwk_fc, n.created, now, fc_now). A
+// counter of 0 is unknown, not "no raise" (fc_target's reading of 0): 90 days at 20 frames a second from 0, whatever the
+// file's date, and never below the hub's own counter + 100000.
 uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now);
 
 // Unix seconds, 0 while the clock was never set (below 2023-11, backup.cpp's kClockSet): last_seen and the export's
@@ -118,10 +125,15 @@ bool backup_fresh(int64_t at_s, int64_t now_s);
 // network on the imported records: preview and apply answer 409 on_trial, as the full restore does.
 bool ota_settled(const char* ota_state);
 
+// Why preview and apply answer 409 now, or nullptr: "on_trial" (not ota_settled), "restarting" (an import is staged and
+// the restart is on its way), "zigbee_not_running" (the stack holds no network, as the export refuses), in that order.
+const char* refusal(const char* ota_state, bool restarting, bool zigbee_up);
+
 // The hub's side of apply, called in this order by apply(): a false stops it there.
 struct ApplyIo {
     virtual void forget_all() = 0;                                   // every Zigbee device, record, state, options
     virtual bool add(const ZapDevice& rec) = 0;                      // one record into the pool and the device store
+    virtual void breathe() = 0;                                      // after every 16th add: a tick off the CPU
     virtual bool flush() = 0;                                        // the records on flash
     virtual bool put_stage(const uint8_t* blob, size_t n) = 0;       // zb_import_stage.h's blob
     virtual bool put_mark() = 0;                                     // last: the next boot forms the staged network
@@ -130,7 +142,8 @@ struct ApplyIo {
 
 enum class Stop : uint8_t { Done, Records, Stage, Mark };   // where apply() stopped; Done = all written
 
-// Forget the hub's devices, add the plan's (to_record, last_seen = `now`: 0 while the clock is not set), flush, stage
+// Forget the hub's devices, add the plan's (to_record, last_seen = `now`: 0 while the clock is not set; a breathe()
+// after every 16th: the web server's task must not starve the idle task's watchdog over 200 flash writes), flush, stage
 // the network (min_fc = frame_counter_target at apply time), write the mark. A cut anywhere leaves either no mark
 // (the next boot changes nothing; the import can run again) or the mark with a whole stage (Review Focus 1). A stage
 // or mark write that fails drops the stage (best effort): the key does not stay at rest behind a failed apply, and a

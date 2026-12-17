@@ -9,11 +9,12 @@
 //                                       then the hub restarts and forms the imported network
 //   GET  /api/network/backup?confirm=1  this hub's network as a zigpy open coordinator backup: THE KEY IN CLEAR
 //
-// Refusals: 400 {"error":"<err_text>"}; 409 {"error":"take a full backup first"} unless a full backup went out in the
-// last 30 minutes or the hub has no Zigbee devices (plan ruling 3); 409 {"error":"on_trial"} while a firmware update is
-// on trial (a restart could boot the previous image). Both bodies carry the network key's hex: read
-// into PSRAM and wiped once parsed, as is every copy of the key here. They run on the web server's task, the apply
-// for seconds (it rewrites every device record), as the full backup does.
+// Refusals: 400 {"error":"<err_text>"} (a rotated key: "key_seq_unsupported"); 409 {"error":"take a full backup first"}
+// unless a full backup went out in the last 30 minutes or the hub has no Zigbee devices (plan ruling 3); 409
+// {"error":"on_trial"} while a firmware update is on trial (a restart could boot the previous image), "restarting" while
+// an import is staged, "zigbee_not_running" while the stack holds no network. Both bodies carry the network key's hex:
+// read into PSRAM and wiped once parsed, as is every copy of the key here. They run on the web server's task, the apply
+// for seconds (it rewrites every device record, a tick off the CPU every 16), as the full backup does.
 #include "zb_import.h"
 
 #include <cstdio>
@@ -78,12 +79,15 @@ esp_err_t reply(httpd_req_t* req, const char* status, const char* body) {
     return httpd_resp_sendstr(req, body);
 }
 
-// True once it answered 409: the firmware is on trial or rolling back (zbimport::ota_settled: a restart may boot the
-// previous image, which leaves the mark and the stage for a later update), or an import is staged already.
+// True once it answered 409 (zbimport::refusal): the firmware is on trial or rolling back (a restart may boot the
+// previous image, which leaves the mark and the stage for a later update), an import is staged already, or the Zigbee
+// stack holds no network (as the export refuses).
 bool refused_now(httpd_req_t* req) {
-    if (!zbimport::ota_settled(ota_update_state())) reply(req, "409 Conflict", "{\"error\":\"on_trial\"}");
-    else if (s_restarting) reply(req, "409 Conflict", "{\"error\":\"restarting\"}");
-    else return false;
+    const char* why = zbimport::refusal(ota_update_state(), s_restarting, esp_zigbee_backend_network_up());
+    if (!why) return false;
+    char b[48];
+    snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
+    reply(req, "409 Conflict", b);
     return true;
 }
 
@@ -176,6 +180,7 @@ struct PoolIo : zbimport::ApplyIo {
         zigbee_pool_unlock();
         return d && zap_store_save_device(&rec);
     }
+    void breathe() override { vTaskDelay(1); }   // IDLE runs: 200 flash writes would starve it into the task watchdog
     bool flush() override {
         zigbee_pool_mark_dirty();   // the NWK index, for any frame before the restart
         zap_store_flush_now();      // anything else waiting goes to flash before the mark

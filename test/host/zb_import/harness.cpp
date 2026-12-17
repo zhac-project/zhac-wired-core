@@ -121,7 +121,6 @@ static void test_refusals() {
     CHECK(Run(rep(sample(), "\"version\":1,", "")).err == Err::Version, "no version");
     CHECK(Run(rep(sample(), "\"zigbee2mqtt\"", "\"deconz\"")).err == Err::Format, "an unknown source");
     CHECK(Run(rep(sample(), "\"nwk_frame_counter\":123456", "\"nwk_frame_counter\":-1")).err == Err::Format, "a negative frame counter");
-    CHECK(Run(rep(sample(), ",\"nwk_frame_counter\":123456", "")).err == Err::Format, "no frame counter: it would silently mean 0");
     CHECK(Run(rep(sample(), "\"devices\":[", "\"devs\":[")).err == Err::Format, "no devices array");
     CHECK(Run(rep(sample(), "\"network\":", "\"net\":")).err == Err::Format, "no network object");
     CHECK(Run(rep(sample(), "\"end_device\"", "\"coordinator\"")).err == Err::Format, "a device type that is no router or end device");
@@ -161,6 +160,19 @@ static void test_refusals() {
     CHECK(Run(rep(sample(), kKeyHex, "000102030405060708090a0b0c0d0e0g")).err == Err::Key, "key: not hex");
     CHECK(Run(rep(sample(), "\"network_key\":\"000102030405060708090a0b0c0d0e0f\",", "")).err == Err::Key, "no key");
 
+    // A key rotated before (sequence number not 0): the stack would form the network with sequence 0, which the devices
+    // do not take. Refused until ezb_secur_switch_network_key is bench-tested.
+    CHECK(Run(rep(sample(), "\"network_key_seq\":0", "\"network_key_seq\":1")).err == Err::KeySeq &&
+          Run(rep(sample(), "\"network_key_seq\":0", "\"network_key_seq\":255")).err == Err::KeySeq, "key sequence 1 or 255: refused");
+    CHECK(Run(rep(sample(), ",\"network_key_seq\":0", "")).err == Err::None, "no key sequence = 0: fine");
+    char ks[64];
+    CHECK(error_json(Err::KeySeq, ks, sizeof ks) && strcmp(ks, "{\"error\":\"key_seq_unsupported\"}") == 0,
+          "its 400 reply is {\"error\":\"key_seq_unsupported\"}, a code the browser words");
+    Run ksr(rep(sample(), "\"network_key_seq\":0", "\"network_key_seq\":3"));
+    bool ks_wiped = ksr.plan.n_devices == 0;
+    for (int i = 0; i < 16; i++) ks_wiped = ks_wiped && ksr.plan.net.key[i] == 0;
+    CHECK(ksr.err == Err::KeySeq && ks_wiped, "refused after the key was read: the plan keeps no key");
+
     CHECK(Run(mk(kDev1 + "," + kDev1)).err == Err::DupDevice, "the same device twice");
     CHECK(Run(mk(kDev1 + "," + rep(kDev1, "00158d0001234567", "00158D0001234567"))).err == Err::DupDevice, "the same device twice, other case");
     CHECK(Run(rep(sample(), "\"00158d0001234567\"", "\"00124b0012345678\"")).err == Err::CoordAsDevice, "the coordinator among the devices");
@@ -172,8 +184,8 @@ static void test_refusals() {
 
     std::string big = sample();
     big.insert(big.size() - 2, std::string(kMaxJson, ' '));
-    CHECK(Run(big).err == Err::TooLarge, "more than 64 KiB");
-    CHECK(Run(big.substr(0, kMaxJson)).err != Err::TooLarge, "exactly 64 KiB is not too large");
+    CHECK(Run(big).err == Err::TooLarge, "more than kMaxJson");
+    CHECK(Run(big.substr(0, kMaxJson)).err != Err::TooLarge, "exactly kMaxJson is not too large");
 
     Run bad(rep(sample(), "\"channel\":11", "\"channel\":10"));
     bool wiped = bad.plan.n_devices == 0 && bad.plan.net.pan_id == 0;
@@ -276,8 +288,8 @@ static void test_identity() {
 static void test_preview() {
     printf("preview\n");
     // 3 devices: 2 routers (even), 1 end device; 2 with endpoints.
-    Run r(mk(dev(2) + "," + dev(3) + "," + dev(4, "[]"), rep(kNet, "\"network_key_seq\":0", "\"network_key_seq\":3")));
-    CHECK(r.err == Err::None && (r.plan.warnings & kWarnKeySeq) && (r.plan.warnings & kWarnNoEndpoints), "key seq 3 and an empty device warn");
+    Run r(mk(dev(2) + "," + dev(3) + "," + dev(4, "[]")));
+    CHECK(r.err == Err::None && (r.plan.warnings & kWarnNoEndpoints), "an empty device warns");
     char buf[1024];
     const size_t n = preview_json(r.plan, 7, 0xbeef, buf, sizeof buf);
     CHECK(n > 0 && n < sizeof buf && buf[n] == 0 && n == strlen(buf), "the reply is NUL-terminated");
@@ -286,12 +298,12 @@ static void test_preview() {
     CHECK(strcmp(d["source"] | "", "zigbee2mqtt") == 0, "source");
     CHECK(strcmp(d["network"]["coordinator_ieee"] | "", "00124b0012345678") == 0 && strcmp(d["network"]["pan_id"] | "", "1a62") == 0 &&
           strcmp(d["network"]["extended_pan_id"] | "", "dddddddddddddddd") == 0 && d["network"]["channel"] == 11 &&
-          d["network"]["key_seq"] == 3, "network");
+          d["network"]["key_seq"] == 0, "network");
     CHECK(d["devices"] == 3 && d["routers"] == 2 && d["end_devices"] == 1 && d["with_endpoints"] == 2, "counts");
     JsonArray w = d["warnings"];
-    bool seq = false, noep = false, cut = false;
-    for (JsonVariant v : w) { seq = seq || strcmp(v | "", "key_seq") == 0; noep = noep || strcmp(v | "", "no_endpoints") == 0; cut = cut || strcmp(v | "", "clusters_cut") == 0; }
-    CHECK(w.size() == 2 && seq && noep && !cut, "warnings are the two codes");
+    bool noep = false;
+    for (JsonVariant v : w) noep = noep || strcmp(v | "", "no_endpoints") == 0;
+    CHECK(w.size() == 1 && noep, "warnings: the one code");
     CHECK(d["replaces"]["devices"] == 7 && strcmp(d["replaces"]["pan_id"] | "", "beef") == 0, "what the import replaces");
 
     Run clean(sample());
@@ -304,20 +316,21 @@ static void test_preview() {
     char tiny[40];
     CHECK(preview_json(r.plan, 7, 0xbeef, tiny, sizeof tiny) == 0, "a buffer that is too small: 0, never cut JSON");
     CHECK(preview_json(r.plan, 7, 0xbeef, buf, 0) == 0, "no buffer: 0");
-    // The longest reply: all four warnings, device count 3 digits.
-    Run all(mk(dev(2, R"([{"ep":1,"in":[0,1,2,3,4,5,6,7,8,9,10,11,12,13],"out":[]}])") + "," + dev(4, "[]"),
-               rep(kNet, "\"network_key_seq\":0", "\"network_key_seq\":255")));
+    // The longest reply: all three warnings, device count 3 digits.
+    Run all(mk(rep(dev(2, R"([{"ep":1,"in":[0,1,2,3,4,5,6,7,8,9,10,11,12,13],"out":[]}])"), "\"d2\"", "\"" + std::string(40, 'n') + "\"") +
+               "," + dev(4, "[]")));
     char big[512];
-    CHECK(all.err == Err::None && preview_json(all.plan, 200, 0xffff, big, sizeof big) > 0 && strlen(big) < 400, "a full reply fits 512 bytes");
+    CHECK(all.err == Err::None && all.plan.warnings == (kWarnClustersCut | kWarnNamesCut | kWarnNoEndpoints) &&
+          preview_json(all.plan, 200, 0xffff, big, sizeof big) > 0 && strlen(big) < 400, "a full reply fits 512 bytes");
 }
 
 static void test_no_key_leak() {
     printf("the key stays secret\n");
-    Run r(mk(dev(2) + "," + dev(3), rep(kNet, "\"network_key_seq\":0", "\"network_key_seq\":9")));
+    Run r(mk(dev(2) + "," + dev(3)));
     char buf[1024];
     const size_t n = preview_json(r.plan, 3, 0x1a62, buf, sizeof buf);
     const uint8_t key[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-    CHECK(n > 0 && !contains(buf, n, kKeyHex, 32) && !contains(buf, n, key, 16), "the preview has neither the key's hex nor its bytes");
+    CHECK(r.err == Err::None && n > 0 && !contains(buf, n, kKeyHex, 32) && !contains(buf, n, key, 16), "the preview has neither the key's hex nor its bytes");
     CHECK(!contains(buf, n, "0001020304", 10) && !contains(buf, n, "network_key", 11), "nor a piece of it, nor its name");
 
     // Whatever is wrong in a file, the error text names no input.
@@ -326,7 +339,8 @@ static void test_no_key_leak() {
         rep(sample(), "zhac-network-import", marker), rep(sample(), "\"zigbee2mqtt\"", "\"" + marker + "\""),
         rep(sample(), kKeyHex, marker + kKeyHex), rep(sample(), "\"1a62\"", "\"" + marker + "\""),
         rep(sample(), "\"c9e8\"", "\"" + marker + "\""), rep(sample(), "Kitchen door", marker) + "garbage" + kKeyHex,
-        marker + kKeyHex, rep(sample(), "\"end_device\"", "\"" + marker + "\"")};
+        marker + kKeyHex, rep(sample(), "\"end_device\"", "\"" + marker + "\""),
+        rep(rep(sample(), "Kitchen door", marker), "\"network_key_seq\":0", "\"network_key_seq\":7")};
     bool clean = true;
     for (const std::string& in : inputs) {
         Run x(in);
@@ -335,12 +349,12 @@ static void test_no_key_leak() {
     }
     CHECK(clean, "err_text names no input byte, for each kind of bad file");
     bool texts = true;
-    for (int e = 0; e <= (int)Err::Confirm; e++) {
+    for (int e = 0; e <= (int)Err::KeySeq; e++) {
         const char* t = err_text((Err)e);
-        texts = texts && t && *t && strlen(t) < 120 && !strstr(t, kKeyHex);
+        texts = texts && t && *t && strlen(t) < 120 && !strstr(t, kKeyHex) && strcmp(t, "Unknown error.") != 0;
         for (int f = 0; f < e; f++) texts = texts && strcmp(t, err_text((Err)f)) != 0;
     }
-    CHECK(texts, "every error has its own short English text");
+    CHECK(texts, "every error has its own short text");
 }
 
 static void test_record() {
@@ -388,6 +402,17 @@ static void test_frame_counter() {
     CHECK(t0 > frame_counter_target(r.plan.net, now, fc_now) + 1000000, "created 0 assumes 90 days gone, not an hour");
     Run nc(rep(sample(), ",\"created\":1765900000", ""));
     CHECK(nc.err == Err::None && nc.plan.net.created == 0, "no created member = 0");
+
+    // A counter of 0 is unknown, as is none: 90 days at 20 frames a second from 0 (fc_target's span when it cannot tell
+    // the time), + 100000, rounded up to 1024 -- whatever the file's date (an hour old here). Never "no raise".
+    Run f0(rep(sample(), "\"nwk_frame_counter\":123456", "\"nwk_frame_counter\":0"));
+    Run fm(rep(sample(), ",\"nwk_frame_counter\":123456", ""));
+    CHECK(f0.err == Err::None && fm.err == Err::None && f0.plan.net.nwk_fc == 0 && fm.plan.net.nwk_fc == 0,
+          "a frame counter of 0, or none: accepted, both 0 = unknown");
+    const uint32_t tz = frame_counter_target(f0.plan.net, now, fc_now);
+    CHECK(tz == frame_counter_target(fm.plan.net, now, fc_now) && tz == 155620352u,
+          "0 in a file gives the same target as no counter: 90 days of frames from 0, the file's date aside");
+    CHECK(frame_counter_target(f0.plan.net, now, 200000000) == 200100864u, "... never below the hub's own counter + 100000");
 }
 
 // The open backup export. The network is the sample's, the key the fake one; rows have a-f digits to show the case.
@@ -652,11 +677,12 @@ static void test_stage_bad_crc() {
 // The hub side, faked: the records in a list, the stage and the mark in the fake NVS, where fake_nvs_cut(n) fails
 // every write after the next n (a power cut); stage_ok / mark_ok = false refuse that one write (the cut goes on).
 struct FakeIo : ApplyIo {
-    std::string log;             // f forget, a add, F flush, s stage, m mark, d drop the stage
+    std::string log;             // f forget, a add, b breathe, F flush, s stage, m mark, d drop the stage
     std::vector<ZapDevice> recs;
     int adds_ok = -1;            // adds that succeed before one fails; -1 = all
     bool flush_ok = true, stage_ok = true, mark_ok = true;
     void forget_all() override { log += 'f'; recs.clear(); }
+    void breathe() override { log += 'b'; }
     bool add(const ZapDevice& r) override {
         if (adds_ok == 0) return false;
         if (adds_ok > 0) adds_ok--;
@@ -798,6 +824,17 @@ static void test_apply_order() {
     FakeIo again;
     CHECK(apply(other.plan, 1024, kStamp, again) == Stop::Done && boot_sees(&st) == Boot::Forms && st.pan_id == 0x2b73 && st.min_fc == 1024,
           "after a cut, the import runs again over its stage");
+
+    // Up to 200 records are seconds of flash writes on the web server's task: a tick off the CPU every 16 (the task
+    // watchdog; backup.cpp's restore does the same).
+    std::string forty;
+    for (int i = 1; i <= 40; i++) forty += std::string(i > 1 ? "," : "") + dev(i);
+    Run r40(mk(forty), 40);
+    fake_nvs_clear();
+    FakeIo b40;
+    const std::string a16(16, 'a');
+    CHECK(r40.err == Err::None && apply(r40.plan, kMinFc, kStamp, b40) == Stop::Done &&
+          b40.log == "f" + a16 + "b" + a16 + "b" + std::string(8, 'a') + "Fsm", "40 records: a breath after the 16th and the 32nd");
 }
 
 // The apply request: {"confirm":"IMPORT","import":<import JSON v1>}.
@@ -830,12 +867,14 @@ static void test_apply_request() {
     CHECK(parse_body(apply_body(rep(sample(), "\"channel\":11", "\"channel\":27")), &p, &st) == Err::Channel &&
           parse_body(apply_body(mk(kDev1 + "," + kDev1)), &p, &st) == Err::DupDevice, "the import inside is validated as parse() does");
     CHECK(parse_body("{\"confirm\":\"IMPORT\",", &p, &st) == Err::Json, "not JSON");
+    CHECK(parse_body(apply_body(rep(sample(), "\"network_key_seq\":0", "\"network_key_seq\":2")), &p, &st) == Err::KeySeq,
+          "a rotated key: refused at apply too");
 
     std::string big = apply_body(sample());
     big.insert(big.size() - 3, std::string(kMaxApply + 1 - big.size(), ' '));
     CHECK(big.size() == kMaxApply + 1 && parse_body(big, &p, &st) == Err::TooLarge, "a body past kMaxApply: too large");
     big.erase(big.size() - 4, 1);
-    CHECK(big.size() == kMaxApply && parse_body(big, &p, &st) == Err::None, "a body of exactly kMaxApply (the 64 KiB import and its envelope)");
+    CHECK(big.size() == kMaxApply && parse_body(big, &p, &st) == Err::None, "a body of exactly kMaxApply (the largest import and its envelope)");
 
     // Both parsers take the document's memory from the allocator they are given (PSRAM on the hub).
     struct Counting : ArduinoJson::Allocator {
@@ -865,6 +904,7 @@ static void test_apply_error_no_key() {
         apply_body(rep(sample(), "\"dddddddddddddddd\"", "\"0000000000000000\"")), apply_body(rep(sample(), "\"c9e8\"", "\"fff8\"")),
         apply_body(mk(kDev1 + "," + rep(kDev1, "00158d0001234567", "00124b0012345678"))), apply_body("[\"" + std::string(kKeyHex) + "\"]"), big,
         apply_body(rep(sample(), "Kitchen door", kKeyHex), std::string("\"") + kKeyHex + "\""),
+        apply_body(rep(sample(), "\"network_key_seq\":0", "\"network_key_seq\":4")),
     };
     const uint8_t key[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     bool refused = true, clean = true, json = true, wiped = true;
@@ -950,6 +990,41 @@ static void test_ota_settled() {
     CHECK(!ota_settled("") && !ota_settled(nullptr) && !ota_settled("verifiedx") && !ota_settled("Verified"), "anything else: refused");
 }
 
+static bool is(const char* got, const char* want) { return got && strcmp(got, want) == 0; }
+
+static void test_refusal() {
+    printf("preview and apply refused now (409)\n");
+    CHECK(refusal("verified", false, true) == nullptr, "a kept image, no import staged, Zigbee up: go on");
+    CHECK(is(refusal("pending", false, true), "on_trial") && is(refusal(nullptr, false, true), "on_trial"), "a firmware on trial, or no state: on_trial");
+    CHECK(is(refusal("verified", true, true), "restarting"), "an import staged, the restart on its way: restarting");
+    CHECK(is(refusal("verified", false, false), "zigbee_not_running"), "no network running: zigbee_not_running, as the export");
+    CHECK(is(refusal("pending", true, false), "on_trial") && is(refusal("verified", true, false), "restarting"),
+          "on_trial before restarting before zigbee_not_running");
+}
+
+// The largest real file: 200 devices, each with 8 endpoints of 12 in and 12 out clusters, names and identities.
+static void test_big_file() {
+    printf("a 200-device file\n");
+    std::string eps;
+    for (int e = 1; e <= 8; e++)
+        eps += (e > 1 ? "," : "") + std::string("{\"ep\":") + std::to_string(e) + ",\"profile\":260,\"device_id\":266,"
+               "\"in\":[0,3,4,5,6,8,768,1280,2820,2821,64513,64529],\"out\":[0,3,4,5,6,8,25,768,1280,4096,64513,64529]}";
+    std::string devs;
+    for (int i = 0; i < 200; i++) {
+        char b[256];
+        snprintf(b, sizeof b, R"({"ieee":"00158d00000000%02x","nwk":"%04x","name":"Living room lamp %d","type":"router",)"
+                              R"("manufacturer":"_TZ3000_abcdefgh","manufacturer_code":4417,"model":"TS0505B","power_source":"mains",)", i,
+                 0x1000 + i, i);
+        devs += (i ? "," : "") + std::string(b) + "\"endpoints\":[" + eps + "]}";
+    }
+    const std::string j = mk(devs);
+    Run r(j, 200);
+    printf("        %zu bytes\n", j.size());
+    CHECK(j.size() > 192 * 1024 && j.size() <= kMaxJson && r.err == Err::None && r.plan.n_devices == 200 &&
+          r.plan.devices[199].n_ep == 8 && r.plan.devices[199].eps[7].n_out == 12, "about 200 KB of devices parses whole");
+    CHECK(strstr(err_text(Err::TooLarge), "256 KiB") != nullptr, "the refusal past the limit says 256 KiB");
+}
+
 static void test_small_rules() {
     printf("gate, clock, export frame counter\n");
     CHECK(!backup_fresh(-1, 100) && backup_fresh(100, 100) && backup_fresh(100, 1900) && !backup_fresh(100, 1901) && !backup_fresh(100, 99),
@@ -985,6 +1060,8 @@ int main() {
     test_small_rules();
     test_boot_step();
     test_ota_settled();
+    test_refusal();
+    test_big_file();
     printf("%s (%d failed)\n", s_fail ? "FAILED" : "all ok", s_fail);
     return s_fail;
 }

@@ -163,9 +163,8 @@ Err parse_root(JsonVariantConst root, Plan* p, Device* storage, size_t cap) {
     n.channel = (uint8_t)u;
     if (!hex_key(jn["network_key"], n.key)) return Err::Key;
     if (!num(jn["network_key_seq"], 255, &u, true)) return Err::Format;
-    n.key_seq = (uint8_t)u;
-    if (n.key_seq) p->warnings |= kWarnKeySeq;
-    if (!num(jn["nwk_frame_counter"], UINT32_MAX, &n.nwk_fc, false)) return Err::Format;   // absent would silently be 0
+    if (u) return Err::KeySeq;
+    if (!num(jn["nwk_frame_counter"], UINT32_MAX, &n.nwk_fc, true)) return Err::Format;   // absent = 0 = unknown
 
     JsonVariantConst jd = root["devices"];
     if (!jd.is<JsonArrayConst>()) return Err::Format;
@@ -223,11 +222,13 @@ const char* err_text(Err e) {
         case Err::CoordAsDevice: return "The coordinator is listed as a device.";
         case Err::Nwk:           return "A device's network address is out of range (0001 to fff7).";
         case Err::TooMany:       return "Too many devices for this hub, or a device with more than 8 endpoints.";
-        case Err::TooLarge:      return "The file is larger than 64 KiB.";
+        case Err::TooLarge:      return "The file is larger than 256 KiB.";   // kMaxJson (static_assert below)
         case Err::Confirm:       return "The import was not confirmed.";
+        case Err::KeySeq:        return "key_seq_unsupported";
     }
     return "Unknown error.";
 }
+static_assert(kMaxJson == 256 * 1024, "err_text(Err::TooLarge) names the limit");
 
 size_t error_json(Err e, char* out, size_t cap) {
     if (!out || cap == 0) return 0;
@@ -252,8 +253,8 @@ size_t preview_json(const Plan& p, size_t current_devices, uint16_t current_pan,
           (unsigned long long)n.coordinator_ieee, n.pan_id, (unsigned long long)n.ext_pan, n.channel, n.key_seq);
     w.fmt("\"devices\":%zu,\"routers\":%u,\"end_devices\":%zu,\"with_endpoints\":%u,\"warnings\":[", p.n_devices, routers,
           p.n_devices - routers, with_ep);
-    const struct { uint16_t bit; const char* code; } kWarn[] = {{kWarnKeySeq, "key_seq"}, {kWarnClustersCut, "clusters_cut"},
-                                                                 {kWarnNamesCut, "names_cut"}, {kWarnNoEndpoints, "no_endpoints"}};
+    const struct { uint16_t bit; const char* code; } kWarn[] = {{kWarnClustersCut, "clusters_cut"}, {kWarnNamesCut, "names_cut"},
+                                                                 {kWarnNoEndpoints, "no_endpoints"}};
     bool first = true;
     for (const auto& k : kWarn) {
         if (!(p.warnings & k.bit)) continue;
@@ -318,7 +319,9 @@ size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, 
 }
 
 uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now) {
-    return backup::fc_target(n.nwk_fc, n.created, now, fc_now);
+    // Unknown: from 1 (fc_target returns 0 for 0; one frame more is lost in its rounding to 1024) over its unknown span
+    // (created 0: 90 days), as the file's date says nothing about a counter it does not have.
+    return n.nwk_fc ? backup::fc_target(n.nwk_fc, n.created, now, fc_now) : backup::fc_target(1, 0, now, fc_now);
 }
 
 uint32_t clock_s(int64_t t) {
@@ -333,6 +336,10 @@ bool ota_settled(const char* ota_state) {
     return ota_state && strcmp(ota_state, "verified") == 0;   // anything else, unknown included, is not
 }
 
+const char* refusal(const char* ota_state, bool restarting, bool zigbee_up) {
+    return !ota_settled(ota_state) ? "on_trial" : restarting ? "restarting" : !zigbee_up ? "zigbee_not_running" : nullptr;
+}
+
 Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io) {
     io.forget_all();
     for (size_t i = 0; i < p.n_devices; i++) {
@@ -342,6 +349,7 @@ Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io) {
         // never seen with a set clock), not "never".
         rec.last_seen = now;
         if (!io.add(rec)) return Stop::Records;
+        if ((i + 1) % 16 == 0) io.breathe();
     }
     // The records persist before the stage and the mark: a cut leaves the import's records and the old network,
     // which the import (again) or the full backup the gate asked for repairs.
