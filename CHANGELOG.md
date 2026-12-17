@@ -113,6 +113,12 @@ contents become the release-tag annotation at `just release`.
   is right, and each device keeps its own short log of the frames no converter took (cleared when the device is
   removed, and by a network reset or import). Not tested on hardware yet.
 
+### Fixed
+
+- **A full-backup restore refuses a file whose partitions add up to more than 1 GiB.** The partition sizes were added
+  in 32 bits, so a file whose partitions added up past 4 GiB wrapped around in the restore's length checks. Not
+  tested on hardware yet.
+
 ## [v2026121601] - 2026-12-16
 
 Fixes from a code review of the hub firmware (2026-12-16, 21 findings, all confirmed in the code). Both boards.

@@ -23,6 +23,10 @@ constexpr uint32_t kSector = 4096;
 constexpr uint32_t kStageDataOffset = kSector;   // stage header in sector 0, data after it
 constexpr uint32_t kKdfIter = 100000, kKdfIterMin = 10000, kKdfIterMax = 10000000;
 constexpr size_t   kPwMin = 8, kPwMax = 63;      // bytes, as the hub's sign-in password
+// The partitions together: far above any hub's storage, far below a 32-bit wrap of the restore's lengths (backup.cpp
+// content_len, the stage offsets in backup_core.h). parse() refuses a header above it, so total() of a parsed one
+// also fits a uint32_t.
+constexpr uint32_t kMaxTotal = 1u << 30;
 // The storage partitions a full backup holds, in file order (partitions.csv, both targets).
 constexpr const char* kPartNames[kMaxParts] = {"nvs", "zb_storage", "zhac_data", "scripts"};
 
@@ -75,8 +79,8 @@ inline bool get_str(const uint8_t* p, char* out, size_t n, bool nonempty) {   //
 inline bool size_ok(uint32_t s) { return s && s % kSector == 0; }
 }  // namespace detail
 
-inline uint32_t total(const Header& h) {
-    uint32_t t = 0;
+inline uint64_t total(const Header& h) {   // in 64 bits: four parts of 4 GiB - 4 KiB wrap a 32-bit sum
+    uint64_t t = 0;
     for (uint16_t i = 0; i < h.n_parts && i < kMaxParts; i++) t += h.parts[i].size;
     return t;
 }
@@ -122,6 +126,7 @@ inline bool parse(const uint8_t* b, Header* h) {
         r.parts[i].size = get32(b + 164 + 20 * i);
         if (!size_ok(r.parts[i].size)) return false;
     }
+    if (total(r) > kMaxTotal) return false;
     *h = r;
     return true;
 }

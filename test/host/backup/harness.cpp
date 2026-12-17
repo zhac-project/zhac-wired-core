@@ -110,6 +110,13 @@ static void test_header() {
     k = h; k.parts[1].size = 0; pack(k, b); CHECK(!parse(b, &r), "refused: a part of size 0");
     k = h; k.n_parts = 2; pack(k, b);
     CHECK(parse(b, &r) && r.n_parts == 2 && total(r) == 0x30000, "two parts: only those count");
+    k = h; for (int i = 0; i < 4; i++) k.parts[i].size = 0xFFFFF000; pack(k, b);
+    CHECK(total(k) == 4ull * 0xFFFFF000, "total is the whole sum, in 64 bits");
+    CHECK(!parse(b, &r), "refused: parts that add up past 4 GiB");
+    k = h; for (int i = 0; i < 4; i++) k.parts[i].size = kMaxTotal / 4; pack(k, b);
+    CHECK(parse(b, &r) && total(r) == kMaxTotal, "parts that add up to kMaxTotal parse");
+    k.parts[3].size += kSector; pack(k, b);
+    CHECK(!parse(b, &r), "refused: one sector past kMaxTotal");
 }
 
 static Stage sample_stage() {

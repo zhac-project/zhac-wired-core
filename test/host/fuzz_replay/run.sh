@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Host replay of the fuzz targets (test/fuzz/, R6): each target is built with g++, ASan/UBSan and the replay driver
+# (test/fuzz/replay_driver.cpp), then run over its committed seeds (test/fuzz/seeds/<target>/) and 200 fixed
+# mutations of each. A seed named ok-* must reach the code under test, or the run fails. The same targets run as
+# libFuzzer jobs in CI (test/fuzz/build.sh libfuzzer).
+#   sh run.sh                  build and run every target of test/fuzz/targets; exit code = the targets that failed
+#   MUTANT=<name> sh run.sh    the same, after planting ONE bug in a copy of a main/ file (never in the repo) and
+#                              running only the target it belongs to: the run must FAIL. Exit 99: the bug did not
+#                              apply, 98: unknown name.
+#                              total_wrap      backup_format.h: parse no longer caps the sum of the partitions
+#                              stage_overread  backup_format.h: the stage's host name is read 28 bytes late,
+#                                              its 32-byte copy runs past the 216-byte block
+#                              ota_total       device_ota_core.h: the image size is checked against the file, not
+#                                              against the file after the magic
+# A crashing input is saved as crash-replay-<target>-<seed>-<k> in the repo (in the work directory for a mutant): to
+# reproduce, build the target and run it on that file; to keep it, copy it to test/fuzz/seeds/<target>/regress-<name>.
+# Needs the sibling zhac-components checkout next to this repo for the targets that use it (ZHAC_COMPONENTS
+# overrides), and g++.
+set -e
+H=$(cd "$(dirname "$0")" && pwd)
+R=$(cd "$H/../../.." && pwd)
+W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-fuzz-replay.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
+cd "$R"
+
+mutate() {   # mutate <main/ file> <sed expression> <target>: fails unless the copy really differs
+    mkdir -p "$W/mut"
+    sed "$2" "main/$1" > "$W/mut/$1"
+    if cmp -s "main/$1" "$W/mut/$1"; then echo "mutant did not apply" >&2; exit 99; fi
+    only=$3
+    export FUZZ_MUT_DIR=$W/mut
+}
+only=
+out=$R
+case "${MUTANT:-}" in
+    "") ;;
+    total_wrap)     mutate backup_format.h '/total(r) > kMaxTotal) return false;/d' backup_header ;;
+    stage_overread) mutate backup_format.h 's/get_str(b + 180, r.host, 32, false)/get_str(b + 208, r.host, 32, false)/' backup_header ;;
+    ota_total)      mutate device_ota_core.h 's/total > n - i/total > n/' ota_header ;;
+    *) echo "unknown MUTANT" >&2; exit 98 ;;
+esac
+[ -z "$only" ] || out=$W
+
+sh test/fuzz/build.sh replay "$W/bin" $only
+fails=0
+while read -r t len; do
+    [ -x "$W/bin/$t" ] || continue
+    if ! FUZZ_OUT=$out timeout 120 "$W/bin/$t" "test/fuzz/seeds/$t" 200 "$len" < /dev/null 2>&1; then
+        echo "$t: FAILED"
+        fails=$((fails + 1))
+    fi
+done < test/fuzz/targets
+exit $fails
