@@ -130,6 +130,29 @@ static bool raw_is(const uint8_t raw[64], const uint8_t* r, size_t r_len, const 
     return memcmp(raw, want, 64) == 0;
 }
 
+// The P-256 group order n (SEC 2 / FIPS 186-4), here independently of the header's copy.
+static const uint8_t ORDER_N[32] = {0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
+                                    0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17,
+                                    0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51};
+// 32-byte big-endian r and s as the shortest DER openssl would write (no needless 00, one 00 before a top bit).
+static size_t der2(const uint8_t r[32], const uint8_t s[32], uint8_t out[72]) {
+    size_t n = 2;
+    for (const uint8_t* v : {r, s}) {
+        size_t skip = 0;
+        while (skip < 31 && v[skip] == 0) skip++;
+        const bool pad = v[skip] & 0x80;
+        out[n++] = 0x02;
+        out[n++] = static_cast<uint8_t>(32 - skip + pad);
+        if (pad) out[n++] = 0x00;
+        memcpy(out + n, v + skip, 32 - skip);
+        n += 32 - skip;
+    }
+    out[0] = 0x30;
+    out[1] = static_cast<uint8_t>(n - 2);
+    return n;
+}
+static bool yes(const uint8_t*, const uint8_t*, const uint8_t*) { return true; }   // a hook that accepts anything
+
 int main() {
     if (psa_crypto_init() != PSA_SUCCESS) { printf("psa_crypto_init failed\n"); return 99; }
     const relsig::Key k1 = mk("k1", K1), k2 = mk("k2", K2);
@@ -225,6 +248,43 @@ int main() {
             all = all && conv(sigs[j], lens[j], raw);   // the whole one still converts
         }
         CHECK(all, "der_truncated_refused: every prefix of four real signatures, none read past its end");
+    }
+    // ---- r and s must lie in 1..n-1 (the core checks it; the hub's hardware ECDSA verify may not) ----
+    {
+        uint8_t zero[32] = {}, one[32] = {}, nm1[32], np1[32], ones[32], d[72];
+        one[31] = 1;
+        memcpy(nm1, ORDER_N, 32);
+        nm1[31] -= 1;
+        memcpy(np1, ORDER_N, 32);
+        np1[31] += 1;
+        memset(ones, 0xff, 32);
+        size_t n;
+        n = der2(zero, zero, d);
+        CHECK(!conv(d, n, raw), "der_zero_or_order_refused: r = 0 and s = 0 (30 06 02 01 00 02 01 00)");
+        n = der2(zero, one, d);
+        CHECK(!conv(d, n, raw), "  r = 0");
+        n = der2(one, zero, d);
+        CHECK(!conv(d, n, raw), "  s = 0");
+        n = der2(ORDER_N, one, d);
+        CHECK(!conv(d, n, raw), "  r = n");
+        n = der2(one, ORDER_N, d);
+        CHECK(!conv(d, n, raw), "  s = n");
+        n = der2(np1, one, d);
+        CHECK(!conv(d, n, raw), "  r = n + 1");
+        n = der2(one, ones, d);
+        CHECK(!conv(d, n, raw), "  s = 2^256 - 1");
+        n = der2(nm1, one, d);
+        CHECK(conv(d, n, raw) && memcmp(raw, nm1, 32) == 0 && raw[63] == 1, "  r = n - 1 converts (it need not verify)");
+        n = der2(one, nm1, d);
+        CHECK(conv(d, n, raw) && memcmp(raw + 32, nm1, 32) == 0 && raw[31] == 1, "  s = n - 1 converts");
+        n = der2(one, one, d);
+        CHECK(conv(d, n, raw) && relsig::verify(only1, 1, DIGEST, d, n, yes) == 0, "  r = s = 1 converts and reaches the hook");
+        n = der2(zero, zero, d);
+        const uint8_t z[] = {0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00};
+        CHECK(n == sizeof z && memcmp(d, z, n) == 0 && relsig::verify(only1, 1, DIGEST, d, n, yes) == -1,
+              "  verify refuses r = s = 0 although the hook would say yes (no range check left to PSA)");
+        n = der2(ORDER_N, ORDER_N, d);
+        CHECK(relsig::verify(only1, 1, DIGEST, d, n, yes) == -1, "  verify refuses r = s = n although the hook would say yes");
     }
     {
         const uint8_t neg[] = {0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x07};                      // r negative

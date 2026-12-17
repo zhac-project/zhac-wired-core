@@ -19,6 +19,21 @@ struct Key {
 };
 
 namespace detail {
+// The order n of the P-256 group (SEC 2 section 2.4.2 / FIPS 186-4 D.1.2.3), big-endian:
+// FFFFFFFF 00000000 FFFFFFFF FFFFFFFF BCE6FAAD A7179E84 F3B9CAC2 FC632551.
+inline constexpr uint8_t P256_N[32] = {0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
+                                       0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17,
+                                       0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51};
+
+// 1 <= v < n for a 32-byte big-endian v. ECDSA wants this of r and s. The software PSA verify checks it, but IDF v6.0's
+// hardware one (CONFIG_MBEDTLS_HARDWARE_ECDSA_VERIFY, esp_ecdsa_transparent_verify_hash) hands r and s to the chip
+// as they are, so the core refuses the rest itself and never leaves the range to the library.
+inline bool in_range(const uint8_t v[32]) {
+    uint8_t any = 0;
+    for (size_t i = 0; i < 32; i++) any |= v[i];
+    return any != 0 && memcmp(v, P256_N, 32) < 0;
+}
+
 // One DER INTEGER at der[pos] (pos moves past it): tag 02, a length inside the sequence, a non-negative value without
 // a needless leading 00, at most 32 bytes once the sign byte is gone. Written right-aligned, zero-padded, to out[32].
 inline bool read_int(const uint8_t* der, size_t end, size_t& pos, uint8_t out[32]) {
@@ -43,12 +58,14 @@ inline bool read_int(const uint8_t* der, size_t end, size_t& pos, uint8_t out[32
 }  // namespace detail
 
 // DER SEQUENCE { INTEGER r, INTEGER s } -> raw r||s (64 bytes, big-endian, left-padded). The whole input must be that
-// one sequence (nothing before, inside or after); false on any malformed input (raw then holds nothing usable).
+// one sequence (nothing before, inside or after) with 1 <= r, s < n; false on any malformed input or out-of-range
+// value (raw then holds nothing usable).
 inline bool der_to_raw(const uint8_t* der, size_t len, uint8_t raw[64]) {
     // A P-256 signature is at most 72 bytes, so a sequence length is always the short form (< 0x80).
     if (!der || !raw || len < 2 || der[0] != 0x30 || der[1] >= 0x80 || len != size_t{2} + der[1]) return false;
     size_t pos = 2;
-    return detail::read_int(der, len, pos, raw) && detail::read_int(der, len, pos, raw + 32) && pos == len;
+    return detail::read_int(der, len, pos, raw) && detail::read_int(der, len, pos, raw + 32) && pos == len &&
+           detail::in_range(raw) && detail::in_range(raw + 32);
 }
 
 // verify hook: the IDF side passes a PSA-backed function, the host harness one on the same library.
