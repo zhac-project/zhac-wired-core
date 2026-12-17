@@ -8,18 +8,18 @@
 # components/esp_zigbee_backend/include/zb_import_stage.h. Pure C++ over ArduinoJson: the REAL files are compiled;
 # the apply's stage and mark go through the fake NVS of ../nvs_fake. Under ASan/UBSan.
 #   sh run.sh        build and run; exit code = number of failed checks
-# Needs the sibling zhac-components checkout next to this repo and g++.
+# Needs the sibling zhac-components checkout next to this repo (ZHAC_COMPONENTS overrides) and g++.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
-Z=$(cd "$H/../../../.." && pwd)
-R=$Z/zhac-wired-core/main
-C=$Z/zhac-components/components
+R=$(cd "$H/../../../main" && pwd)
+B=$(cd "$H/../../../components/esp_zigbee_backend/include" && pwd)
+C=${ZHAC_COMPONENTS:-$(cd "$H/../../../../zhac-components/components" && pwd)}
 F=$H/../nvs_fake
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-zb-import.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
 FLAGS="-std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror -Wno-maybe-uninitialized
-       -I$R -I$Z/zhac-wired-core/components/esp_zigbee_backend/include -isystem $C/arduinojson/src -I$C/zap_common/include
+       -I$R -I$B -isystem $C/arduinojson/src -I$C/zap_common/include
        -I$C/ws_server/include -I$F/include"
 g++ $FLAGS -c "$R/zb_import_core.cpp" -o "$W/core.o"
 g++ $FLAGS -c "$F/nvs_fake.cpp" -o "$W/nvs_fake.o"
