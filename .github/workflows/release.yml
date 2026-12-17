@@ -12,6 +12,11 @@
 # App images: the ESP32-S31 (IDF v6.1, the ready-made board we recommend)
 # and the ESP32-P4 (IDF v6.0) for each silicon family (v0.x-v1.x and v3.x),
 # plus the C6 radio image and installer for the P4 boards.
+#
+# The hub installs only an OTA image with a valid signature (R3): the `sign`
+# job at the end signs every -ota.bin and uploads <asset>.sig next to it.
+# It needs the release-signing environment and its ZHAC_RELEASE_KEY secret;
+# without them the run ends red. Setup and rotation: docs/RELEASE_SIGNING.md.
 name: release
 on:
   push:
@@ -299,6 +304,14 @@ jobs:
           repository the image was built against; \`SHA256SUMS\` covers every file above.
           NOTES
 
+      # The app images the hub installs over OTA, as built: the sign job below
+      # signs these bytes (what CI built), not whatever the release holds by then.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ota-images
+          path: zhac-wired-*-ota.bin
+          if-no-files-found: error
+
       # A tag with a suffix (v2026100301-rc1) is a test build: a pre-release,
       # which the hub's Firmware page labels and GitHub never marks "latest",
       # so the browser flasher keeps offering the last real release.
@@ -317,3 +330,85 @@ jobs:
             SHA256SUMS
             release-manifest-*.json
             sources-*.txt
+
+  # Every app image the hub installs over OTA (the -ota.bin files) gets a detached signature, <asset>.sig, uploaded
+  # to the same release: the hub fetches it next to the image and refuses the update without a match
+  # (docs/RELEASE_SIGNING.md). The private key is the secret ZHAC_RELEASE_KEY of the release-signing environment,
+  # which holds the required reviewers: this job waits for one of them. Without the secret the job FAILS -- a tagged
+  # release is never left quietly unsigned. The release itself is already published by then; a hub that requires
+  # signatures refuses it until the .sig files are there.
+  sign:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ota-images
+          path: ota
+
+      # The key reaches only this step, through the environment (never into the script text), is written to a 0600
+      # file, and is never printed, echoed or traced. Each signature is checked against the key's public half
+      # before anything is uploaded.
+      - name: Sign every OTA image and verify each signature
+        shell: bash
+        env:
+          ZHAC_RELEASE_KEY: ${{ secrets.ZHAC_RELEASE_KEY }}
+        run: |
+          umask 077
+          if [ -z "$ZHAC_RELEASE_KEY" ]; then
+            echo "::error title=release not signed::the secret ZHAC_RELEASE_KEY is not set in the release-signing environment, so the OTA images have no signature. Hubs that require signatures will refuse this release. See docs/RELEASE_SIGNING.md."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/release-key.pem"
+          pub="$RUNNER_TEMP/release-pub.pem"
+          printf '%s\n' "$ZHAC_RELEASE_KEY" > "$key"
+          chmod 600 "$key"
+          openssl pkey -in "$key" -pubout -out "$pub"
+
+          # The hubs of this release can verify only keys compiled into it: the signing key must be one of them.
+          want=$(sh tools/release-key.sh point "$key" | grep -o '0x[0-9a-f][0-9a-f]' | cut -c3- | tr -d '\n')
+          have=$(grep -o '0x[0-9a-f][0-9a-f]' main/release_keys.h | cut -c3- | tr -d '\n')
+          case "$have" in
+            *"$want"*) echo "signing key: one of the release keys in main/release_keys.h" ;;
+            *) echo "::error title=wrong signing key::the public half of ZHAC_RELEASE_KEY is not in main/release_keys.h; hubs would refuse every signature. See docs/RELEASE_SIGNING.md."
+               exit 1 ;;
+          esac
+
+          mkdir sigs
+          n=0
+          for f in ota/*-ota.bin; do
+            [ -e "$f" ] || { echo "::error::no *-ota.bin to sign"; exit 1; }
+            sig="sigs/$(basename "$f").sig"
+            openssl dgst -sha256 -sign "$key" -out "$sig" "$f"
+            # the hub reads at most 80 bytes of .sig; a P-256 signature in DER is at most 72
+            [ "$(stat -c %s "$sig")" -le 80 ]
+            openssl dgst -sha256 -verify "$pub" -signature "$sig" "$f"
+            n=$((n + 1))
+          done
+          echo "signed and verified $n image(s)"
+
+      - name: Remove the key
+        if: always()
+        shell: bash
+        run: |
+          shred -u "$RUNNER_TEMP/release-key.pem" 2>/dev/null || rm -f "$RUNNER_TEMP/release-key.pem"
+          rm -f "$RUNNER_TEMP/release-pub.pem"
+
+      - name: Upload the signatures to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" sigs/*.sig --clobber
+          # Every OTA image the release now lists must have its signature next to it.
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets.txt"
+          for a in $(grep -e '-ota\.bin$' "$RUNNER_TEMP/assets.txt"); do
+            grep -qx -e "$a.sig" "$RUNNER_TEMP/assets.txt" || { echo "::error::$a has no .sig in the release"; exit 1; }
+          done
+          echo "OK: every -ota.bin in the release has its .sig"
