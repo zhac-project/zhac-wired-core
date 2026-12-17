@@ -114,6 +114,8 @@ contents become the release-tag annotation at `just release`.
     one, `<ieee>|<key>` and `<ieee> <key>`, and a bare key. A code is 8, 10, 14 or 18 bytes with its CRC-16/X-25 (low
     byte first); a wrong CRC is refused, unless `fix_crc` is true: some labels print a wrong CRC and the hub then
     writes the right one. The reply names the IEEE and the length. The code is never logged.
+  - A key printed in groups ("83FE D340 ...", or with dashes) is read as one key outside a QR text. A reply of "the
+    Zigbee stack is busy; try again" means the stack's lock was not free in time; "refused" is the stack's own answer.
   - Host test `components/esp_zigbee_backend/test/host` (`install_code`): the vectors of zigbee-herdsman's tests.
 - **Pair a client with the hub's button instead of copying the token**: a client asks (`POST /api/auth/pair`), then
   holding the hub's BOOT button for 3 to 10 seconds within a minute gives it the API token, once
@@ -123,12 +125,18 @@ contents become the release-tag annotation at `just release`.
   - Both routes answer only the hub's own page and share the sign-in lockout; a second ask while one is open, a wrong
     or foreign id and a wrong address count as failures. The token goes only to the address that asked, once, and the
     token and the request id are never logged. A button already down when the request arrives, a hold under 3 or over
-    10 seconds, or one that ends after the minute approves nothing. Answers are never cached. A button whose pin or timer will not start answers 500 and leaves no request open. `GET /api/status` says `pair_button`.
+    10 seconds, or one that ends after the minute approves nothing. Answers are never cached. A button whose pin or
+    timer will not start answers 500 and leaves no request open. `GET /api/status` says `pair_button`.
 - **Find my hub**: the new command `hub.identify` plays a short beep sequence on the hub's speaker and blinks the status
-  LED white for eight seconds. The S31 board has both, the P4 boards only the speaker; a muted speaker is respected, and a
-  board with neither answers with an error. `GET /api/status` (signed in) reports `identify`. Not tested on hardware yet.
-  - The reply says what happened: `{"sound":true,"led":false}`. A second call restarts the eight seconds. The command is
-    WebSocket only and is not relayed from the cloud link. Host test `main/test/host` (`hub_identify_core`).
+  LED white, both for ten seconds. The S31 board has both, the P4 boards only the speaker; a muted speaker is respected,
+  and a board with neither answers with an error. `GET /api/status` (signed in) reports `identify`. Not tested on
+  hardware yet.
+  - The reply says what happened: `{"sound":true,"led":false}`. A second call restarts the ten seconds. The command is
+    WebSocket only and is not relayed from the remote link. Host test `main/test/host` (`hub_identify_core`).
+  - The white blink has two askers, a waiting pairing request and Find my hub, each with its own time: one ending or
+    being answered never cuts the other's blink. The beeps end by the speaker's own time limit, so they cannot cut a
+    sound a rule started later. A blink or flash that ended is cleared, so the LED no longer shows a stale state after
+    about 25 days without traffic (host test `status_led_core`).
 
 ### Fixed
 

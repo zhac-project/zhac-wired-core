@@ -168,4 +168,4 @@ the request id. Every answer carries `Cache-Control: no-store`.
 
 The hold must start after the request and be released inside the window; a button already down when the request
 arrives, or held longer than 10 seconds, approves nothing until it is released and pressed again. One request at a time.
-Changing the password or turning sign-in off drops an open request.
+Changing the password, rotating the API token (`token.rotate`, `POST /api/token/rotate`) or turning sign-in off drops an open request.

@@ -1032,21 +1032,21 @@ bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
 static_assert(zbic::kType48 == EZB_SECUR_IC_TYPE_48 && zbic::kType64 == EZB_SECUR_IC_TYPE_64 &&
               zbic::kType96 == EZB_SECUR_IC_TYPE_96 && zbic::kType128 == EZB_SECUR_IC_TYPE_128,
               "zbic::kType* must equal ezb_secur_ic_type_e");
-bool esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_t len) {
-    if (!code || !ieee) return false;
+InstallCodeAdd esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_t len) {
+    if (!code || !ieee) return InstallCodeAdd::FAILED;
     const uint8_t type = len == 8 ? zbic::kType48 : len == 10 ? zbic::kType64 : len == 14 ? zbic::kType96 :
                          len == 18 ? zbic::kType128 : 0xFF;
-    if (type == 0xFF || !s_running) return false;
+    if (type == 0xFF || !s_running) return InstallCodeAdd::FAILED;
     zb_lock::Guard g;
-    if (!g) return false;
+    if (!g) return InstallCodeAdd::BUSY;
     ezb_extaddr_t a{};
     a.u64 = ieee;
     const ezb_err_t r = ezb_secur_ic_add(&a, type, code);
     if (r != EZB_ERR_NONE) {
         ESP_LOGW(TAG, "install code for 0x%016llX refused by the stack (err %d)", (unsigned long long)ieee, (int)r);
-        return false;
+        return InstallCodeAdd::FAILED;
     }
-    return true;
+    return InstallCodeAdd::OK;
 }
 
 // ── Zigbee network reset (review 2026-10-24 PB-06) ──────────────────────
@@ -2139,6 +2139,6 @@ bool esp_zigbee_backend_register(void) {
     return false;
 }
 int64_t esp_zigbee_backend_heartbeat_us(void) { return 0; }   // no stack to watch
-bool esp_zb_add_install_code(uint64_t, const uint8_t*, size_t) { return false; }   // no stack
+InstallCodeAdd esp_zb_add_install_code(uint64_t, const uint8_t*, size_t) { return InstallCodeAdd::FAILED; }   // no stack
 
 #endif  // CONFIG_ZHAC_ESP_ZIGBEE

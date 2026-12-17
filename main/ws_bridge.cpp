@@ -169,7 +169,7 @@ static void cmd_ping(int fd, uint32_t id) {
 }
 
 // ── hub.identify (R7) ────────────────────────────
-// "Find my hub": the speaker beeps for 8 s and the status LED blinks white for 10 s, on a board that has either. The
+// "Find my hub": the speaker beeps and the status LED blinks white, both for 10 s, on a board that has either. The
 // reply says which. A board with neither, or a muted speaker and no LED, answers with the reason. Not inlined: its two
 // buffers would otherwise grow every command's frame in dispatch_envelope (see cmd_device_list_page).
 __attribute__((noinline)) static void cmd_hub_identify(int fd, uint32_t id) {
@@ -1366,13 +1366,14 @@ static void cmd_zigbee_install_code_add(int fd, uint32_t id, JsonDocument& doc) 
     zbic::Parsed p;
     const zbic::Err pe = zbic::parse(code, ieee_arg, fix_crc, &p);
     if (pe != zbic::Err::OK) { send_err(fd, id, zbic::text(pe)); return; }
-    const bool ok = esp_zb_add_install_code(p.ieee, p.code, p.len);
+    const InstallCodeAdd added = esp_zb_add_install_code(p.ieee, p.code, p.len);
     const uint64_t ieee = p.ieee;
     const unsigned len = p.len;
     const bool fixed = p.crc_fixed;
     zbic::wipe(&p);
-    if (!ok) {
-        send_err(fd, id, radio_ok() ? "the Zigbee stack refused the install code" : "radio not running");
+    if (added != InstallCodeAdd::OK) {
+        send_err(fd, id, added == InstallCodeAdd::BUSY ? "the Zigbee stack is busy; try again"
+                         : radio_ok() ? "the Zigbee stack refused the install code" : "radio not running");
         return;
     }
     ESP_LOGI(TAG, "install code added for 0x%016" PRIX64 " (%u bytes)", ieee, len);

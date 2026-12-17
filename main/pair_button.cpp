@@ -40,7 +40,7 @@ SemaphoreHandle_t lock() {
 void stop_locked() {
     if (s_timer && s_running) esp_timer_stop(s_timer);
     s_running = false;
-    status_led_attention(0);
+    status_led_attention(StatusLedAttn::PAIRING, 0);
 }
 
 // One sample every 50 ms while a request waits; auth.cpp says when it is over.
@@ -77,7 +77,7 @@ bool start_locked() {
         }
         s_running = true;
     }
-    status_led_attention(kBlinkMs);   // a new request while the last one's timer still runs: a fresh minute
+    status_led_attention(StatusLedAttn::PAIRING, kBlinkMs);   // a new request while the last one's timer still runs: a fresh minute
     return true;
 }
 

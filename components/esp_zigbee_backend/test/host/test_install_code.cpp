@@ -222,6 +222,32 @@ static void zb_qr_95_chars() {
     expect("94 characters is no such QR", e == Err::NOT_HEX);
 }
 
+static void grouped_keys_as_printed() {
+    // Labels print the key in groups ("83FE D340 ..."): blanks and dashes inside a key are not part of it.
+    Err e;
+    Parsed p = run("83FE D340 7A93 2B70", kIeee, false, &e);
+    expect("a key in groups of four, with the ieee argument", e == Err::OK && p.len == 8 && bytes_are(p, "83FED3407A932B70"));
+    p = run("83FE-D340-7A93-2B70", kIeee, false, &e);
+    expect("  dashes between the groups", e == Err::OK && p.len == 8 && bytes_are(p, "83FED3407A932B70"));
+    p = run(" 83FED340 7A939723  A5C639B2-6916D505 C3B5 ", kIeee, false, &e);
+    expect("  uneven groups, 18 bytes, same bytes as the ungrouped key",
+           e == Err::OK && p.len == 18 && bytes_are(p, "83FED3407A939723A5C639B26916D505C3B5"));
+    p = run("0x83FE D340 7A93 2B70", kIeee, false, &e);
+    expect("  a 0x in front", e == Err::OK && p.len == 8 && bytes_are(p, "83FED3407A932B70"));
+    p = run("0x6C5CB1FFFE44FDFD 83FE D340 7A93 2B70", nullptr, false, &e);
+    expect("  after an <ieee> in the text", e == Err::OK && p.ieee == 0x6C5CB1FFFE44FDFDULL && bytes_are(p, "83FED3407A932B70"));
+    run("FFFE D340 7A93 9723 A5C6 39B2 6916 D505 C3B5", kIeee, false, &e);
+    expect("a grouped key with a wrong CRC is still refused", e == Err::CRC_MISMATCH);
+    Parsed f = run("FFFE D340 7A93 9723 A5C6 39B2 6916 D505 C3B5", kIeee, true, &e);
+    expect("  and fix_crc repairs it", e == Err::OK && f.crc_fixed && f.code[16] == 0xEE && f.code[17] == 0xB1);
+    run("83FE D340 7A93 2B7", kIeee, false, &e);
+    expect("a grouped key with an odd digit count is refused", e == Err::BAD_LENGTH);
+    run("83FE D340 7A93 2B70 junk", kIeee, false, &e);
+    expect("  junk after a grouped key", e == Err::NOT_HEX);
+    run("83FE D340 7A93 2B70", nullptr, false, &e);
+    expect("  no ieee anywhere: ieee required", e == Err::NO_IEEE);
+}
+
 static void texts() {
     const Err all[] = {Err::OK, Err::NO_CODE, Err::NOT_HEX, Err::NO_IEEE, Err::IEEE_DIFFERS, Err::BAD_LENGTH, Err::CRC_MISMATCH};
     bool clean = true;
@@ -251,6 +277,7 @@ int main() {
     hue_form_ok();
     qr_wrong_crc_labels_need_fix_crc();
     zb_qr_95_chars();
+    grouped_keys_as_printed();
     texts();
     std::printf("%s\n", g_fail ? "FAILED" : "all passed");
     return g_fail ? 1 : 0;

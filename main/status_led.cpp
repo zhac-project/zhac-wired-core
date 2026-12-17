@@ -17,6 +17,7 @@
 #include "event_bus.h"
 #include "led_strip.h"
 #include "local_dev.h"
+#include "status_led_core.h"
 
 static const char* TAG = "status_led";
 
@@ -30,8 +31,9 @@ constexpr uint32_t kAttentionMs = 250;  // white: 250 ms on, 250 ms off
 
 led_strip_handle_t s_strip = nullptr;
 esp_timer_handle_t s_tick  = nullptr;
-volatile uint32_t  s_flash_until_ms = 0;   // written on the pump task, read on the timer task
-volatile uint32_t  s_attention_until_ms = 0;   // 0 = none; written by whoever asks, read and cleared on the timer task
+// Deadlines in ms (now_ms() scale), 0 = none: written by whoever asks, read and cleared on the timer task.
+volatile uint32_t  s_flash_until_ms = 0;       // written on the pump task
+volatile uint32_t  s_attention_until_ms[2] = {0, 0};   // by StatusLedAttn
 uint32_t           s_ticks = 0;
 uint8_t            s_cur[3] = {0, 0, 0};
 
@@ -48,19 +50,17 @@ void show(uint8_t r, uint8_t g, uint8_t b) {
 
 void on_tick(void*) {
     s_ticks++;
-    uint32_t until = s_attention_until_ms;
-    if (until != 0) {
-        const uint32_t now = now_ms();
-        if (static_cast<int32_t>(until - now) > 0) {
-            const uint8_t w = ((now / kAttentionMs) & 1) ? 0 : kLevel;
-            show(w, w, w);
-            return;
-        }
-        // Over: clear it, so the signed difference cannot read as "in the future" again after 24.8 days. Only if
-        // nobody asked again in the meantime.
-        __atomic_compare_exchange_n(&s_attention_until_ms, &until, 0u, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    const uint32_t now = now_ms();
+    // All of them every tick, so every one that is over gets cleared.
+    const bool pairing  = led_deadline::live(&s_attention_until_ms[static_cast<int>(StatusLedAttn::PAIRING)], now);
+    const bool identify = led_deadline::live(&s_attention_until_ms[static_cast<int>(StatusLedAttn::IDENTIFY)], now);
+    const bool flash    = led_deadline::live(&s_flash_until_ms, now);
+    if (pairing || identify) {
+        const uint8_t w = ((now / kAttentionMs) & 1) ? 0 : kLevel;
+        show(w, w, w);
+        return;
     }
-    if (static_cast<int32_t>(s_flash_until_ms - now_ms()) > 0) { show(0, 0, kLevel); return; }
+    if (flash) { show(0, 0, kLevel); return; }
     bool open = false;
     int  remaining = 0;
     device_cmd_permit_join_status(&open, &remaining);
@@ -72,7 +72,7 @@ void on_traffic(const Event& e) {
     uint64_t ieee;
     std::memcpy(&ieee, e.data, sizeof(ieee));   // every subscribed payload starts with the ieee
     if (local_dev_is(ieee)) return;              // the hub's own devices are not radio traffic
-    s_flash_until_ms = now_ms() + kFlashMs;
+    s_flash_until_ms = led_deadline::at(now_ms(), kFlashMs);
 }
 
 }  // namespace
@@ -113,14 +113,12 @@ void status_led_start(void) {
 
 bool status_led_present(void) { return s_strip != nullptr; }
 
-void status_led_attention(uint32_t ms) {
-    uint32_t until = ms ? now_ms() + ms : 0;
-    if (ms && until == 0) until = 1;   // 0 means "none"
-    s_attention_until_ms = until;
+void status_led_attention(StatusLedAttn which, uint32_t ms) {
+    s_attention_until_ms[static_cast<int>(which)] = ms ? led_deadline::at(now_ms(), ms) : 0;
 }
 
 #else
 void status_led_start(void) {}
 bool status_led_present(void) { return false; }
-void status_led_attention(uint32_t) {}
+void status_led_attention(StatusLedAttn, uint32_t) {}
 #endif

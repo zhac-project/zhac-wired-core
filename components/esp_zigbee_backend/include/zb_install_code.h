@@ -10,7 +10,8 @@
 //   HUE:Z:<key> M:<ieee16>            Philips Hue
 //   a 95-character text               ieee = characters 40-55, key = the last 36
 //   <ieee16> <key>, <ieee16>|<key>    plain pairs ('|', ',' or blanks between; a 0x in front of either is fine)
-//   <key>                             bare hex: the `ieee` argument is required
+//   <key>                             bare hex: the `ieee` argument is required; blanks and dashes between groups of
+//                                     digits ("83FE D340 ...", as labels print it) are dropped outside a QR text
 // Real labels carry a wrong CRC now and then (herdsman repairs it silently); here that is refused unless fix_crc, which
 // writes the CRC the key bytes really have.
 //
@@ -150,11 +151,19 @@ inline Err parse_into(const char* text, const char* ieee_arg, bool fix_crc, Pars
         key = skip_0x(key, e);
     }
 
-    // The key's digits go straight into out->code; more than 36 are counted, not stored.
+    // The key's digits go straight into out->code; more than 36 are counted, not stored. Outside a QR text, blanks and
+    // dashes between the digits are dropped: labels print the key in groups ("83FE D340 ...").
     size_t digits = 0;
     const char* k = key;
-    for (; k < e && nib(*k) >= 0; k++, digits++)
-        if (digits < 36) out->code[digits / 2] = static_cast<uint8_t>((out->code[digits / 2] << 4) | nib(*k));
+    for (; k < e; k++) {
+        const int v = nib(*k);
+        if (v < 0) {
+            if (!qr && (is_ws(*k) || *k == '-')) continue;
+            break;
+        }
+        if (digits < 36) out->code[digits / 2] = static_cast<uint8_t>((out->code[digits / 2] << 4) | v);
+        digits++;
+    }
     if (!qr) {
         while (k < e && is_ws(*k)) k++;
         if (k < e) return Err::NOT_HEX;

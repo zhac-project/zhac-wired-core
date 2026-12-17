@@ -454,9 +454,11 @@ void sound_attach_device() {
     heap_caps_free(m);
 }
 
-SoundResult sound_play(const char* name, int volume, bool loop) {
+SoundResult sound_play(const char* name, int volume, bool loop) { return sound_play_max(name, volume, loop, 0); }
+
+SoundResult sound_play_max(const char* name, int volume, bool loop, uint32_t max_ms) {
     const int idx = sound_find(name);
-    return admit([&] { return sound_player_play(&s_player, idx, volume, loop, 0, SoundOwner::USER); });
+    return admit([&] { return sound_player_play(&s_player, idx, volume, loop, max_ms, SoundOwner::USER); });
 }
 
 SoundResult sound_tone(int hz, int ms, int volume) {
@@ -522,6 +524,7 @@ const char* sound_error() { return ""; }
 bool        sound_owns_pin(int) { return false; }
 void        sound_attach_device() {}
 SoundResult sound_play(const char*, int, bool) { return SoundResult::ABSENT; }
+SoundResult sound_play_max(const char*, int, bool, uint32_t) { return SoundResult::ABSENT; }
 SoundResult sound_tone(int, int, int) { return SoundResult::ABSENT; }
 SoundResult sound_melody(const SoundNote*, size_t, int) { return SoundResult::ABSENT; }
 bool        sound_stop(const char*) { return false; }

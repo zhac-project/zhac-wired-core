@@ -121,3 +121,8 @@ add_test(NAME pair_core COMMAND pair_core_tests)
 add_executable(hub_identify_core_tests test_hub_identify_core.cpp)
 target_include_directories(hub_identify_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 add_test(NAME hub_identify_core COMMAND hub_identify_core_tests)
+
+# The LED's millisecond deadlines: two askers for the white blink, clear on expiry past the 24.8 day wrap (R7).
+add_executable(status_led_core_tests test_status_led_core.cpp)
+target_include_directories(status_led_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME status_led_core COMMAND status_led_core_tests)
