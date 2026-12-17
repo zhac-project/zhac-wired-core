@@ -18,7 +18,9 @@ char* esp_zb_netmap_get_json(size_t* len);
 
 // The map drawn from what the hub already holds (its neighbour table, routing table and route records, R8), with no
 // request on the air: the `map` object alone, {"ts":..,"duration_ms":0,"truncated":..,"nodes":[..],"links":[..],
-// "not_seen":[..]}, links with the optional "rssi" and "age_s". Same buffer contract as esp_zb_netmap_get_json.
+// "not_seen":[..]}, links with the optional "rssi" and "age_s" (neighbour-table rows), nodes with the optional "via"
+// (the node id, an IEEE, of the hub's next hop toward a device it reaches through a relay; a routing-table row is no
+// link). Same buffer contract as esp_zb_netmap_get_json.
 // nullptr when out of memory or the stack is not ready (the caller can tell them apart with
 // esp_zigbee_backend_network_up()). Any task; it takes the stack's lock briefly.
 char* esp_zb_netmap_passive_json(size_t* len);

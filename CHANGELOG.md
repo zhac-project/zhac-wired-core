@@ -143,6 +143,8 @@ contents become the release-tag annotation at `just release`.
   changes, 20 % failed sends, 3 rejoins by default). The new `net.map.passive` command draws the network from what the
   hub already knows, without sending anything; the scan stays. Statistics start at zero after a restart. Not tested on
   hardware yet.
+  - A device that has just paired and announces again while it is being interviewed does not count as rejoining: its
+    announces in the first minute are ignored.
   - `device.get` carries `link` for a Zigbee device the hub has statistics for: `rssi`, `rssi_avg`, `lqi`, `heard_s`
     (once a frame came in since the start), `direct` and `last_hop` (once the hub has read how it reaches the device;
     `last_hop` is the relay's short address, 0 = the hub), the 24 hour counters `route_changes`, `deliveries`, `failed`
@@ -151,7 +153,9 @@ contents become the release-tag annotation at `just release`.
   - `settings.set` and `POST /api/settings` take `link_thresholds` (`lqi`, `rssi`, `route_changes`, `fail_pct`,
     `rejoins`, any subset; a value out of range or not a whole number refuses the whole request; 0 turns a flag off).
     The limits are saved, apply at once, and are in `status` (signed in). `net.map.passive` is WebSocket only and is
-    not relayed from the remote link; its links may carry `rssi` and `age_s`. Host tests: `main/test/host`
+    not relayed from the remote link; its links may carry `rssi` and `age_s`, and a device the hub reaches through a
+    relay carries `via`, the node id of the hub's next hop toward it (a routing-table row is not drawn as a link: for a
+    path of three hops or more it would say who hears whom wrongly). Host tests: `main/test/host`
     (`link_settings`), `test/host/device_get`, `test/host/switch`.
 
 ### Fixed

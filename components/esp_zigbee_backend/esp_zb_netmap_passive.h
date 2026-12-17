@@ -5,9 +5,10 @@
 // dependencies, so the host test drives it.
 //
 // The scan (esp_zb_netmap.cpp) asks every router for its neighbour table. This feeds the same Walk from tables the
-// stack keeps anyway: the hub's own neighbour table, its routing table and its route records. A table row of a router
-// the hub cannot ask is an edge `from -> to`; the Walk pages through them as it pages through a Mgmt_Lqi answer, so
-// the JSON (esp_zb_netmap_json) keeps one shape for both maps.
+// stack keeps anyway: the hub's own neighbour table (edges hub -> neighbour, with the signal), its route records (exact
+// edges relay -> relay -> device) and its routing table (the next hop, as a label on the device: it is not an edge).
+// Edges the hub cannot ask a router for are `from -> to` hops; the Walk pages through them as it pages through a
+// Mgmt_Lqi answer, so the JSON (esp_zb_netmap_json) keeps one shape for both maps.
 #pragma once
 
 #include "esp_zb_netmap_walk.h"
@@ -26,6 +27,13 @@ struct Hop {
     Neighbor to;
 };
 
+// What the hub's routing table says about a device: frames for `dest` go to `via` (an IEEE) first. Not an edge -- for a
+// path of three hops or more the next hop is not where the device is -- so it only labels the device's node.
+struct Via {
+    Neighbor dest;   // ieee, nwk, type
+    uint64_t via;
+};
+
 // A source route -- the relays in order, then the destination -- as hops appended at `out[n]`, up to `cap`; returns
 // the new count. A node the hub cannot name (ieee 0) breaks the chain there: no edge is made to or from it, none
 // across it. The hub's own link to the first relay is not added (its neighbour table has it).
@@ -41,9 +49,10 @@ inline size_t add_chain(Hop* out, size_t n, size_t cap, const Neighbor* chain, s
 // begin, the hub's own neighbour table (`local`), then every router the Walk wants to ask is answered from `hops`.
 // A router no table lists and no hop starts at stays out of the map (the JSON's not_seen), as a router that never
 // answered does in the scan; one a table lists but nothing starts at is drawn without links, not marked failed.
+// `vias` then label the devices the hub reaches through a next hop (Walk::add_via), once everything else is on the map.
 // `known` must stay valid until the JSON is built.
 inline void feed_passive(Walk& w, uint64_t coord, uint64_t xpan, const Known* known, size_t nk, const Neighbor* local,
-                         size_t nl, const Hop* hops, size_t nh) {
+                         size_t nl, const Hop* hops, size_t nh, const Via* vias = nullptr, size_t nv = 0) {
     w.begin(coord, xpan, known, nk);
     w.add_local(local, nl);
     Neighbor page[kPageMax];
@@ -68,6 +77,7 @@ inline void feed_passive(Walk& w, uint64_t coord, uint64_t xpan, const Known* kn
         }
         w.on_page(a, static_cast<uint8_t>(total > 255 ? 255 : total), a.start_index, page, n);
     }
+    for (size_t i = 0; i < nv; ++i) w.add_via(vias[i].dest.ieee, vias[i].dest.nwk, vias[i].dest.type, vias[i].via);
 }
 
 }  // namespace zhc_zb::netmap

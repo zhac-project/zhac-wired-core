@@ -27,6 +27,8 @@ inline constexpr unsigned kBuckets       = 24;
 inline constexpr uint32_t kHourS         = 3600;
 inline constexpr uint32_t kStaleS        = 24 * kHourS;   // a signal older than this says nothing about the link now
 inline constexpr unsigned kMinDeliveries = 10;            // fewer sends in the window: no failure percentage
+inline constexpr unsigned kMaxRelays     = 12;            // relays one route record holds (EZB_NWK_MAX_SOURCE_ROUTE)
+inline constexpr uint32_t kJoinGraceS    = 60;            // a new device announces again while it is being interviewed
 
 // ---- The limits ---------------------------------------------------------------------------------------------------
 
@@ -86,8 +88,9 @@ struct Entry {
     uint16_t last_hop;    // short address of the last relay before the device, 0 = the hub itself (valid with hop_known)
     bool     hop_known;
     uint8_t  sig_set;     // bit per path kind: the signature below holds a value
-    uint8_t  hop_seq;     // the poll round that last saw the device in a table (the glue's bookkeeping)
+    uint8_t  hop_seq;     // the poll round that last saw the device in a table (note_neighbor / note_record), 0 = none
     uint16_t sig[2];      // the last path signature seen: 0 the routing table's next hop, 1 the route record's relays
+    uint32_t joined_s;    // when the hub made the device's pool entry (a new pairing), 0 = it was there before
 };
 
 template <class T>
@@ -123,7 +126,16 @@ inline void note_delivery(Entry& e, bool ok, uint32_t now_s) {
 }
 
 inline void note_route_change(Entry& e, uint32_t now_s) { sat_inc(slot(e, now_s).route); }
-inline void note_rejoin(Entry& e, uint32_t now_s)       { sat_inc(slot(e, now_s).rejoin); }
+
+// The hub just made the device's pool entry (a new pairing). Its announces in the next kJoinGraceS seconds are the
+// pairing itself (a device often announces two or three times while it is interviewed), not rejoins.
+inline void note_joined(Entry& e, uint32_t now_s) { e.joined_s = now_s ? now_s : 1; }
+
+// A device the hub knew announced again (a rejoin, a power cycle).
+inline void note_rejoin(Entry& e, uint32_t now_s) {
+    if (e.joined_s && age_s(now_s, e.joined_s) < kJoinGraceS) return;
+    sat_inc(slot(e, now_s).rejoin);
+}
 
 // The path the stack holds to the device, as a 16-bit signature: kind 0 the routing table's next hop, 1 the route
 // record. The first value seen is stored, a different one later is one route change.
@@ -144,6 +156,46 @@ inline uint16_t path_sig(const uint16_t* relays, size_t n) {
         h = (h ^ (relays[i] >> 8)) * 16777619u;
     }
     return static_cast<uint16_t>(h ^ (h >> 16));
+}
+
+// The routing table's row for the device: the next hop. A route straight to the device has signature 0, so a device that
+// rejoined under a new short address (its next hop is itself) is not a route change.
+inline void note_route(Entry& e, uint16_t next_hop, uint16_t dest, uint32_t now_s) {
+    note_path(e, 0, next_hop == dest ? uint16_t(0) : next_hop, now_s);
+}
+
+// ---- How the hub reaches a device: one poll round --------------------------------------------------------------------
+//
+// A poll reads the stack's neighbour table and route records into a round `r` (Table::begin_round) and ends it with
+// end_round on every entry. The device's hop is what the latest round that named it said: a neighbour of the hub
+// (direct, hop 0) outranks a route record (not direct, the record's last relay), whatever order they are read in; a
+// device no table named is not direct and its hop is unknown.
+
+inline void note_neighbor(Entry& e, uint8_t round) {
+    e.direct = true;
+    e.hop_known = true;
+    e.last_hop = 0;
+    e.hop_seq = round;
+}
+
+// A route record of the device: `relays` in order from the hub, `n` of them (0 = straight to the hub). Also the
+// record's signature, for the route-change count.
+inline void note_record(Entry& e, uint8_t round, const uint16_t* relays, size_t n, uint32_t now_s) {
+    if (n > kMaxRelays) n = kMaxRelays;
+    note_path(e, 1, path_sig(relays, n), now_s);
+    if (e.hop_seq == round && e.direct) return;   // a neighbour of the hub this round: its own table wins
+    e.direct = false;                             // it was one in an earlier round, and no table says so now
+    e.hop_known = true;
+    e.last_hop = n ? relays[n - 1] : uint16_t(0);
+    e.hop_seq = round;
+}
+
+// The round `round` is over: a device no table named in it loses its hop.
+inline void end_round(Entry& e, uint8_t round) {
+    if (e.hop_seq == round) return;
+    e.direct = false;
+    e.hop_known = false;
+    e.last_hop = 0;
 }
 
 // NWK network-status codes that mean a route or a link failed (D7): no route, tree link failure, link failure,
@@ -207,6 +259,13 @@ template <size_t N>
 struct Table {
     Entry  e[N];
     size_t n = 0;
+    uint8_t round = 0;
+
+    // The number of the next poll round. Never 0: that is the mark of an entry no round has named.
+    uint8_t begin_round() {
+        if (++round == 0) ++round;
+        return round;
+    }
 
     Entry* find(uint64_t ieee) {
         if (!ieee) return nullptr;

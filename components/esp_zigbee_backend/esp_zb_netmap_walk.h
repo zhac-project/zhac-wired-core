@@ -59,6 +59,7 @@ struct Node {
     uint16_t nwk;
     NodeType type;
     bool     failed;      // a router that never answered
+    uint64_t via = 0;     // the passive map only (R8): the hub's next hop toward it, 0 = none; stays out of the JSON then
 };
 
 struct Link {
@@ -88,6 +89,11 @@ public:
     void add_local(const Neighbor* recs, size_t n);
     // The next page to request; false when the walk is over.
     bool next_ask(Ask* out);
+    // The passive map (R8): the hub's routing table sends frames for `dest` to `via`. That is no edge (past the first
+    // relay the next hop need not hear the device), so it goes on the device's node, which is made if no table listed
+    // it. Not recorded when the hub hears the device itself, when `via` is not on the map, or for an address the hub
+    // cannot name.
+    void add_via(uint64_t dest, uint16_t nwk, uint8_t type, uint64_t via);
     // The answer to `a`: the router's table holds `total` entries and the
     // answer carries `n` of them from `start_index` on.
     void on_page(const Ask& a, uint8_t total, uint8_t start_index, const Neighbor* recs, size_t n);

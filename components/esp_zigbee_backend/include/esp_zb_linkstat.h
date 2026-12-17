@@ -6,10 +6,11 @@
 // route-failure signal, and the stack's own neighbour / routing / route-record tables read every 30 s. Nothing here
 // puts a frame on the air. The rules and the 24 hour window are zb_link_stats.h.
 //
-// Threads: the hooks run on the Zigbee task; readers (esp_zb_linkstat_get / _flags, the passive map) run on the httpd
-// and WebSocket tasks. One short critical section guards the table (a few stores in a hook, a copy of one entry in a
-// reader); nothing allocates per frame. The table (~200 x 224 B) is allocated once, in PSRAM, by the first poll; until
-// then, and when that fails, everything below is a no-op that reports nothing.
+// Threads: the hooks run on the Zigbee task (`joined` on the interview task); readers (esp_zb_linkstat_get / _flags,
+// the passive map) run on the httpd and WebSocket tasks. One short critical section guards the table (a few stores in
+// a hook, a copy of one entry in a reader); nothing allocates per frame. The table (~200 x 224 B) is allocated once, in
+// PSRAM, by the first poll or pairing; until then, and when that fails, everything below is a no-op that reports
+// nothing.
 //
 // Without the Zigbee backend (CONFIG_ZHAC_ESP_ZIGBEE off) every call is an inline no-op.
 #pragma once
@@ -37,8 +38,11 @@ struct LinkView {
 void esp_zb_linkstat_rx(uint64_t ieee, int8_t rssi);
 // Zigbee task. The stack confirmed (ok) or gave up on a send to `ieee`.
 void esp_zb_linkstat_delivery(uint64_t ieee, bool ok);
-// Zigbee task. A device the hub knew announced again (rejoin, power cycle).
+// Zigbee task. A device the hub knew announced again (rejoin, power cycle). Not counted in the first minute after
+// esp_zb_linkstat_joined: a new device announces again while it is interviewed.
 void esp_zb_linkstat_rejoin(uint64_t ieee);
+// Any task. The hub just made the pool entry of a new device (the interview task, on its first announce or frame).
+void esp_zb_linkstat_joined(uint64_t ieee);
 // Zigbee task. A NWK network-status signal about the device at short address `nwk`; counted when `status` is a route
 // or link failure (zblink::is_route_error).
 void esp_zb_linkstat_route_error(uint16_t nwk, uint8_t status);
@@ -58,6 +62,7 @@ void esp_zb_linkstat_set_thresholds(const zblink::Thresholds& t);
 inline void esp_zb_linkstat_rx(uint64_t, int8_t) {}
 inline void esp_zb_linkstat_delivery(uint64_t, bool) {}
 inline void esp_zb_linkstat_rejoin(uint64_t) {}
+inline void esp_zb_linkstat_joined(uint64_t) {}
 inline void esp_zb_linkstat_route_error(uint16_t, uint8_t) {}
 inline void esp_zb_linkstat_poll(int64_t) {}
 inline bool esp_zb_linkstat_get(uint64_t, LinkView*) { return false; }

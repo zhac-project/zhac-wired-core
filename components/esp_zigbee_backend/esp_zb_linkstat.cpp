@@ -40,6 +40,8 @@
 
 namespace {
 
+static_assert(zblink::kMaxRelays == EZB_NWK_MAX_SOURCE_ROUTE, "a route record holds this many relays");
+
 using zblink::Entry;
 using Tab = zblink::Table<ZAP_MAX_DEVICES>;
 
@@ -56,6 +58,19 @@ portMUX_TYPE          s_mux = portMUX_INITIALIZER_UNLOCKED;
 std::atomic<uint64_t> s_thr{zblink::pack(zblink::Thresholds{})};
 
 uint32_t now_s() { return static_cast<uint32_t>(esp_timer_get_time() / 1000000); }
+
+// The table, made on first need (a poll, or a pairing before the first poll) and never freed. Two tasks may race here:
+// the loser's copy is dropped. nullptr = no PSRAM.
+Tab* table_or_make() {
+    Tab* t = s_tab.load(std::memory_order_acquire);
+    if (t) return t;
+    void* mem = heap_caps_calloc(1, sizeof(Tab), MALLOC_CAP_SPIRAM);   // zeroed: an Entry of zeros is a clean one
+    if (!mem) return nullptr;
+    Tab* fresh = new (mem) Tab();
+    if (s_tab.compare_exchange_strong(t, fresh, std::memory_order_acq_rel, std::memory_order_acquire)) return fresh;
+    heap_caps_free(mem);
+    return t;
+}
 
 bool valid_ieee(uint64_t ieee) { return ieee != 0 && ieee != UINT64_MAX; }
 
@@ -95,6 +110,11 @@ void esp_zb_linkstat_rejoin(uint64_t ieee) {
     touch(ieee, [](Entry& e, uint32_t now) { zblink::note_rejoin(e, now); });
 }
 
+void esp_zb_linkstat_joined(uint64_t ieee) {
+    if (!table_or_make()) return;
+    touch(ieee, [](Entry& e, uint32_t now) { zblink::note_joined(e, now); });
+}
+
 void esp_zb_linkstat_route_error(uint16_t nwk, uint8_t status) {
     if (!zblink::is_route_error(status)) return;
     const uint64_t ieee = ieee_of(nwk);
@@ -108,20 +128,14 @@ void esp_zb_linkstat_poll(int64_t now_us) {
     if (now_us < s_next_us) return;
     s_next_us = now_us + kPollPeriodUs;
 
-    Tab* t = s_tab.load(std::memory_order_acquire);
+    Tab* t = table_or_make();
     if (!t) {
-        void* mem = heap_caps_calloc(1, sizeof(Tab), MALLOC_CAP_SPIRAM);   // zeroed: an Entry of zeros is a clean one
-        if (!mem) {
-            static bool s_warned = false;
-            if (!s_warned) { s_warned = true; ESP_LOGW(TAG, "no PSRAM for the link statistics (%u B): off", unsigned(sizeof(Tab))); }
-            return;
-        }
-        t = new (mem) Tab();
-        s_tab.store(t, std::memory_order_release);
+        static bool s_warned = false;
+        if (!s_warned) { s_warned = true; ESP_LOGW(TAG, "no PSRAM for the link statistics (%u B): off", unsigned(sizeof(Tab))); }
+        return;
     }
 
-    static uint8_t s_round = 0;
-    const uint8_t  round = ++s_round;
+    const uint8_t  round = t->begin_round();   // only this task touches the round counter
     const uint32_t now = static_cast<uint32_t>(now_us / 1000000);
     unsigned n_nb = 0, n_rt = 0, n_rec = 0;
 
@@ -133,18 +147,11 @@ void esp_zb_linkstat_poll(int64_t now_us) {
             ++n_nb;
             if (!valid_ieee(nb.ieee_addr.u64)) continue;
             taskENTER_CRITICAL(&s_mux);
-            if (Entry* e = t->get(nb.ieee_addr.u64, now)) {
-                e->direct = true;
-                e->hop_known = true;
-                e->last_hop = 0;
-                e->hop_seq = round;
-            }
+            if (Entry* e = t->get(nb.ieee_addr.u64, now)) zblink::note_neighbor(*e, round);
             taskEXIT_CRITICAL(&s_mux);
         }
     }
-    {   // Routing table: a different next hop than at the last poll is a route change. Only a live route counts; the
-        // signature of a route straight to the device is 0, so a device that rejoined under a new short address (its
-        // next hop is itself) is not a change.
+    {   // Routing table: a different next hop than at the last poll is a route change. Only a live route counts.
         ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
         ezb_nwk_route_info_t r{};
         while (ezb_nwk_get_next_route(&it, &r) == EZB_ERR_NONE) {
@@ -152,32 +159,21 @@ void esp_zb_linkstat_poll(int64_t now_us) {
             if (unsigned(r.flags.status) != unsigned(EZB_NWK_ROUTE_STATE_ACTIVE)) continue;
             const uint64_t ieee = ieee_of(r.dest_addr);
             if (!ieee) continue;
-            const uint16_t sig = r.next_hop_addr == r.dest_addr ? uint16_t(0) : r.next_hop_addr;
             taskENTER_CRITICAL(&s_mux);
-            if (Entry* e = t->get(ieee, now)) zblink::note_path(*e, 0, sig, now);
+            if (Entry* e = t->get(ieee, now)) zblink::note_route(*e, r.next_hop_addr, r.dest_addr, now);
             taskEXIT_CRITICAL(&s_mux);
         }
     }
-    {   // Route records: the relays the hub holds for a device, and the last of them is its last hop. A neighbour of
-        // the hub keeps hop 0 (the radio's table outranks a stored path).
+    {   // Route records: the relays the hub holds for a device, and the last of them is its last hop (a neighbour of the
+        // hub keeps hop 0: zblink::note_record).
         ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
         ezb_nwk_route_record_info_t rec{};
         while (ezb_nwk_get_next_route_record(&it, &rec) == EZB_ERR_NONE) {
             ++n_rec;
             const uint64_t ieee = ieee_of(rec.dest_address);
             if (!ieee) continue;
-            const size_t   n = std::min<size_t>(rec.relay_count, EZB_NWK_MAX_SOURCE_ROUTE);
-            const uint16_t sig = zblink::path_sig(rec.path, n);
-            const uint16_t last = n ? rec.path[n - 1] : uint16_t(0);
             taskENTER_CRITICAL(&s_mux);
-            if (Entry* e = t->get(ieee, now)) {
-                zblink::note_path(*e, 1, sig, now);
-                if (!(e->hop_seq == round && e->direct)) {
-                    e->hop_known = true;
-                    e->last_hop = last;
-                    e->hop_seq = round;
-                }
-            }
+            if (Entry* e = t->get(ieee, now)) zblink::note_record(*e, round, rec.path, rec.relay_count, now);
             taskEXIT_CRITICAL(&s_mux);
         }
     }
@@ -186,10 +182,7 @@ void esp_zb_linkstat_poll(int64_t now_us) {
     // interrupts are never off for more than a few stores' time.
     for (size_t i = 0; i < t->n; i += kChunk) {
         taskENTER_CRITICAL(&s_mux);
-        for (size_t j = i; j < t->n && j < i + kChunk; ++j) {
-            Entry& e = t->e[j];
-            if (e.hop_seq != round && (e.direct || e.hop_known)) { e.direct = false; e.hop_known = false; e.last_hop = 0; }
-        }
+        for (size_t j = i; j < t->n && j < i + kChunk; ++j) zblink::end_round(t->e[j], round);
         taskEXIT_CRITICAL(&s_mux);
     }
 
@@ -241,7 +234,8 @@ using namespace zhc_zb::netmap;
 namespace {
 
 constexpr size_t kLocalMax = 128;   // hub neighbour-table rows read (as the scan)
-constexpr size_t kHopMax   = 512;   // routing-table and route-record edges kept
+constexpr size_t kHopMax   = 512;   // route-record edges kept
+constexpr size_t kViaMax   = 256;   // routing-table rows kept (one per destination)
 
 // Documents in PSRAM, as the scan's (esp_zb_netmap.cpp).
 struct PsramAllocator : ArduinoJson::Allocator {
@@ -263,9 +257,10 @@ char* esp_zb_netmap_passive_json(size_t* len) {
     auto* known = static_cast<Known*>(heap_caps_calloc(ZAP_MAX_DEVICES, sizeof(Known), MALLOC_CAP_SPIRAM));
     auto* local = static_cast<Neighbor*>(heap_caps_calloc(kLocalMax, sizeof(Neighbor), MALLOC_CAP_SPIRAM));
     auto* hops  = static_cast<Hop*>(heap_caps_calloc(kHopMax, sizeof(Hop), MALLOC_CAP_SPIRAM));
+    auto* vias  = static_cast<Via*>(heap_caps_calloc(kViaMax, sizeof(Via), MALLOC_CAP_SPIRAM));
     void* wmem  = heap_caps_malloc(sizeof(Walk), MALLOC_CAP_SPIRAM);
     char* out = nullptr;
-    if (known && local && hops && wmem) {
+    if (known && local && hops && vias && wmem) {
         // The hub's devices: names, models, types (the pool lock, not nested in the SDK lock below).
         size_t n_known = 0;
         zigbee_pool_lock();
@@ -287,7 +282,7 @@ char* esp_zb_netmap_passive_json(size_t* len) {
         // The stack's tables, in place, under its lock; no request goes out.
         ezb_extaddr_t me{};
         ezb_extpanid_t xpan{};
-        size_t n_local = 0, n_hops = 0;
+        size_t n_local = 0, n_hops = 0, n_vias = 0;
         bool got = false;
         {
             zb_lock::Guard g;
@@ -303,14 +298,16 @@ char* esp_zb_netmap_passive_json(size_t* len) {
                     if (nb.rssi < 0) { n.has_rssi = true; n.rssi = nb.rssi; }
                     local[n_local++] = n;
                 }
-                // A routing-table row: the next hop, then the device. (Past the first relay it is the path's next
-                // step, not proof the two hear each other: the map shows what the hub holds.)
+                // A routing-table row: frames for the device go to this next hop first. For a path of three hops or more
+                // that says nothing about who hears whom, so it is no edge: it labels the device's node (`via`).
                 it = EZB_NWK_INFO_ITERATOR_INIT;
                 ezb_nwk_route_info_t r{};
-                while (n_hops < kHopMax && ezb_nwk_get_next_route(&it, &r) == EZB_ERR_NONE) {
-                    if (r.flags.status != EZB_NWK_ROUTE_STATE_ACTIVE || r.next_hop_addr == r.dest_addr) continue;
-                    const Neighbor pair[2] = {chain_node(r.next_hop_addr, 1), chain_node(r.dest_addr, 3)};
-                    n_hops = add_chain(hops, n_hops, kHopMax, pair, 2);
+                while (n_vias < kViaMax && ezb_nwk_get_next_route(&it, &r) == EZB_ERR_NONE) {
+                    if (unsigned(r.flags.status) != unsigned(EZB_NWK_ROUTE_STATE_ACTIVE) || r.next_hop_addr == r.dest_addr)
+                        continue;
+                    const uint64_t via = ieee_of(r.next_hop_addr);
+                    const Neighbor dest = chain_node(r.dest_addr, 3);
+                    if (via && dest.ieee) vias[n_vias++] = Via{dest, via};
                 }
                 // A route record: relay to relay, the last relay to the device. Relays the stack has no address for
                 // are left out with their edges.
@@ -331,11 +328,13 @@ char* esp_zb_netmap_passive_json(size_t* len) {
         }
         if (got && xpan.u64 != 0) {
             // A destination's type, from the pool (a relay is a router already).
-            for (size_t i = 0; i < n_hops; ++i) {
-                if (hops[i].to.type != 3) continue;
+            const auto type_of = [&](Neighbor& n) {
+                if (n.type != 3) return;
                 for (size_t k = 0; k < n_known; ++k)
-                    if (known[k].ieee == hops[i].to.ieee) { hops[i].to.type = known[k].type; break; }
-            }
+                    if (known[k].ieee == n.ieee) { n.type = known[k].type; return; }
+            };
+            for (size_t i = 0; i < n_hops; ++i) type_of(hops[i].to);
+            for (size_t i = 0; i < n_vias; ++i) type_of(vias[i].dest);
             // How long since each neighbour was last heard, from the statistics table.
             if (Tab* t = s_tab.load(std::memory_order_acquire)) {
                 const uint32_t now = now_s();
@@ -349,7 +348,7 @@ char* esp_zb_netmap_passive_json(size_t* len) {
                 }
             }
             Walk* w = new (wmem) Walk();
-            feed_passive(*w, me.u64, xpan.u64, known, n_known, local, n_local, hops, n_hops);
+            feed_passive(*w, me.u64, xpan.u64, known, n_known, local, n_local, hops, n_hops, vias, n_vias);
             PsramAllocator alloc;
             {
                 JsonDocument doc(&alloc);
@@ -364,6 +363,7 @@ char* esp_zb_netmap_passive_json(size_t* len) {
         }
     }
     heap_caps_free(wmem);
+    heap_caps_free(vias);
     heap_caps_free(hops);
     heap_caps_free(local);
     heap_caps_free(known);

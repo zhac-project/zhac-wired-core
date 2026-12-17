@@ -78,6 +78,13 @@ void Walk::add_record(uint64_t src, const Neighbor& r) {
     if (t == NodeType::Router) enqueue(r.ieee, r.nwk);
 }
 
+void Walk::add_via(uint64_t dest, uint16_t nwk, uint8_t type, uint64_t via) {
+    if (!valid_ieee(dest) || !valid_ieee(via) || dest == via || dest == coord_ || !find_node(via)) return;
+    for (size_t i = 0; i < n_links_; ++i)
+        if (links_[i].src == coord_ && links_[i].dst == dest) return;   // the hub hears it itself
+    if (Node* n = add_node(dest, nwk, node_type(type))) n->via = via;
+}
+
 void Walk::add_local(const Neighbor* recs, size_t n) {
     for (size_t i = 0; i < n; ++i) add_record(coord_, recs[i]);
 }

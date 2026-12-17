@@ -671,6 +671,7 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
 bool pool_upsert(uint64_t ieee, uint16_t nwk) {
     zigbee_pool_lock();
     ZapDevice* d = pool_find_by_ieee(ieee);
+    bool created = false;
     if (!d) {
         d = pool_add();
         if (!d) {
@@ -685,12 +686,15 @@ bool pool_upsert(uint64_t ieee, uint16_t nwk) {
         d->interview_state = static_cast<uint8_t>(InterviewState::NONE);
         d->support_state   = static_cast<uint8_t>(SupportState::UNKNOWN);
         d->configure_state = static_cast<uint8_t>(ConfigureState::PENDING);
+        created = true;
     }
     const bool nwk_changed = (d->nwk_addr != nwk);
     d->nwk_addr  = nwk;
     if (const uint32_t t = esp_zigbee_backend_wall_clock_s()) d->last_seen = t;
     zigbee_pool_unlock();
     if (nwk_changed) zigbee_pool_mark_dirty();
+    // R8: a new pairing. The announces that follow during its interview are not rejoins (esp_zb_linkstat_rejoin).
+    if (created) esp_zb_linkstat_joined(ieee);
     return true;
 }
 
