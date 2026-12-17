@@ -7,6 +7,7 @@
 #include "boot_guard_rule.h"
 #include "ota_image.h"
 #include "ota_redirect.h"
+#include "ota_sig.h"
 
 #include <atomic>
 #include <cstdio>
@@ -216,44 +217,6 @@ void event(const char* name, bool has_ok, bool ok, int offset, int total, const 
     ws_push(name, d);
 }
 
-struct Hop { char* loc; size_t cap; bool cut; };   // the Location a hop answered with
-
-esp_err_t on_hop_event(esp_http_client_event_t* e) {
-    auto* h = static_cast<Hop*>(e->user_data);
-    if (h && e->event_id == HTTP_EVENT_ON_HEADER && e->header_key && e->header_value &&
-        strcasecmp(e->header_key, "Location") == 0 &&
-        snprintf(h->loc, h->cap, "%s", e->header_value) >= static_cast<int>(h->cap))
-        h->cut = true;
-    return ESP_OK;
-}
-
-// One request, headers only, redirects off: the HTTP status, and for a 3xx
-// the Location value as sent (ota_follow resolves a relative one). Negative
-// when the server cannot be reached or the Location does not fit. Not
-// esp_http_client_get_url(): it leaves the query out, and a signed download
-// URL carries its signature there (review 2026-10-24 F-04).
-int fetch_hop(const char* url, char* next, size_t cap) {
-    Hop hop{next, cap, false};
-    next[0] = '\0';
-    esp_http_client_config_t c{};
-    c.url = url;
-    c.crt_bundle_attach = zap_tls_attach;   // the CA bundle; dates once the clock is set (HS-11)
-    c.disable_auto_redirect = true;
-    c.buffer_size_tx = 2048;   // a signed URL in the request line, as below
-    c.event_handler = on_hop_event;
-    c.user_data = &hop;
-    esp_http_client_handle_t cl = esp_http_client_init(&c);
-    if (!cl) return -1;
-    int status = -1;
-    if (esp_http_client_open(cl, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(cl);
-        status = esp_http_client_get_status_code(cl);
-        if (status <= 0 || (hop.cut && ota_is_redirect(status))) status = -1;
-    }
-    esp_http_client_cleanup(cl);
-    return status;
-}
-
 // Set if the download itself meets a redirect after ota_resolve_redirects
 // found none: the image is then not taken.
 volatile bool s_late_redirect = false;
@@ -278,8 +241,58 @@ esp_err_t on_http_event(esp_http_client_event_t* e) {
     return ESP_OK;
 }
 
+// The page's text for a failed redirect walk (ota_redirect.h): the image's, and its signature's, which lives on the
+// same server.
+const char* resolve_why(OtaResolve r) {
+    return r == OtaResolve::INSECURE ? "the update server redirected to an insecure http:// address"
+         : r == OtaResolve::TOO_MANY ? "the update server redirected too many times"
+                                     : "the update server could not be reached";
+}
+
+#if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
+// The update is refused at its signature: log it and tell the page (ota.complete's error text).
+void sig_refused(const char* why, int total) {
+    ESP_LOGE(TAG, "update refused: %s", why);
+    event("ota.complete", true, false, 0, total, why);
+}
+#endif
+
+// For the hardware check, once per update (house pattern, alarm.cpp): the update task's deepest path is the .sig
+// fetch's TLS handshake; a static estimate (R3 task 4) puts it near 6 KB of the 8 KB stack, so about 2 KB stay free.
+void log_stack() {
+    ESP_LOGI(TAG, "task: %u B of stack never used", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+}
+
+// An update that stopped after image bytes were written must leave nothing bootable in the slot: when the selected
+// image fails to load, the bootloader's fallback scan boots ANY valid image in an app slot, a complete one the
+// signature check refused included. Erasing the first block spoils its header. One log line; a failing erase changes
+// nothing for the caller (the original error stays).
+void scrap_written_image(const esp_partition_t* part) {
+    if (!part) return;
+    const esp_err_t e = esp_partition_erase_range(part, 0, part->erase_size);
+    if (e == ESP_OK)
+        ESP_LOGI(TAG, "the image's first block is erased: the bootloader cannot boot it");
+    else
+        ESP_LOGW(TAG, "could not erase the image's first block (%s): it may still boot after a failed load",
+                 esp_err_to_name(e));
+}
+
 void run(const char* url) {
     event("ota.start", false, false, 0, 0, nullptr);
+#if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
+    // R3, step 1: the signature, before a byte of the image is asked for, and its connection closed again before
+    // the download opens its own: one TLS session at a time (the S31's internal RAM is tight). An unsigned image is
+    // refused here, and the verdict after the download is made against what is fetched now.
+    OtaSig sig;
+    if (const relsig::SigOutcome fetched = ota_sig_fetch(url, &sig);
+        relsig::ota_decide(fetched) == relsig::OtaStep::Abort) {
+        // A server that cannot be reached or redirects wrongly is told as for the image, not as an unreadable .sig.
+        sig_refused(sig.net != OtaResolve::OK ? resolve_why(sig.net) : relsig::sig_outcome_text(fetched), 0);
+        return;
+    }
+#else
+    ESP_LOGW(TAG, "release signature not checked: CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE is off");
+#endif
     // Where the image really is: every redirect on https://, a bounded number
     // of them (ota_redirect.h, review F09/F33). The download asks there directly.
     constexpr size_t kUrlMax = 1536;
@@ -288,11 +301,9 @@ void run(const char* url) {
         event("ota.complete", true, false, 0, 0, "not enough memory to start the update");
         return;
     }
-    const OtaResolve r = ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, fetch_hop);
+    const OtaResolve r = ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, ota_fetch_hop);
     if (r != OtaResolve::OK) {
-        const char* why = r == OtaResolve::INSECURE ? "the update server redirected to an insecure http:// address"
-                        : r == OtaResolve::TOO_MANY ? "the update server redirected too many times"
-                        : "the update server could not be reached";
+        const char* why = resolve_why(r);
         ESP_LOGE(TAG, "update refused: %s", why);
         event("ota.complete", true, false, 0, 0, why);
         free(final_url);
@@ -373,7 +384,12 @@ void run(const char* url) {
         return;
     }
     int last_pct = -1;
+    // Set at the first "in progress" answer: for an app image esp_https_ota_perform() gives it only once its first
+    // write to the spare slot succeeded. Before that the slot still holds the previous firmware, the one a rollback
+    // boots, so a failure leaves it alone (esp_ota_begin() out of memory, say; final review I4).
+    bool wrote = false;
     while ((ret = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
+        wrote = true;
         const int got = esp_https_ota_get_image_len_read(h);
         const int pct = total > 0 ? got * 100 / total : 0;
         if (pct != last_pct) {
@@ -382,6 +398,19 @@ void run(const char* url) {
         }
     }
     if (ret == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
+#if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
+        // R3, step 2: with every byte written and before esp_https_ota_finish() switches the boot slot, hash what is
+        // in flash and check it against the signature fetched above. On any failure the update is aborted and the
+        // running image stays.
+        const int written = esp_https_ota_get_image_len_read(h);   // flash bytes: before abort or finish frees h
+        const relsig::SigOutcome checked = ota_sig_verify(next, static_cast<size_t>(written), sig);
+        if (relsig::ota_decide(checked) == relsig::OtaStep::Abort) {
+            esp_https_ota_abort(h);
+            sig_refused(relsig::sig_outcome_text(checked), total);
+            if (wrote) scrap_written_image(next);
+            return;
+        }
+#endif
         ret = esp_https_ota_finish(h);      // validates the image, switches the boot slot
     } else {
         esp_https_ota_abort(h);
@@ -390,6 +419,7 @@ void run(const char* url) {
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "update failed: %s", esp_err_to_name(ret));
         event("ota.complete", true, false, 0, total, esp_err_to_name(ret));
+        if (wrote) scrap_written_image(next);
         return;
     }
     ESP_LOGI(TAG, "update written -- rebooting in 2 s");
@@ -402,6 +432,7 @@ void run(const char* url) {
     rule_store_flush_now();
     zap_store_flush_now();
     vTaskDelay(pdMS_TO_TICKS(2000));
+    log_stack();   // after the flushes: the last deep calls of this task
     log_cloud_planned_restart(logcloud::Planned::Update);
     esp_restart();
 }
@@ -411,6 +442,7 @@ void run(const char* url) {
 // update runs.
 void task(void*) {
     run(s_url);          // reboots on success
+    log_stack();
     s_busy = false;
     vTaskDelete(nullptr);
 }

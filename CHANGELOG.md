@@ -75,6 +75,36 @@ contents become the release-tag annotation at `just release`.
   not read, an emitter reached through a function pointer needs an entry in the tool's table, MQTT is not covered) are in
   `docs/API_CONTRACT.md`. `api/schemas.json` (JSON Schema 2020-12) describes the arguments and replies of the commands
   and pushes that outside clients use most. `docs/API_CONTRACT.md` says when to bump the version.
+- **Signed firmware releases** (both boards; the hub side is off by default until the project's release key is built
+  in). With the new build option `ZHAC_OTA_REQUIRE_SIGNATURE` on ("Install an update only with a valid release
+  signature"), an update started from the web UI or with an image URL first fetches `<image URL>.sig` (a detached
+  ECDSA P-256 signature of the whole image), then downloads the image into the spare slot, reads it back from flash
+  and checks the signature against the public release keys built into the firmware (one or two). Only then does the
+  hub switch the boot slot. The private key is never on a hub. Flashing over USB or from the browser flasher is not
+  checked. Not tested on hardware yet.
+  - **A refused update:** a missing, unreadable or non-matching signature stops the update; the hub keeps running the
+    current firmware, the update dialog shows the reason ("signature missing", "signature unreadable", "signature does
+    not match a release key" or "signature check failed"), and the log says the same. A `.sig` server that cannot be
+    reached, or redirects to `http://` or too often, is reported in the same words as for the image. A missing `.sig`
+    is found before any image byte is downloaded. After an update that stopped once it had written image bytes, the
+    first block of the spare slot is erased, so that the bootloader's fallback scan cannot boot a complete image the
+    check refused; an update that stopped before its first write leaves the firmware in that slot alone.
+  - **Off by default for now:** the option is `default n`, and `main/release_keys.h` holds only a throwaway test key.
+    The commit that adds the real release keys turns the option on. The hub that installs the first release with the
+    keys built in still runs the older firmware, so that one update goes in unchecked; every update after it is checked.
+  - **Release CI:** once a real key is compiled in, the release workflow signs every `-ota.bin` (the key is a secret of
+    a protected GitHub environment whose reviewers must approve; no script from the repository runs while the key is
+    on disk), uploads `<asset>.sig` next to it, downloads every `-ota.bin` of the draft release again and checks it
+    against its `.sig`, and only then publishes the release; until then the release stays a draft. Until a real key
+    is in, releases are published as before, unsigned, with a warning. After the builds the workflow reads the
+    option as each hub build resolved it and fails the release when it does not match the key table: on with only
+    the test key, or off with a release key. The release workflow also refuses a `main/release_keys.h` that holds an
+    `#if`, `#ifdef`, `#else`, `#define` or similar line, since a key in an excluded region would not be compiled in.
+    Re-run only the failed job of a release run, never "Re-run all jobs"
+    (the rebuilt images would no longer match the signatures). Setup, a test build on two hubs before the first
+    signed release, rotation and the messages: `docs/RELEASE_SIGNING.md`; key script: `tools/release-key.sh`.
+  - The update task now logs how much of its stack was never used, once per update, for the hardware check.
+  - Host test `test/host/release_sig` (DER to raw signature, key table, PSA verify, texts, the order of the calls).
 
 ### Fixed
 
