@@ -32,6 +32,12 @@ bool hex_num(JsonVariantConst v, size_t digits, uint64_t* out) {
     return v.is<const char*>() && hex_str(v.as<const char*>(), digits, out);
 }
 
+// An IEEE address: 16 hex digits, and not 0 or all FF. The hub reads 0 as "no device" (a record with it can be stored
+// but never removed), and a coordinator IEEE becomes the radio's EUI64.
+bool hex_ieee(JsonVariantConst v, uint64_t* out) {
+    return hex_num(v, 16, out) && *out != 0 && *out != UINT64_MAX;
+}
+
 // 32 hex digits into 16 bytes.
 bool hex_key(JsonVariantConst v, uint8_t* out) {
     if (!v.is<const char*>()) return false;
@@ -102,7 +108,7 @@ Err parse_device(JsonVariantConst v, const Plan& p, const Device* before, size_t
     *d = Device{};
     if (!v.is<JsonObjectConst>()) return Err::Format;
     uint64_t ieee, nwk;
-    if (!hex_num(v["ieee"], 16, &ieee) || !hex_num(v["nwk"], 4, &nwk)) return Err::Hex;
+    if (!hex_ieee(v["ieee"], &ieee) || !hex_num(v["nwk"], 4, &nwk)) return Err::Hex;
     if (ieee == p.net.coordinator_ieee) return Err::CoordAsDevice;
     for (size_t i = 0; i < n_before; i++)
         if (before[i].ieee == ieee) return Err::DupDevice;
@@ -145,7 +151,7 @@ Err parse_into(const char* json, size_t len, Plan* p, Device* storage, size_t ca
     if (!jn.is<JsonObjectConst>() || !num(root["created"], UINT32_MAX, &n.created, true)) return Err::Format;
     uint64_t v;
     uint32_t u;
-    if (!hex_num(jn["coordinator_ieee"], 16, &n.coordinator_ieee) || !hex_num(jn["pan_id"], 4, &v)) return Err::Hex;
+    if (!hex_ieee(jn["coordinator_ieee"], &n.coordinator_ieee) || !hex_num(jn["pan_id"], 4, &v)) return Err::Hex;
     n.pan_id = (uint16_t)v;
     if (n.pan_id == 0x0000 || n.pan_id == 0xFFFF) return Err::Pan;
     if (!hex_num(jn["extended_pan_id"], 16, &n.ext_pan)) return Err::Hex;
@@ -185,7 +191,7 @@ const char* err_text(Err e) {
         case Err::Json:          return "The file is not valid JSON.";
         case Err::Format:        return "The file is not a ZHAC network import, or a field has the wrong type.";
         case Err::Version:       return "This import file version is not supported.";
-        case Err::Hex:           return "An address is not hexadecimal of the right length.";
+        case Err::Hex:           return "An address is not hexadecimal of the right length, or an IEEE address is all 00 or all ff.";
         case Err::Channel:       return "The channel must be 11 to 26.";
         case Err::Pan:           return "The PAN id is reserved (0000 or ffff).";
         case Err::ExtPan:        return "The extended PAN id is reserved (all 00 or all ff).";
@@ -246,7 +252,9 @@ void to_record(const Device& d, ZapDevice* out) {
         for (uint8_t j = 0; j < e.n_in && j < ZAP_CLUSTERS_PER_EP; j++) out->clusters[i][j] = e.in[j];
         for (uint8_t j = 0; j < e.n_out && j < ZAP_CLUSTERS_PER_EP; j++) out->clusters_out[i][j] = e.out[j];
     }
-    out->interview_state = (uint8_t)(n_ep ? InterviewState::IDENTITY_READY : InterviewState::NONE);
+    // READY means "model + manufacturer known" and is not interviewed again on rejoin: only with endpoints and an identity.
+    const bool identity = d.model[0] || d.manufacturer[0];
+    out->interview_state = (uint8_t)(n_ep && identity ? InterviewState::IDENTITY_READY : InterviewState::NONE);
     out->support_state = (uint8_t)SupportState::UNKNOWN;
     out->configure_state = (uint8_t)ConfigureState::PENDING;
 }

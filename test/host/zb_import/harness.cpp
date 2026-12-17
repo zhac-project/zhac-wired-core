@@ -130,6 +130,14 @@ static void test_refusals() {
     CHECK(Run(rep(sample(), "\"dddddddddddddddd\"", "\"dddddddddddddddx\"")).err == Err::Hex, "extended pan id: not hex");
     CHECK(Run(rep(sample(), "\"c9e8\"", "\"zzzz\"")).err == Err::Hex, "nwk: not hex");
     CHECK(Run(rep(sample(), "\"c9e8\"", "51688")).err == Err::Hex, "nwk: a number, not a string");
+    CHECK(Run(rep(sample(), "\"00124b0012345678\"", "\"0000000000000000\"")).err == Err::Hex, "coordinator ieee all 00");
+    CHECK(Run(rep(sample(), "\"00124b0012345678\"", "\"ffffffffffffffff\"")).err == Err::Hex, "coordinator ieee all ff");
+    CHECK(Run(rep(sample(), "\"00124b0012345678\"", "\"FFFFFFFFFFFFFFFF\"")).err == Err::Hex, "coordinator ieee all FF, upper case");
+    CHECK(Run(rep(sample(), "\"00158d0001234567\"", "\"0000000000000000\"")).err == Err::Hex, "device ieee all 00");
+    CHECK(Run(rep(sample(), "\"00158d0001234567\"", "\"ffffffffffffffff\"")).err == Err::Hex, "device ieee all ff");
+    CHECK(Run(mk(kDev1 + "," + rep(kDev1, "00158d0001234567", "0000000000000000"))).err == Err::Hex, "a second device with ieee 00");
+    CHECK(Run(rep(sample(), "\"00158d0001234567\"", "\"0000000000000001\"")).err == Err::None &&
+          Run(rep(sample(), "\"00158d0001234567\"", "\"fffffffffffffffe\"")).err == Err::None, "ieee 1 and ffff...fe are fine");
 
     CHECK(Run(rep(sample(), "\"channel\":11", "\"channel\":10")).err == Err::Channel, "channel 10");
     CHECK(Run(rep(sample(), "\"channel\":11", "\"channel\":27")).err == Err::Channel, "channel 27");
@@ -227,8 +235,36 @@ static void test_no_endpoints() {
     to_record(empty.plan.devices[0], &z);
     CHECK(z.endpoint_count == 0 && z.interview_state == (uint8_t)InterviewState::NONE && z.configure_state == (uint8_t)ConfigureState::PENDING,
           "such a device is recorded as not interviewed, configure pending");
+    Run noep_id(mk(R"({"ieee":"00158d0001234567","nwk":"c9e8","type":"router","manufacturer":"LUMI","model":"X"})"));
+    to_record(noep_id.plan.devices[0], &z);
+    CHECK(z.endpoint_count == 0 && z.interview_state == (uint8_t)InterviewState::NONE, "no endpoints: not interviewed, identity or not");
     Run with(sample());
     CHECK(!(with.plan.warnings & kWarnNoEndpoints), "a device with endpoints: no warning");
+}
+
+// A record is READY only with endpoints and a model or manufacturer (the hub's READY = "model+mfg known", and a READY
+// device is not interviewed again on rejoin).
+static void test_identity() {
+    printf("endpoints without identity\n");
+    const std::string eps = R"("endpoints":[{"ep":1,"in":[0,6],"out":[]}])";
+    const auto rec = [&](const std::string& ident, ZapDevice* z) {
+        Run r(mk(R"({"ieee":"00158d0001234567","nwk":"c9e8","type":"router",)" + ident + eps + "}"));
+        if (r.err != Err::None) { s_fail++; printf("  FAIL: test bug, the device does not parse\n"); memset(z, 0, sizeof *z); return; }
+        to_record(r.plan.devices[0], z);
+    };
+    ZapDevice z;
+    rec("", &z);
+    CHECK(z.endpoint_count == 1 && z.endpoints[0] == 1 && z.clusters[0][1] == 6, "no model, no manufacturer: the endpoints are recorded");
+    CHECK(z.interview_state == (uint8_t)InterviewState::NONE && z.configure_state == (uint8_t)ConfigureState::PENDING,
+          "... but interview pending, configure pending");
+    rec(R"("model":"","manufacturer":"",)", &z);
+    CHECK(z.interview_state == (uint8_t)InterviewState::NONE, "empty model and manufacturer strings: interview pending");
+    rec(R"("model":"lumi.sensor_magnet.aq2",)", &z);
+    CHECK(z.interview_state == (uint8_t)InterviewState::IDENTITY_READY, "a model alone: interview complete");
+    rec(R"("manufacturer":"LUMI",)", &z);
+    CHECK(z.interview_state == (uint8_t)InterviewState::IDENTITY_READY, "a manufacturer alone: interview complete");
+    rec(R"("manufacturer_code":4447,"name":"Lamp",)", &z);
+    CHECK(z.interview_state == (uint8_t)InterviewState::NONE, "a name and a manufacturer code are no identity");
 }
 
 static void test_preview() {
@@ -314,7 +350,7 @@ static void test_record() {
     CHECK(z.endpoint_count == 1 && z.endpoints[0] == 1 && z.endpoints[1] == 0, "endpoint");
     CHECK(z.clusters[0][0] == 0 && z.clusters[0][1] == 3 && z.clusters[0][2] == 6 && z.clusters[0][3] == 0 &&
           z.clusters_out[0][0] == 0 && z.clusters_out[0][1] == 4 && z.clusters_out[0][2] == 0 && z.clusters[1][0] == 0, "clusters in and out");
-    CHECK(z.interview_state == (uint8_t)InterviewState::IDENTITY_READY, "interview complete");
+    CHECK(z.interview_state == (uint8_t)InterviewState::IDENTITY_READY, "interview complete: endpoints and an identity");
     CHECK(z.configure_state == (uint8_t)ConfigureState::PENDING && z.configure_attempts == 0 &&
           z.support_state == (uint8_t)SupportState::UNKNOWN, "configure pending, not matched yet");
     CHECK(z.device_type == 2 && z.protocol == PROTO_ZIGBEE && z.flags == 0 && z.last_seen == 0 && z.link_quality == 0 &&
@@ -354,6 +390,7 @@ int main() {
     test_limits();
     test_names();
     test_no_endpoints();
+    test_identity();
     test_preview();
     test_no_key_leak();
     test_record();

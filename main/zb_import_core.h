@@ -67,7 +67,7 @@ constexpr uint16_t kWarnKeySeq = 1, kWarnClustersCut = 2, kWarnNamesCut = 4, kWa
 
 // Parses and validates `json` (len bytes, no NUL needed). The devices go to `storage`, room for `cap` (the pool's
 // capacity); more than `cap` devices, or a device with more than 8 endpoints, is Err::TooMany. On any error `*out` is
-// an empty plan (no key, no devices): nothing half-imported.
+// an empty plan (no key, no devices): nothing half-imported. An IEEE of 0 or all FF (coordinator or device) is Err::Hex.
 Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap);
 
 // English, short, never contains input bytes.
@@ -80,9 +80,11 @@ const char* err_text(Err e);
 // `current_devices` / `current_pan` are what the import replaces. Never the key.
 size_t preview_json(const Plan& p, size_t current_devices, uint16_t current_pan, char* out, size_t cap);
 
-// A zeroed record: ieee, nwk, names, endpoints and clusters set; interview complete iff the device has endpoints
-// (else not interviewed, the hub does it when the device talks); configure pending, so the hub re-binds and
-// re-reports to the same coordinator IEEE as each device wakes. support_state stays UNKNOWN, last_seen 0.
+// A zeroed record: ieee, nwk, names, endpoints and clusters set; interview complete (IDENTITY_READY) iff the device
+// has endpoints AND a model or manufacturer (the hub's READY means "model + manufacturer known", and a READY device is
+// not interviewed again on rejoin), else not interviewed, the hub does it when the device talks; configure pending, so
+// the hub re-binds and re-reports to the same coordinator IEEE as each device wakes. support_state stays UNKNOWN,
+// last_seen 0.
 void to_record(const Device& d, ZapDevice* out);
 
 // The NWK frame counter the imported network must start from: backup::fc_target(n.nwk_fc, n.created, now, fc_now).
