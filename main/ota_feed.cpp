@@ -1,0 +1,414 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Update check for Zigbee devices from the makers' public lists (R10, ota_feed.h). The rules and the list readers are
+// pure (ota_feed_core.h); this is the table of what each device runs, the one worker task, and the HTTPS client.
+//
+// One job at a time, on one task, one TLS session at a time (the S31's internal RAM has room for one): a job holds the
+// hub's idle update slot (ota_update_slot_claim, shared with the hub's own update and a backup restore) from the
+// request to its end. Everything fetched is untrusted: an index is read up to 64 KiB, an image up to 1 MiB, both
+// into PSRAM, never followed to another host (a redirect is a failure), and nothing reaches a device before the image
+// passed every check (check_image: the OTA header says what the list said, and the list's SHA-256 when it gave one).
+// Logs carry short ids only (feed id, device IEEE, our own codes), never text a server sent.
+#include "ota_feed.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+
+#include "backup_crypto.h"
+#include "device_ota.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_zigbee_backend.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "ota_update.h"
+#include "psram_json.h"
+#include "zap_clock.h"
+#include "zap_common.h"
+#include "zap_tls.h"
+#include "zigbee_pool.h"
+
+using namespace otafeed;
+
+namespace {
+
+const char* TAG = "ota_feed";
+
+constexpr size_t kTableCap = ZAP_MAX_DEVICES;               // one entry per device (PSRAM, ~60 KB)
+constexpr int64_t kIndexBudgetUs = 30LL * 1000 * 1000;      // the whole index download
+constexpr int64_t kImageBudgetUs = 180LL * 1000 * 1000;     // the whole image download
+constexpr uint32_t kIndexReuseS = 3600;                     // a manual check reuses a list fetched this recently
+constexpr int64_t kLedvanceGapUs = 3LL * 1000 * 1000;       // between two LEDVANCE queries (30 a minute is the limit)
+constexpr int kIdentWaitMs = 6000;                          // for the device's answer to an Image Notify
+constexpr size_t kReadChunk = 4096;
+constexpr char kNvsNs[] = "sys_cfg";
+constexpr char kNvsExtra[] = "ota_extra";
+
+// s_mu guards the table and the pending job. It is a leaf lock: never held across I/O, a call into the stack or into
+// device_ota (the stack task calls ota_info_on_query from inside its callback).
+SemaphoreHandle_t s_mu;
+Info* s_tab;   // PSRAM (heap_caps_calloc at init: no PSRAM .bss)
+struct Pending { bool on; Job job; uint64_t ieee; } s_pending;
+TaskHandle_t s_task;
+std::atomic<bool> s_extra{false};
+
+// The last index fetched, kept for s_reuse seconds so a second device of the same maker does not fetch it again.
+// Only the worker touches it.
+struct Cache { uint8_t* body; size_t n; const Feed* feed; uint32_t at_s; } s_cache;
+int64_t s_ledvance_end_us;   // when the last LEDVANCE query ended (worker only)
+
+struct Lock {
+    Lock() { xSemaphoreTake(s_mu, portMAX_DELAY); }
+    ~Lock() { xSemaphoreGive(s_mu); }
+};
+
+uint32_t uptime_s() { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
+// ── HTTPS ─────────────────────────────────────────────────────────────────
+
+enum class Net : uint8_t { Ok, Failed, TooLarge, NoMem };
+struct Body { uint8_t* p = nullptr; size_t n = 0; };
+
+// The body of `url` (status 200) into a new PSRAM buffer the caller frees, at most `max` bytes, within `budget_us`.
+// Checked before the buffer is made: the Content-Length against `max`. A body of unknown length is read to max + 1 to
+// see it goes past. With `digest` the SHA-256 of what was read. No redirect is followed; http:// only when plain_ok.
+Net http_get(const char* url, bool plain_ok, size_t max, int64_t budget_us, uint8_t* digest, Body* out) {
+    if (strncmp(url, "https://", 8) != 0 && !(plain_ok && strncmp(url, "http://", 7) == 0)) return Net::Failed;
+    esp_http_client_config_t cfg{};
+    cfg.url = url;
+    cfg.user_agent = "ZHAC-hub";
+    if (url[4] == 's') cfg.crt_bundle_attach = zap_tls_attach;   // https: verify the server (zap_tls.h)
+    cfg.disable_auto_redirect = true;
+    cfg.timeout_ms = 10000;
+    cfg.buffer_size = 1024;
+    esp_http_client_handle_t cl = esp_http_client_init(&cfg);
+    if (!cl) return Net::NoMem;
+    Net r = Net::Failed;
+    uint8_t* buf = nullptr;
+    backup::Sha256 sha;
+    const int64_t t0 = esp_timer_get_time();
+    do {
+        if (esp_http_client_open(cl, 0) != ESP_OK) break;
+        const int64_t clen = esp_http_client_fetch_headers(cl);
+        const int status = esp_http_client_get_status_code(cl);
+        if (clen < 0 || status != 200) {
+            ESP_LOGW(TAG, "HTTP status %d", status);
+            break;
+        }
+        if ((uint64_t)clen > max) {
+            r = Net::TooLarge;
+            break;
+        }
+        const size_t room_total = clen > 0 ? (size_t)clen : max + 1;
+        if (digest && !(backup::crypto_init() && sha.begin())) {
+            r = Net::NoMem;
+            break;
+        }
+        buf = static_cast<uint8_t*>(heap_caps_malloc(room_total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!buf) {
+            r = Net::NoMem;
+            break;
+        }
+        size_t got = 0;
+        bool ok = false;
+        for (;;) {
+            if (clen > 0 && got == (size_t)clen) {
+                ok = true;
+                break;
+            }
+            if (got == room_total) {   // unknown length and past max
+                r = Net::TooLarge;
+                break;
+            }
+            if (esp_timer_get_time() - t0 > budget_us) break;
+            const size_t ask = room_total - got < kReadChunk ? room_total - got : kReadChunk;
+            const int n = esp_http_client_read(cl, reinterpret_cast<char*>(buf) + got, (int)ask);
+            if (n == -ESP_ERR_HTTP_EAGAIN) continue;   // the budget above ends a stalled one
+            if (n < 0) break;
+            if (n == 0) {   // no more: fine only for a body of unknown length that ended
+                ok = clen == 0 && esp_http_client_is_complete_data_received(cl);
+                break;
+            }
+            if (digest && !sha.update(buf + got, (size_t)n)) break;
+            got += (size_t)n;
+        }
+        if (!ok) break;
+        if (digest && !sha.finish(digest)) break;
+        out->p = buf;
+        out->n = got;
+        buf = nullptr;
+        r = Net::Ok;
+    } while (false);
+    if (buf) heap_caps_free(buf);
+    esp_http_client_cleanup(cl);
+    return r;
+}
+
+// ── The table ─────────────────────────────────────────────────────────────
+
+bool snapshot(uint64_t ieee, Info* out) {
+    Lock l;
+    const Info* e = info_find(s_tab, kTableCap, ieee);
+    if (e) *out = *e;
+    return e != nullptr;
+}
+
+// ── Check ─────────────────────────────────────────────────────────────────
+
+// The device's identity, fresh: the table's, or the answer to an Image Notify (a sleepy device answers when it wakes,
+// which can be after the wait: then the check fails with no_identity and the page says to try again).
+bool fresh_identity(uint64_t ieee, uint16_t* manuf, uint16_t* type, uint32_t* cur) {
+    for (int waited = -1; waited < kIdentWaitMs; waited += 200) {
+        {
+            Lock l;
+            const Info* e = info_find(s_tab, kTableCap, ieee);
+            if (e && ident_fresh(*e, uptime_s())) {
+                *manuf = e->manuf;
+                *type = e->type;
+                *cur = e->cur_ver;
+                return true;
+            }
+        }
+        if (waited < 0) {   // the first look: nothing fresh, so ask
+            ZapDevice dev{};
+            if (!zigbee_pool_snapshot(ieee, &dev) || zap_dev_is_removed(&dev) || !dev.nwk_addr ||
+                !esp_zb_ota_notify(dev.nwk_addr))
+                return false;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+    }
+    return false;
+}
+
+// Parses `body` for the wanted pair: nullptr, or the reason code.
+const char* parse_for(const Feed& f, const uint8_t* body, size_t n, const Want& w, Cand* found, size_t* skipped) {
+    JsonDocument doc(psram_json());
+    switch (parse_index(f, reinterpret_cast<const char*>(body), n, &w, 1, found, 1, skipped, &doc)) {
+    case Parse::Ok: return nullptr;
+    case Parse::TooLarge: return "index_too_large";
+    default: return "index_bad";
+    }
+}
+
+const char* net_reason(Net n) { return n == Net::TooLarge || n == Net::NoMem ? "index_too_large" : "unreachable"; }
+
+// The list for `f` (or LEDVANCE's answer for this model) read for `w`: nullptr and `found` (!has() when there is no
+// update), or the reason code.
+const char* look_up(const Feed& f, const Want& w, Cand* found) {
+    size_t skipped = 0;
+    Body b;
+    if (f.per_device) {
+        char url[160];
+        if (!ledvance_query_url(w.manuf, w.type, w.cur, url, sizeof url)) return "index_bad";
+        while (s_ledvance_end_us && esp_timer_get_time() - s_ledvance_end_us < kLedvanceGapUs)
+            vTaskDelay(pdMS_TO_TICKS(250));
+        const Net n = http_get(url, false, kIndexMax, kIndexBudgetUs, nullptr, &b);
+        s_ledvance_end_us = esp_timer_get_time();
+        if (n != Net::Ok) return net_reason(n);
+        const char* why = parse_for(f, b.p, b.n, w, found, &skipped);
+        heap_caps_free(b.p);
+        return why;
+    }
+    if (s_cache.body && s_cache.feed == &f && uptime_s() - s_cache.at_s < kIndexReuseS) {
+        const char* why = parse_for(f, s_cache.body, s_cache.n, w, found, &skipped);
+        if (skipped) ESP_LOGW(TAG, "%s: %u entries skipped", f.id, (unsigned)skipped);
+        return why;
+    }
+    const Net n = http_get(f.index_url, f.plain_index, kIndexMax, kIndexBudgetUs, nullptr, &b);
+    if (n != Net::Ok) return net_reason(n);
+    const char* why = parse_for(f, b.p, b.n, w, found, &skipped);
+    if (skipped) ESP_LOGW(TAG, "%s: %u entries skipped", f.id, (unsigned)skipped);
+    if (why) {
+        heap_caps_free(b.p);
+        return why;
+    }
+    if (s_cache.body) heap_caps_free(s_cache.body);
+    s_cache = {b.p, b.n, &f, uptime_s()};
+    return nullptr;
+}
+
+void run_check(uint64_t ieee) {
+    uint16_t manuf = 0, type = 0;
+    uint32_t cur = 0;
+    Cand found;
+    const char* why = nullptr;
+    if (!fresh_identity(ieee, &manuf, &type, &cur)) {
+        why = "no_identity";
+    } else if (const Feed* f = feed_for(manuf); !f || !feed_enabled(*f, s_extra.load())) {
+        why = "no_source";
+    } else {
+        why = look_up(*f, Want{manuf, type, cur}, &found);
+        ESP_LOGI(TAG, "0x%016llX %s: %s", (unsigned long long)ieee, f->id,
+                 why ? why : has(found) ? "update found" : "up to date");
+    }
+    Lock l;
+    Info* e = info_find(s_tab, kTableCap, ieee);
+    if (!e) return;
+    e->check = why ? Check::Failed : Check::Ok;
+    e->reason = why ? why : "";
+    e->checked_s = uptime_s();
+    if (!why) {   // the device may have asked again meanwhile: the find counts only if it still is an update for it
+        e->has_avail = has(found) && found.manuf == e->manuf && found.type == e->type && newer(found, e->cur_ver);
+        if (e->has_avail) e->avail = found;
+    }
+}
+
+// ── Start ─────────────────────────────────────────────────────────────────
+
+// Downloads the image found for the device and hands it to the engine (device_ota_start_image). nullptr: the update
+// began (the device was told). Else the reason code.
+// The engine has one session (C1): the pre-check below only saves a download that would be refused at the end.
+const char* start_update(uint64_t ieee) {
+    Cand c;
+    {
+        Lock l;
+        const Info* e = info_find(s_tab, kTableCap, ieee);
+        if (!e || !e->has_avail || !newer(e->avail, e->cur_ver)) return "no_update";
+        c = e->avail;
+    }
+    if (device_ota_busy()) return "busy";
+    Body b;
+    uint8_t digest[32] = {};
+    const Net n = http_get(c.url, false, kFeedImageMax, kImageBudgetUs, c.has_sha ? digest : nullptr, &b);
+    if (n != Net::Ok) return n == Net::TooLarge ? "image_too_large" : n == Net::NoMem ? "no_memory" : "download_failed";
+    devota::Header hd;
+    if (devota::parse(b.p, b.n, &hd) != devota::FileErr::None) {
+        heap_caps_free(b.p);
+        return "not_an_ota_file";
+    }
+    switch (check_image(c, hd, digest)) {
+    case Img::Mismatch:
+        heap_caps_free(b.p);
+        return "mismatch";
+    case Img::BadSum:
+        heap_caps_free(b.p);
+        return "bad_sum";
+    case Img::Ok:
+        break;
+    }
+    return device_ota_start_image(ieee, b.p, b.n, &c);   // takes the image, whatever it answers
+}
+
+void run_start(uint64_t ieee) {
+    const char* why = start_update(ieee);
+    ESP_LOGI(TAG, "0x%016llX start: %s", (unsigned long long)ieee, why ? why : "began");
+    Lock l;
+    if (Info* e = info_find(s_tab, kTableCap, ieee)) e->start_reason = why ? why : "";
+}
+
+// ── The worker ────────────────────────────────────────────────────────────
+
+void worker(void*) {
+    bool logged = false;
+    for (;;) {
+        // Woken by a request. The 60 s timeout is the scheduler's tick (the policy pass runs here).
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60 * 1000)) == 0) continue;
+        Pending p;
+        {
+            Lock l;
+            p = s_pending;
+        }
+        if (!p.on) continue;
+        if (p.job == Job::Check) run_check(p.ieee);
+        else run_start(p.ieee);
+        {
+            Lock l;
+            if (Info* e = info_find(s_tab, kTableCap, p.ieee)) e->has_job = false;
+            s_pending.on = false;
+        }
+        ota_update_slot_release();
+        if (!logged) {   // for the hardware check, once (house pattern: ota_update.cpp)
+            logged = true;
+            ESP_LOGI(TAG, "task: %u B of stack never used", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+        }
+    }
+}
+
+}  // namespace
+
+// ── The API ───────────────────────────────────────────────────────────────
+
+void ota_feed_init() {
+    if (s_tab) return;
+    SemaphoreHandle_t mu = xSemaphoreCreateMutex();
+    Info* tab = static_cast<Info*>(heap_caps_calloc(kTableCap, sizeof(Info), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!mu || !tab) {
+        if (mu) vSemaphoreDelete(mu);
+        heap_caps_free(tab);
+        ESP_LOGE(TAG, "no memory: update check off");
+        return;
+    }
+    s_mu = mu;
+    s_tab = tab;   // last: the stack task's callback looks at it
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, kNvsExtra, &v) == ESP_OK) s_extra = v != 0;
+        nvs_close(h);
+    }
+    if (xTaskCreate(worker, "TaskOtaFeed", 8192, nullptr, 2, &s_task) != pdPASS) {
+        ESP_LOGE(TAG, "no memory for the task: update check off");
+        s_task = nullptr;
+    }
+}
+
+bool ota_info_get(uint64_t ieee, OtaInfo* out) {
+    if (!s_tab || !out) return false;
+    return snapshot(ieee, out);
+}
+
+void ota_info_on_query(uint64_t ieee, const devota::Query& q) {
+    if (!s_tab) return;
+    Lock l;
+    info_on_query(s_tab, kTableCap, ieee, q, uptime_s());
+}
+
+const char* ota_feed_request(Job job, uint64_t ieee) {
+    if (!s_task) return "no_source";
+    ZapDevice dev{};
+    if (!ieee || !zigbee_pool_snapshot(ieee, &dev) || zap_dev_is_removed(&dev)) return "no_source";
+    if (!zap_clock_is_set(time(nullptr))) return "clock_not_set";   // TLS dates cannot be judged without a clock
+    if (!esp_zigbee_backend_network_up()) return "radio_down";
+    if (job == Job::Start && device_ota_busy()) return "busy";
+    Lock l;
+    const Info* known = info_find(s_tab, kTableCap, ieee);
+    const Feed* f = feed_for(known && known->ident ? known->manuf : dev.manufacturer_code);
+    if (!f || !feed_enabled(*f, s_extra.load())) return "no_source";
+    if (job == Job::Start && !(known && known->has_avail && newer(known->avail, known->cur_ver))) return "no_update";
+    if (s_pending.on) return "busy";
+    Info* e = info_add(s_tab, kTableCap, ieee);
+    if (!e) return "busy";   // every entry is held by a policy or a job
+    if (!ota_update_slot_claim()) return "hub_busy";
+    s_pending = {true, job, ieee};
+    e->has_job = true;
+    if (job == Job::Check) {
+        e->check = Check::Checking;
+        e->reason = "";
+    } else {
+        e->start_reason = "";
+    }
+    xTaskNotifyGive(s_task);
+    return nullptr;
+}
+
+bool ota_feed_extra_sources() { return s_extra.load(); }
+
+bool ota_feed_set_extra_sources(bool on) {
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_set_u8(h, kNvsExtra, on ? 1 : 0);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    if (e != ESP_OK) return false;
+    s_extra = on;
+    return true;
+}

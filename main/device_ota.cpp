@@ -8,6 +8,7 @@
 // One update at a time. The file is checked (device_ota_core.h), held in PSRAM and handed to the stack's OTA server
 // (esp_zb_ota.cpp); the device is told to ask (Image Notify) and only it is served. Nothing is kept across a restart:
 // the device's download then fails and it keeps the firmware it has.
+// The image can also come from a vendor's update list (ota_feed.cpp, R10): device_ota_start_image() is where both meet.
 #include "device_ota.h"
 
 #include <cerrno>
@@ -26,6 +27,8 @@
 #include "esp_zigbee_backend.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "ota_feed.h"
+#include "ota_feed_core.h"
 #include "zigbee_pool.h"
 
 namespace {
@@ -86,6 +89,7 @@ bool on_event(int kind, uint64_t ieee, uint16_t manuf, uint16_t type, uint32_t a
 void on_frame(uint64_t ieee, const uint8_t* zcl, size_t n) {
     devota::Query q;
     if (!devota::parse_query(zcl, n, &q)) return;
+    ota_info_on_query(ieee, q);   // what every device runs, for the update check (R10); its own lock, taken briefly
     Hold h(s_mu);
     const bool was = devota::active(s_s);
     devota::on_query(s_s, ieee, q);
@@ -144,67 +148,92 @@ bool recv_all(httpd_req_t* req, uint8_t* p, size_t n) {
     return true;
 }
 
-// Everything up to the stack: the answer, or nullptr with `img` taken by the session.
-const char* upload(httpd_req_t* req, const char** status, uint64_t* ieee_out) {
-    char q[64] = {}, v[24] = {}, ct[48] = {};
-    *status = "400 Bad Request";
-    if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK || httpd_query_key_value(q, "ieee", v, sizeof v) != ESP_OK)
-        return "{\"error\":\"no_device\"}";
-    const uint64_t ieee = strtoull(v, nullptr, 16);
-    // A page of another site cannot send this type without a CORS preflight the hub never grants.
-    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) != ESP_OK ||
-        strncasecmp(ct, "application/octet-stream", 24) != 0) {
-        *status = "415 Unsupported Media Type";
-        return "{\"error\":\"octet_stream_required\"}";
-    }
-    if (req->content_len == 0) return "{\"error\":\"not_an_ota_file\"}";
-    if (req->content_len > devota::kMaxFile) {
-        *status = "413 Payload Too Large";
-        return "{\"error\":\"too_large\"}";
-    }
-    ZapDevice dev{};
-    if (!ieee || !zigbee_pool_snapshot(ieee, &dev) || zap_dev_is_removed(&dev) || !dev.nwk_addr) {
+// With s_op held: nullptr when an update of `ieee` may begin, else the error code (and its REST status). `dev` is the
+// device's record.
+const char* may_begin(uint64_t ieee, ZapDevice* dev, const char** status) {
+    if (!ieee || !zigbee_pool_snapshot(ieee, dev) || zap_dev_is_removed(dev) || !dev->nwk_addr) {
         *status = "404 Not Found";
-        return "{\"error\":\"unknown_device\"}";
+        return "unknown_device";
     }
     *status = "409 Conflict";
-    if (!esp_zigbee_backend_network_up()) return "{\"error\":\"radio_down\"}";
+    if (!esp_zigbee_backend_network_up()) return "radio_down";
     {
         Hold h(s_mu);
-        if (devota::active(s_s)) return "{\"error\":\"busy\"}";
+        if (devota::active(s_s)) return "busy";
     }
     if (!drop_ended()) {
         *status = "503 Service Unavailable";
-        return "{\"error\":\"radio_busy\"}";
+        return "radio_busy";
     }
-    uint8_t* img = static_cast<uint8_t*>(heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!img) {
-        *status = "503 Service Unavailable";
-        return "{\"error\":\"no_memory\"}";
-    }
-    const int fd = httpd_req_to_sockfd(req);
-    s_upload_until = esp_timer_get_time() + kUploadBudgetUs;
-    httpd_sess_set_recv_override(req->handle, fd, upload_recv);
+    return nullptr;
+}
+
+// With s_op held and may_begin() passed: the file's checks, the stack's copy, the session, the device told to ask.
+// Takes `img` (heap_caps_malloc, PSRAM): the session keeps it on success, it is freed on every failure. `expect`, when
+// given, is what a vendor's list said the file is: its header must say the same.
+const char* begin_image(uint64_t ieee, const ZapDevice& dev, uint8_t* img, size_t len, const otafeed::Cand* expect,
+                        const char** status) {
     devota::Header hd;
-    devota::FileErr fe = devota::FileErr::NotOta;
-    const bool got = recv_all(req, img, req->content_len);
-    if (got) fe = devota::parse(img, req->content_len, &hd);
-    if (!got || fe != devota::FileErr::None || !esp_zb_ota_load(img + hd.start, hd.total)) {
+    const devota::FileErr fe = devota::parse(img, len, &hd);
+    *status = "400 Bad Request";
+    if (fe != devota::FileErr::None) {
         heap_caps_free(img);
-        *status = "400 Bad Request";
-        if (!got) return "{\"error\":\"incomplete\"}";
-        if (fe != devota::FileErr::None) return "{\"error\":\"not_an_ota_file\"}";
-        *status = "409 Conflict";
-        return "{\"error\":\"radio_down\"}";
+        return "not_an_ota_file";
+    }
+    *status = "409 Conflict";
+    if (expect && (hd.manuf != expect->manuf || hd.image_type != expect->type || hd.file_version != expect->version)) {
+        heap_caps_free(img);
+        return "mismatch";
+    }
+    if (!esp_zb_ota_load(img + hd.start, hd.total)) {
+        heap_caps_free(img);
+        return "radio_down";
     }
     {
         Hold h(s_mu);
-        devota::begin(s_s, ieee, hd, uptime_s());   // s_op held and checked inactive above: cannot be refused
+        devota::begin(s_s, ieee, hd, uptime_s());   // s_op held and checked inactive by may_begin: cannot be refused
         s_img = img;
     }
     const bool told = esp_zb_ota_notify(dev.nwk_addr);
     ESP_LOGI(TAG, "update of 0x%016" PRIX64 ": image %04X/%04X v%08" PRIX32 ", %" PRIu32 " bytes; %s", ieee, hd.manuf,
              hd.image_type, hd.file_version, hd.total, told ? "device told" : "waits for the device's own query");
+    return nullptr;
+}
+
+// Everything up to the stack: the error code, or nullptr with `img` taken by the session.
+const char* upload(httpd_req_t* req, const char** status, uint64_t* ieee_out) {
+    char q[64] = {}, v[24] = {}, ct[48] = {};
+    *status = "400 Bad Request";
+    if (httpd_req_get_url_query_str(req, q, sizeof q) != ESP_OK || httpd_query_key_value(q, "ieee", v, sizeof v) != ESP_OK)
+        return "no_device";
+    const uint64_t ieee = strtoull(v, nullptr, 16);
+    // A page of another site cannot send this type without a CORS preflight the hub never grants.
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct) != ESP_OK ||
+        strncasecmp(ct, "application/octet-stream", 24) != 0) {
+        *status = "415 Unsupported Media Type";
+        return "octet_stream_required";
+    }
+    if (req->content_len == 0) return "not_an_ota_file";
+    if (req->content_len > devota::kMaxFile) {
+        *status = "413 Payload Too Large";
+        return "too_large";
+    }
+    ZapDevice dev{};
+    if (const char* e = may_begin(ieee, &dev, status)) return e;
+    uint8_t* img = static_cast<uint8_t*>(heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!img) {
+        *status = "503 Service Unavailable";
+        return "no_memory";
+    }
+    const int fd = httpd_req_to_sockfd(req);
+    s_upload_until = esp_timer_get_time() + kUploadBudgetUs;
+    httpd_sess_set_recv_override(req->handle, fd, upload_recv);
+    if (!recv_all(req, img, req->content_len)) {
+        heap_caps_free(img);
+        *status = "400 Bad Request";
+        return "incomplete";
+    }
+    if (const char* e = begin_image(ieee, dev, img, req->content_len, nullptr, status)) return e;
     *ieee_out = ieee;
     return nullptr;
 }
@@ -220,10 +249,11 @@ esp_err_t handle_upload(httpd_req_t* req) {
     const bool unguarded = s_upload_until != 0;
     s_upload_until = 0;
     esp_err_t r;
+    char out[128];
     if (err) {
-        r = reply(req, status, err);
+        snprintf(out, sizeof out, "{\"error\":\"%s\"}", err);
+        r = reply(req, status, out);
     } else {
-        char out[128];
         Hold h(s_mu);
         snprintf(out, sizeof out, "{\"manuf\":%u,\"image_type\":%u,\"file_version\":%" PRIu32 ",\"size\":%" PRIu32 "}",
                  s_s.h.manuf, s_s.h.image_type, s_s.h.file_version, s_s.h.total);
@@ -271,6 +301,29 @@ esp_err_t handle_cancel(httpd_req_t* req) {
 }
 
 }  // namespace
+
+bool device_ota_busy() {
+    if (!s_mu) return false;
+    Hold h(s_mu);
+    return devota::active(s_s);
+}
+
+const char* device_ota_start_image(uint64_t ieee, uint8_t* img, size_t len, const otafeed::Cand* expect) {
+    if (!img) return "not_an_ota_file";
+    if (!s_op) {   // the routes are not registered: no engine
+        heap_caps_free(img);
+        return "radio_down";
+    }
+    Hold op(s_op, pdMS_TO_TICKS(3000));   // an upload holds it for its whole body
+    ZapDevice dev{};
+    const char* status = nullptr;
+    const char* err = op.ok ? may_begin(ieee, &dev, &status) : "busy";
+    if (err) {
+        heap_caps_free(img);
+        return strcmp(err, "radio_busy") == 0 ? "busy" : err;   // the stack's lock timed out: try again later
+    }
+    return begin_image(ieee, dev, img, len, expect, &status);
+}
 
 void device_ota_tick() {
     if (!s_op) return;

@@ -1,0 +1,10 @@
+{
+  "TEST-1": [
+    {"firmware":"https://files.inovelli.com/firmware/TEST-1/Beta/2.19/t_2.19.ota","version":"02130213","channel":"beta","image_type":257,"manufacturer_id":4655},
+    {"firmware":"https://files.inovelli.com/firmware/TEST-1/Production/2.18/t_2.18.ota","version":"02120212","channel":"production","image_type":257,"manufacturer_id":4655}
+  ],
+  "TEST-2": [
+    {"firmware":"https://github.com/example/releases/download/v1/t_2.10.ota","version":"02100210","channel":"production","image_type":258,"manufacturer_id":4655},
+    {"firmware":"https://bit.ly/abc123","version":"02110211","channel":"production","image_type":259,"manufacturer_id":4655}
+  ]
+}

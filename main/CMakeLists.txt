@@ -51,6 +51,8 @@ idf_component_register(
         "auth.cpp"
         "backup.cpp"
         "device_ota.cpp"
+        "ota_feed_core.cpp"
+        "ota_feed.cpp"
         "backup_crypto.cpp"
         "zb_import_core.cpp"
         "zb_import.cpp"

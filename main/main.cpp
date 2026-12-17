@@ -57,6 +57,7 @@
 #include "api_scripts.h"
 #include "api_status.h"
 #include "device_ota.h"
+#include "ota_feed.h"
 #include "api_system.h"
 #include "device_backend.h"
 #include "device_options.h"
@@ -407,6 +408,7 @@ extern "C" void app_main() {
         api_remote_register(hd);
         backup_register(hd);
         device_ota_register(hd);   // device firmware updates (research 2026-11-18 C2)
+        ota_feed_init();           // update check from the makers' lists, and the image behind it (R10)
         // The SPA catchall MUST register last: its `/*` pattern would
         // otherwise shadow the specific /api/* routes, because
         // esp_http_server only falls back to a wildcard when no earlier

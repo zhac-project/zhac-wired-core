@@ -181,6 +181,20 @@ contents become the release-tag annotation at `just release`.
     answers an error and keeps the dump. The commands are WebSocket only and are not relayed from the remote link.
   - The hub is now at 64 of 64 web server URI handlers: the next REST route needs `WS_SERVER_MAX_URI_HANDLERS` raised
     in `zhac-components`. Host tests: `main/test/host` (`coredump_stream`, `log_cloud_core`).
+- **Update check for Zigbee devices**: the hub can look up a newer firmware for a device in its maker's public update
+  list (IKEA, LEDVANCE, SONOFF, Third Reality, Inovelli) and send it. Not tested on hardware yet.
+  - The hub contacts a list only when asked to check a device (LEDVANCE: one question about that device's model), and
+    downloads an image only when its transfer starts. Requests carry the fixed User-Agent `ZHAC-hub` and nothing about
+    the hub. SONOFF, Third Reality and Inovelli (production releases) are on; IKEA (documented as plain http only)
+    and LEDVANCE (download address not confirmed) stay off until the setting `sys_cfg/ota_extra` is on.
+  - What a list says is not trusted: an index is read up to 64 KiB, an image up to 1 MiB, an entry whose address is
+    not https on that maker's own host (IKEA's http is read as https on its host) or whose image type, size or version
+    does not fit is skipped, and a redirect is not followed. Before anything is sent to the device, the image's OTA
+    header must carry the manufacturer, image type and version the list named, and the list's SHA-256 when it gives
+    one (LEDVANCE). A device only moves to a newer version; one on the listed version or above is left alone.
+  - The version a device runs comes from its own Query Next Image, which the hub now records for every device. The
+    update itself is the same as an uploaded file (one at a time); the REST upload is unchanged. Nothing in the web
+    UI or the WebSocket API yet. Host tests: `main/test/host` (`ota_feed_core`), `test/host/device_ota`.
 
 ### Fixed
 

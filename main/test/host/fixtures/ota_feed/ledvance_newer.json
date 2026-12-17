@@ -1,0 +1,4 @@
+{"firmwares":[
+  {"identity":{"company":4489,"product":17,"version":{"major":1,"minor":6,"build":100,"revision":0}},"shA256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","length":123456,"name":"TEST_A","released":"2026-01-02T00:00:00Z","releaseNotes":"test"},
+  {"identity":{"company":4489,"product":17,"version":{"major":1,"minor":5,"build":90,"revision":0}},"shA256":"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1","length":123000,"name":"TEST_B","released":"2026-01-01T00:00:00Z","releaseNotes":"test"}
+]}

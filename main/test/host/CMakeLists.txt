@@ -139,3 +139,12 @@ add_test(NAME link_settings COMMAND link_settings_tests)
 add_executable(coredump_stream_tests test_coredump_stream.cpp)
 target_include_directories(coredump_stream_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 add_test(NAME coredump_stream COMMAND coredump_stream_tests)
+
+# Vendor update feeds: the per-format parsers over hand-written fixtures, the match rules, the image check, the
+# LEDVANCE URLs and the identity table (R10).
+add_executable(ota_feed_core_tests test_ota_feed_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../ota_feed_core.cpp)
+target_include_directories(ota_feed_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+target_compile_definitions(ota_feed_core_tests PRIVATE OTA_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ota_feed")
+add_test(NAME ota_feed_core COMMAND ota_feed_core_tests)
