@@ -8,6 +8,10 @@
 // frame from it queues an interview (zb_interview_note_traffic). At most once per device per kWindowUs: a device waiting
 // in the queue keeps sending, and must not fill the queue with copies. A queue send that failed records nothing, so a
 // later frame tries again. Not thread-safe: the caller keeps it on one task.
+//
+// Headroom: after an import every sleepy device cycles through the queue (a failed attempt yields back to the end), so
+// frame-queued requests alone could keep all 16 slots full and starve announces, adoption and Re-interview. A frame
+// queues only while MORE than kHeadroom slots are free; below that it records nothing, and a later frame tries again.
 #pragma once
 
 #include <cstdint>
@@ -18,11 +22,14 @@ public:
     // never the one a newer device takes.
     static constexpr int     kSlots    = 32;
     static constexpr int64_t kWindowUs = 10 * 60 * 1000000LL;
+    // Join-queue slots a frame-queued request leaves to announces, adoption and Re-interview.
+    static constexpr int     kHeadroom = 4;
 
-    // A frame from `ieee`, whose record has interview state `iv` (InterviewState: NONE = 0), at `now_us`: queue an
-    // interview? Only for NONE, and not when one was queued for it in the last kWindowUs.
-    bool due(uint64_t ieee, uint8_t iv, int64_t now_us) const {
-        if (ieee == 0 || iv != 0) return false;
+    // A frame from `ieee`, whose record has interview state `iv` (InterviewState: NONE = 0), at `now_us`, with
+    // `free_slots` free in the join queue: queue an interview? Only for NONE, only with more than kHeadroom slots free,
+    // and not when one was queued for it in the last kWindowUs.
+    bool due(uint64_t ieee, uint8_t iv, int64_t now_us, int free_slots) const {
+        if (ieee == 0 || iv != 0 || free_slots <= kHeadroom) return false;
         for (const Slot& s : slot_)
             if (s.ieee == ieee) return now_us - s.us >= kWindowUs;
         return true;

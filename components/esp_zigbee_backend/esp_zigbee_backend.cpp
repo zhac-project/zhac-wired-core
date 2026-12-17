@@ -1981,7 +1981,7 @@ static bool zb_backend_interview(uint64_t ieee, uint16_t addr_hint) {
     // as a fresh join -- that is what the REST "add by address" path wants.
     if (zb_interview_trigger(ieee)) return true;
     if (addr_hint == 0) return false;
-    zb_interview_enqueue(ieee, addr_hint);
+    zb_interview_enqueue(ieee, addr_hint, true);   // the owner's add by address: front, like Re-interview
     return true;
 }
 

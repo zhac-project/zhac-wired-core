@@ -15,14 +15,16 @@
 // zap_store are up and the coordinator has a PAN.
 void zb_interview_init();
 
-// Queue a freshly-announced device. Safe to call from the stack's signal
+// Queue a device for an interview. Safe to call from the stack's signal
 // context -- it only posts to a queue. Duplicate announces for a device
 // already queued or in progress are dropped by the task, not here.
-void zb_interview_enqueue(uint64_t ieee, uint16_t nwk);
+// `front`: to the head of the join queue (an announce, the owner's add by
+// address: the device is awake now), else to the tail (an adoption).
+void zb_interview_enqueue(uint64_t ieee, uint16_t nwk, bool front);
 
 // Re-run the interview for a device already in the pool (REST
-// /api/device/reinterview). Returns false if the device is unknown or the
-// queue is full.
+// /api/device/reinterview), at the head of the join queue. Returns false if the
+// device is unknown or the queue is full.
 bool zb_interview_trigger(uint64_t ieee);
 
 // Handle a device announcement. Decides between the rejoin fast path (device
@@ -67,8 +69,10 @@ void zb_interview_adopt(uint64_t ieee, uint16_t nwk);
 // interview is awake right now (a sleepy end-device), so its retry loop fires
 // the next attempt at once instead of finishing its 30 s sleep. A pool device
 // never interviewed (interview NONE: an imported record without endpoints or
-// identity, R2) gets its interview queued, at most once per 10 minutes
-// (esp_zb_iv_requeue.h). Every other device costs one pool lookup in place.
+// identity, R2) gets its interview queued at the tail, at most once per 10
+// minutes and only while the join queue keeps 4 slots free for announces and
+// Re-interview (esp_zb_iv_requeue.h). Every other device costs one pool lookup
+// in place.
 void zb_interview_note_traffic(uint64_t ieee);
 
 // Register the configure transports (bind / report / cmd / read / write) with

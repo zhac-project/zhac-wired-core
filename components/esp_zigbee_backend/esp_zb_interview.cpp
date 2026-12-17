@@ -820,10 +820,10 @@ void zb_interview_adopt(uint64_t ieee, uint16_t nwk) {
     if (!pool_upsert(ieee, nwk)) return;             // pool full: logged there
     ESP_LOGI(TAG, "%016llx at nwk 0x%04x is joined but unknown -- adopting it, interview queued",
              (unsigned long long)ieee, nwk);
-    zb_interview_enqueue(ieee, nwk);
+    zb_interview_enqueue(ieee, nwk, false);   // back: an adoption has no wake window to catch
 }
 
-void zb_interview_enqueue(uint64_t ieee, uint16_t nwk) {
+void zb_interview_enqueue(uint64_t ieee, uint16_t nwk, bool front) {
     if (!s_join_q || ieee == 0) return;
     if (s_active_ieee == ieee) {
         // Already being interviewed. The running attempt re-reads the short
@@ -835,7 +835,10 @@ void zb_interview_enqueue(uint64_t ieee, uint16_t nwk) {
     }
     const JoinReq r{ieee, nwk, 0, false, ++s_join_seq};
     if (s_active_ieee != 0) s_preempt = true;   // someone else is awake now: stop waiting on the sleeper
-    if (xQueueSend(s_join_q, &r, 0) != pdTRUE) {
+    // front: an announce (and the owner's add-by-address) is a wake window open right now: it goes next, not behind the
+    // frame-queued attempts that fill the queue after an import.
+    const BaseType_t sent = front ? xQueueSendToFront(s_join_q, &r, 0) : xQueueSend(s_join_q, &r, 0);
+    if (sent != pdTRUE) {
         ESP_LOGW(TAG, "join queue full -- dropping announce for %016llx",
                  (unsigned long long)ieee);
     }
@@ -922,7 +925,7 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
     } else if (!admit_new(ieee, "announce")) {
         return;   // anyone can announce any address (ZR-02)
     }
-    zb_interview_enqueue(ieee, nwk);
+    zb_interview_enqueue(ieee, nwk, true);   // front: the device is awake now
 }
 
 void zb_interview_on_authorised(uint64_t ieee) {
@@ -990,7 +993,8 @@ bool zb_interview_trigger(uint64_t ieee) {
     }
     if (!s_join_q) return false;
     const JoinReq r{ieee, snap.nwk_addr, 0, false, ++s_join_seq};
-    return xQueueSend(s_join_q, &r, 0) == pdTRUE;
+    // front: the owner woke the device for this (Re-interview); it goes next, not behind frame-queued attempts.
+    return xQueueSendToFront(s_join_q, &r, 0) == pdTRUE;
 }
 
 void zb_interview_note_traffic(uint64_t ieee) {
@@ -1000,7 +1004,9 @@ void zb_interview_note_traffic(uint64_t ieee) {
     // (s_preempt): after an import many such devices talk at once, and each would cap every wait at one slice.
     const IvSeen s = iv_seen(ieee);
     const int64_t now = esp_timer_get_time();
-    if (s.nwk == 0 || !s_requeue.due(ieee, s.iv, now)) return;
+    // Back of the queue, and only while it keeps its headroom (IvRequeue::kHeadroom) for announces and Re-interview.
+    const int free_slots = static_cast<int>(uxQueueSpacesAvailable(s_join_q));
+    if (s.nwk == 0 || !s_requeue.due(ieee, s.iv, now, free_slots)) return;
     const JoinReq r{ieee, s.nwk, 0, true, ++s_join_seq};
     if (xQueueSend(s_join_q, &r, 0) != pdTRUE) {
         if (!s_requeue_full_said)
