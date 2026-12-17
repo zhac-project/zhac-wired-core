@@ -33,6 +33,7 @@
 #include "esp_zb_tx_track.h"
 #include "nvs_raw.h"
 #include "esp_zb_interview.h"
+#include "zb_import_stage.h"
 #include <ctime>
 #include "sdkconfig.h"
 
@@ -997,6 +998,28 @@ uint32_t esp_zigbee_backend_nwk_frame_counter(void) {
     return g ? ezb_nwk_get_frame_counter() : 0;
 }
 
+bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
+    if (!out || !nwk_fc || !s_running) return false;
+    zb_lock::Guard g;
+    if (!g || !zb_network_ready()) return false;
+    ezb_extaddr_t a{};
+    ezb_extpanid_t x{};
+    ezb_nwk_get_extended_address(&a);
+    ezb_nwk_get_extended_panid(&x);
+    zbstage::Stage s{};
+    s.coordinator_ieee = zbstage::eui64_from_le(a.u8);
+    s.pan_id = ezb_nwk_get_panid();
+    s.ext_pan = zbstage::eui64_from_le(x.u8);
+    s.channel = ezb_nwk_get_current_channel();
+    const bool ok = ezb_secur_get_network_key(s.key) == EZB_ERR_NONE;
+    if (ok) {
+        *out = s;
+        *nwk_fc = ezb_nwk_get_frame_counter();
+    }
+    zbstage::wipe(&s, sizeof s);
+    return ok;
+}
+
 // ── Zigbee network reset (review 2026-10-24 PB-06) ──────────────────────
 // Only on the owner's command (zigbee_force_recommission, below): every device
 // is forgotten (pool, device store, shadow), and a mark in NVS asks the next
@@ -1008,7 +1031,7 @@ static constexpr char kResetKey[] = "reset";
 
 // Forget every device: pool, adapter caches, device store, shadow (state and
 // options). Returns how many.
-static uint16_t forget_all_devices() {
+uint16_t esp_zigbee_backend_forget_all_devices(void) {
     uint16_t n = 0;
     for (; n <= ZAP_MAX_DEVICES; n++) {   // bound: a record that would not go
         uint64_t ieee = 0;
@@ -1047,7 +1070,7 @@ static void network_reset_if_marked() {
     }
     // Normally no device is left: they were forgotten before the restart. One
     // that came back (a cut before that finished) was on the old network too.
-    const uint16_t stale = forget_all_devices();
+    const uint16_t stale = esp_zigbee_backend_forget_all_devices();
     e = nvs_flash_erase_partition(CONFIG_ZHAC_ZB_STORAGE_PARTITION);
     if (e == ESP_OK && nvs_erase_key(h, kPinKey) == ESP_OK) nvs_commit(h);   // new network, radio's address
     nvs_close(h);
@@ -1058,6 +1081,111 @@ static void network_reset_if_marked() {
     }
     ESP_LOGW(TAG, "Zigbee network reset: the old network is erased (%u stale device record(s) "
                   "dropped) -- a new one is formed now", (unsigned)stale);
+}
+
+// ── Network import (R2) ──────────────────────────────────────────────────
+// main/zb_import.cpp moves a Zigbee2MQTT / ZHA (or another ZHAC) network onto
+// this hub: it replaces the device records with the imported ones, stages the
+// network in NVS (zb_import_stage.h) with a mark written last, and restarts.
+// This boot, before zb_storage is opened, erases the old network, pins the
+// imported coordinator address and keeps the key, PAN, extended PAN and
+// channel for the formation (import_params_apply, before the stack starts),
+// which then sends above the old coordinator's NWK frame counter. As the reset
+// above: the mark goes first, so a cut on the way loses the import instead of
+// repeating it at every boot; the owner imports again (the records are the
+// imported ones already) or restores the full backup the import asked for.
+// The device records are kept: they are the new network's.
+static zbstage::Stage s_import{};   // THE KEY: wiped once the stack has it
+static bool s_import_pending = false;
+// The imported network's frame counter target, kept after the stage goes: raised to at every boot, as a restored
+// network's is (backup::boot_fc_target), since a restart before the stack saved a counter past it resumes below it.
+static constexpr char kFcFloorKey[] = "min_fc";
+
+// Out of line: zb_init runs on app_main's stack, and an inlined frame would stay
+// there through esp_zigbee_init and the start (memory note: app_main stack).
+__attribute__((noinline)) static void network_import_if_marked() {
+    uint8_t mark = 0;
+    uint32_t fc_floor = 0;
+    nvs_handle_t h;
+    if (nvs_open(zbstage::kNs, NVS_READONLY, &h) == ESP_OK) {   // no namespace: never imported
+        if (nvs_get_u8(h, zbstage::kMarkKey, &mark) != ESP_OK) mark = 0;
+        if (nvs_get_u32(h, kFcFloorKey, &fc_floor) != ESP_OK) fc_floor = 0;
+        nvs_close(h);
+    }
+    if (fc_floor > s_min_nwk_fc.load()) s_min_nwk_fc.store(fc_floor);
+    if (!mark) return;
+    esp_err_t e = nvs_open(zbstage::kNs, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_erase_key(h, zbstage::kMarkKey);
+        if (e == ESP_OK) e = nvs_commit(h);
+        if (e != ESP_OK) nvs_close(h);
+    }
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "network import: cannot clear its mark (%s) -- nothing changed", esp_err_to_name(e));
+        return;
+    }
+    // Last, on every way out: the stage goes with its mark (from here on the key lives in zb_storage only).
+    const auto drop_stage = [&h] {
+        if (nvs_erase_key(h, zbstage::kStageKey) == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    };
+    uint8_t blob[zbstage::kStageLen + 1];   // a byte more: a blob of another length is refused, not cut
+    size_t len = sizeof blob;
+    const bool staged = nvs_get_blob(h, zbstage::kStageKey, blob, &len) == ESP_OK &&
+                        zbstage::decode_stage(blob, len, &s_import);
+    zbstage::wipe(blob, sizeof blob);
+    if (!staged) {
+        drop_stage();
+        ESP_LOGE(TAG, "network import: the staged network is missing or damaged -- the old network stays; "
+                      "import again, or restore the full backup");
+        return;
+    }
+    e = nvs_flash_erase_partition(CONFIG_ZHAC_ZB_STORAGE_PARTITION);
+    if (e != ESP_OK) {
+        zbstage::wipe(&s_import, sizeof s_import);
+        drop_stage();
+        ESP_LOGE(TAG, "network import: erasing '%s' failed (%s) -- the old network stays; import again",
+                 CONFIG_ZHAC_ZB_STORAGE_PARTITION, esp_err_to_name(e));
+        return;
+    }
+    // The devices know the coordinator by the old one's address: coordinator_address_apply() sets it from the pin.
+    nvs_handle_t p;
+    e = nvs_open(kPinNs, NVS_READWRITE, &p);
+    if (e == ESP_OK) {
+        e = nvs_set_u64(p, kPinKey, s_import.coordinator_ieee);
+        if (e == ESP_OK) e = nvs_commit(p);
+        nvs_close(p);
+    }
+    if (e != ESP_OK)
+        ESP_LOGE(TAG, "network import: the coordinator address could not be pinned (%s) -- the network forms "
+                      "under another one and the devices may not talk to it; import again", esp_err_to_name(e));
+    esp_zigbee_backend_set_min_nwk_frame_counter(s_import.min_fc);
+    if (nvs_set_u32(h, kFcFloorKey, s_import.min_fc) == ESP_OK) nvs_commit(h);
+    s_import_pending = true;
+    drop_stage();
+    ESP_LOGW(TAG, "network import: the old network is erased -- forming the imported one now (pan 0x%04x, "
+                  "channel %u, coordinator %016llx)", (unsigned)s_import.pan_id, (unsigned)s_import.channel,
+             (unsigned long long)s_import.coordinator_ieee);
+}
+
+// After esp_zigbee_init, before the start: the formation takes the imported
+// key, PAN id, extended PAN id and channel (the coordinator address comes from
+// the pin). The secondary channel set is that one channel too: a formation
+// that fails on it must not move to a channel where no device looks.
+static void import_params_apply() {
+    ezb_extpanid_t ext{};
+    zbstage::eui64_to_le(s_import.ext_pan, ext.u8);
+    const uint32_t mask = 1u << s_import.channel;   // 11..26: decode_stage checked it
+    const ezb_err_t ek = ezb_secur_set_network_key(s_import.key);
+    ezb_nwk_set_panid(s_import.pan_id);
+    ezb_set_use_extended_panid(&ext);
+    const ezb_err_t ep = ezb_bdb_set_primary_channel_set(mask);
+    const ezb_err_t es = ezb_bdb_set_secondary_channel_set(mask);
+    zbstage::wipe(&s_import, sizeof s_import);   // the stack holds the key now
+    s_import_pending = false;
+    if (ek != EZB_ERR_NONE || ep != EZB_ERR_NONE || es != EZB_ERR_NONE)
+        ESP_LOGE(TAG, "network import: the stack refused the key (%d) or the channel (%d, %d) -- the network "
+                      "formed now is not the imported one; import again", (int)ek, (int)ep, (int)es);
 }
 
 static bool has_server_cluster(const ZapDevice& d, uint16_t cluster) {
@@ -1266,6 +1394,10 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
         s_formed = true;
         s_guard.network_up();
         coordinator_address_remember();
+        // An imported network (R2) is formed, not resumed: its devices dropped
+        // every frame below the old coordinator's counter. zb_init raises it
+        // too, but only when the PAN came within its wait.
+        nwk_frame_counter_raise();
         spawn_group_join_task();   // first formation of this network
         ESP_LOGI(TAG, "network formed: pan 0x%04x channel %u",
                  (unsigned)ezb_nwk_get_panid(),
@@ -1493,8 +1625,10 @@ static bool zb_init() {
     // PAN, keys, the coordinator's child table -- and wiping it on an init
     // error formed a new network at autostart, orphaning every paired device.
     // An unreadable dataset keeps the radio down and says so instead. Only
-    // the owner's network reset erases it, just below (PB-06).
+    // the owner's network reset erases it, just below (PB-06), and the network
+    // import (R2) replaces it.
     network_reset_if_marked();
+    network_import_if_marked();
     const esp_err_t nerr = nvs_flash_init_partition(CONFIG_ZHAC_ZB_STORAGE_PARTITION);
     if (nerr != ESP_OK) {
         s_last_error = "zb_storage_error";
@@ -1583,7 +1717,8 @@ static bool zb_init() {
     coordinator_address_apply();
     coordinator_rebind_once();
     register_coordinator_endpoint();
-    ezb_bdb_set_primary_channel_set(CONFIG_ZHAC_ZB_CHANNEL_MASK);
+    if (s_import_pending) import_params_apply();   // the imported network's own channel (R2)
+    else ezb_bdb_set_primary_channel_set(CONFIG_ZHAC_ZB_CHANNEL_MASK);
 
     // autostart=true: run the normal BDB startup. v2.x does NOT auto-run
     // initialisation otherwise, so a reboot would silently not rejoin.
@@ -1924,7 +2059,7 @@ bool zigbee_force_recommission() {
                  esp_err_to_name(e));
         return false;
     }
-    const uint16_t n = forget_all_devices();
+    const uint16_t n = esp_zigbee_backend_forget_all_devices();
     ESP_LOGW(TAG, "Zigbee network reset by the owner: %u device(s) forgotten; the network is "
                   "erased and a new one formed at the restart", (unsigned)n);
     return true;

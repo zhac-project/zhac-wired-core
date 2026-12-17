@@ -51,6 +51,8 @@ idf_component_register(
         "backup.cpp"
         "device_ota.cpp"
         "backup_crypto.cpp"
+        "zb_import_core.cpp"
+        "zb_import.cpp"
         "api_net.cpp"
         "api_status.cpp"
         "api_devices.cpp"

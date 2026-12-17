@@ -20,6 +20,7 @@
 #include "log_cloud.h"
 #include "esp_heap_caps.h"
 #include "ws_bridge.h"
+#include "zb_import.h"
 
 static const char* TAG = "api_system";
 
@@ -272,6 +273,8 @@ bool api_system_register(httpd_handle_t hd) {
     u.uri = "/api/logs"; u.method = HTTP_GET;
     u.handler = handle_logs_get;
     auth_register_uri(hd, &u);
+
+    zb_import_register(hd);   // network import / export (R2): 3 more URI handlers, 61 of WS_SERVER_MAX_URI_HANDLERS 64
 
     ESP_LOGI(TAG, "settings / token / diagnostics routes registered");
     return true;

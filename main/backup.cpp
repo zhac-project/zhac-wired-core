@@ -44,6 +44,7 @@
 #include "rule_store.h"
 #include "sdkconfig.h"
 #include "zap_store.h"
+#include "zb_import.h"
 
 using namespace backup;
 
@@ -207,7 +208,9 @@ esp_err_t send_backup(httpd_req_t* req, Storage& hub, const char* pw, size_t pw_
     if (e == Err::None) {
         ESP_LOGI(TAG, "full backup sent: %u bytes in %lld ms", static_cast<unsigned>(out.bytes),
                  static_cast<long long>((esp_timer_get_time() - t0) / 1000));
-        return httpd_resp_send_chunk(req, nullptr, 0);
+        const esp_err_t r = httpd_resp_send_chunk(req, nullptr, 0);
+        if (r == ESP_OK) zb_import_note_full_backup();   // whole: the network import's gate opens (R2)
+        return r;
     }
     ESP_LOGE(TAG, "full backup failed (%d) after %u bytes", static_cast<int>(e), static_cast<unsigned>(out.bytes));
     if (out.bytes) return ESP_FAIL;   // cut off: the file is short and its tag never comes

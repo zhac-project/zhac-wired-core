@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <ctime>
 
+namespace zbstage { struct Stage; }   // zb_import_stage.h
+
 // Register the backend with the device_backend registry. Call once at boot,
 // AFTER zhac_adapter_init() and the NVS-backed stores, BEFORE anything expects
 // devices to exist. Returns false if registration fails; the firmware is
@@ -58,6 +60,18 @@ uint32_t esp_zigbee_backend_nwk_frame_counter(void);
 // counter is raised to `min` once the network is up, on every boot this is
 // called (a counter already past it stays). Call before the backend starts.
 void esp_zigbee_backend_set_min_nwk_frame_counter(uint32_t min);
+
+// Forget every Zigbee device: pool, adapter caches, device store, shadow
+// (states and options); the hub's own local devices (Hub I/O, alarm, sound)
+// stay. Returns how many. The network reset and the network import (R2)
+// start with it. Any task; no radio traffic.
+uint16_t esp_zigbee_backend_forget_all_devices(void);
+
+// The running network, for the open backup export (R2): coordinator address,
+// PAN id, extended PAN id, channel and THE NETWORK KEY in `out` (min_fc 0),
+// the outgoing NWK frame counter in `nwk_fc`. False while the stack is not
+// running or holds no network. Wipe `out` (zbstage::wipe) once used.
+bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc);
 
 // Wall-clock seconds for ZapDevice::last_seen, which the web UI reads as Unix
 // time (the dual-chip build's zigbee_mgr does the same). 0 until SNTP has set
