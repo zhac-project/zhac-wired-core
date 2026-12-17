@@ -301,14 +301,16 @@ menu "ZHAC wired-core board"
         bool "Install an update only with a valid release signature"
         default n
         help
-            On: after the download and before the boot slot switches, the hub
-            fetches <image URL>.sig (a detached DER ECDSA P-256 signature of
-            the whole image, as the release workflow uploads it) and verifies
-            it against the public keys in main/release_keys.h. A missing,
-            unreadable or non-matching signature aborts the update with an
-            error the web UI shows (signature missing, signature unreadable,
-            signature does not match a release key, signature check failed);
-            the running image stays. Off: the image is not checked and an
+            On: before the download the hub fetches <image URL>.sig (a
+            detached DER ECDSA P-256 signature of the whole image, as the
+            release workflow uploads it); after the download and before the
+            boot slot switches it verifies the image in flash against it and
+            the public keys in main/release_keys.h. A missing, unreadable or
+            non-matching signature refuses the update with an error the web UI
+            shows (signature missing, signature unreadable, signature does not
+            match a release key, signature check failed); the running image
+            stays, and a missing signature is told before any image byte is
+            fetched. Off: the image is not checked and an
             unsigned dev build installs as before. USB and browser flashing
             are not affected either way.
             Default n only until the project's release keys are compiled into

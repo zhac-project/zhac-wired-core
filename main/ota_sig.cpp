@@ -74,9 +74,9 @@ bool hash_partition(const esp_partition_t* part, size_t len, uint8_t digest[32])
     return h.finish(digest);
 }
 
-// The body of <image_url>.sig into sig[kSigMax + 1], its length in *n (at most kSigMax: a longer one is refused,
-// the one extra byte only tells it is longer). Ok here means "read", the content is judged by the caller.
-relsig::SigOutcome fetch_sig(const char* image_url, uint8_t* sig, size_t* n) {
+// The body of <image_url>.sig into out->der (one byte more than kSigMax, which only tells a longer body is refused),
+// its length in out->len. Ok here means "read", the content is judged by the caller.
+relsig::SigOutcome fetch_sig(const char* image_url, OtaSig* out_sig) {
     using relsig::SigOutcome;
     char url[264];   // the update URL is under 256 bytes
     if (!relsig::sig_url(image_url, url, sizeof url)) return SigOutcome::CheckFailed;
@@ -108,11 +108,11 @@ relsig::SigOutcome fetch_sig(const char* image_url, uint8_t* sig, size_t* n) {
             size_t got = 0;
             int r = 1;
             while (got <= relsig::kSigMax && r > 0 && esp_timer_get_time() - t0 < kFetchUs) {
-                r = esp_http_client_read(cl, reinterpret_cast<char*>(sig) + got, static_cast<int>(relsig::kSigMax + 1 - got));
+                r = esp_http_client_read(cl, reinterpret_cast<char*>(out_sig->der) + got, static_cast<int>(relsig::kSigMax + 1 - got));
                 if (r > 0) got += static_cast<size_t>(r);
             }
             if (r >= 0 && relsig::sig_body_ok(got) && esp_timer_get_time() - t0 < kFetchUs) {
-                *n = got;
+                out_sig->len = got;
                 out = SigOutcome::Ok;
             }
         }
@@ -148,17 +148,20 @@ int ota_fetch_hop(const char* url, char* next, size_t cap) {
     return status;
 }
 
-relsig::SigOutcome ota_sig_check(const esp_partition_t* part, size_t len, const char* image_url) {
+relsig::SigOutcome ota_sig_fetch(const char* image_url, OtaSig* out) {
     using relsig::SigOutcome;
-    // The cheap refusals first: an unsigned image is told before the flash is read back.
-    uint8_t sig[relsig::kSigMax + 1];
-    size_t n = 0;
-    if (const SigOutcome f = fetch_sig(image_url, sig, &n); f != SigOutcome::Ok) return f;
+    if (!out) return SigOutcome::CheckFailed;
+    out->len = 0;
+    if (const SigOutcome f = fetch_sig(image_url, out); f != SigOutcome::Ok) return f;
     uint8_t raw[64];
-    if (!relsig::der_to_raw(sig, n, raw)) return SigOutcome::Unreadable;
+    return relsig::der_to_raw(out->der, out->len, raw) ? SigOutcome::Ok : SigOutcome::Unreadable;   // refuse a bad one now
+}
+
+relsig::SigOutcome ota_sig_verify(const esp_partition_t* part, size_t len, const OtaSig& sig) {
+    using relsig::SigOutcome;
     uint8_t digest[32];
     if (!backup::crypto_init() || !hash_partition(part, len, digest)) return SigOutcome::CheckFailed;
-    const int k = relsig::verify(kReleaseKeys, kReleaseKeyCount, digest, sig, n, psa_verify);
+    const int k = relsig::verify(kReleaseKeys, kReleaseKeyCount, digest, sig.der, sig.len, psa_verify);
     if (k < 0) return SigOutcome::NoKey;
     ESP_LOGI(TAG, "release signature verified (key \"%s\")", kReleaseKeys[k].name);
     return SigOutcome::Ok;

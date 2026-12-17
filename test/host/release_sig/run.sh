@@ -29,6 +29,16 @@ if [ ! -f "$L/libtfpsa.a" ]; then
              -I"$3/drivers/builtin/src" -o "$2/o/$(basename "$1" .c).o"' _ {} "$L" "$T"
     ar rcs "$L/libtfpsa.a" "$L"/o/*.o
 fi
+# The order of the OTA flow (R3), which lives in IDF glue the host cannot run: the signature is fetched before the image
+# download starts, hashed and verified after it and before esp_https_ota_finish() switches the boot slot. Pinned on the
+# four calls in main/ota_update.cpp; if a rename trips this, keep the order and update the patterns.
+n() { grep -n "$1" "$R/ota_update.cpp" | head -1 | cut -d: -f1; }
+F=$(n 'ota_sig_fetch(url'); B=$(n 'esp_https_ota_begin(&cfg'); V=$(n 'ota_sig_verify(next'); E=$(n 'ret = esp_https_ota_finish(h)')
+if [ -z "$F" ] || [ -z "$B" ] || [ -z "$V" ] || [ -z "$E" ] || [ "$F" -ge "$B" ] || [ "$B" -ge "$V" ] || [ "$V" -ge "$E" ]; then
+    echo "  FAIL: ota_update.cpp order: ota_sig_fetch($F) < esp_https_ota_begin($B) < ota_sig_verify($V) < esp_https_ota_finish($E)"
+    exit 1
+fi
+echo "  ok:   ota_update.cpp calls ota_sig_fetch (line $F) before esp_https_ota_begin ($B), ota_sig_verify ($V) before esp_https_ota_finish ($E)"
 g++ -std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror \
     -I"$R" -isystem "$T/include" -isystem "$T/drivers/builtin/include" \
     "$H/harness.cpp" "$L/libtfpsa.a" -o "$W/harness"

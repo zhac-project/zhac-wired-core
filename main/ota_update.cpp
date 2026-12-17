@@ -241,8 +241,29 @@ esp_err_t on_http_event(esp_http_client_event_t* e) {
     return ESP_OK;
 }
 
+#if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
+// The update is refused for its signature: log it and tell the page (ota.complete's error text, one of four).
+void sig_refused(relsig::SigOutcome o, int total) {
+    ESP_LOGE(TAG, "update refused: %s", relsig::sig_outcome_text(o));
+    event("ota.complete", true, false, 0, total, relsig::sig_outcome_text(o));
+}
+#endif
+
 void run(const char* url) {
     event("ota.start", false, false, 0, 0, nullptr);
+#if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
+    // R3, step 1: the signature, before a byte of the image is asked for, and its connection closed again before
+    // the download opens its own: one TLS session at a time (the S31's internal RAM is tight). An unsigned image is
+    // refused here, and the verdict after the download is made against what is fetched now.
+    OtaSig sig;
+    if (const relsig::SigOutcome fetched = ota_sig_fetch(url, &sig);
+        relsig::ota_decide(fetched) == relsig::OtaStep::Abort) {
+        sig_refused(fetched, 0);
+        return;
+    }
+#else
+    ESP_LOGW(TAG, "release signature not checked: CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE is off");
+#endif
     // Where the image really is: every redirect on https://, a bounded number
     // of them (ota_redirect.h, review F09/F33). The download asks there directly.
     constexpr size_t kUrlMax = 1536;
@@ -346,18 +367,16 @@ void run(const char* url) {
     }
     if (ret == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
 #if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
-        // R3: the image installs only with a valid release signature. Checked here, with every byte written and
-        // before esp_https_ota_finish() switches the boot slot: on any failure the update is aborted and the
+        // R3, step 2: with every byte written and before esp_https_ota_finish() switches the boot slot, hash what is
+        // in flash and check it against the signature fetched above. On any failure the update is aborted and the
         // running image stays.
-        const relsig::SigOutcome sig = ota_sig_check(next, static_cast<size_t>(esp_https_ota_get_image_len_read(h)), url);
-        if (relsig::ota_decide(sig) == relsig::OtaStep::Abort) {
+        const relsig::SigOutcome checked =
+            ota_sig_verify(next, static_cast<size_t>(esp_https_ota_get_image_len_read(h)), sig);
+        if (relsig::ota_decide(checked) == relsig::OtaStep::Abort) {
             esp_https_ota_abort(h);
-            ESP_LOGE(TAG, "update refused: %s", relsig::sig_outcome_text(sig));
-            event("ota.complete", true, false, 0, total, relsig::sig_outcome_text(sig));
+            sig_refused(checked, total);
             return;
         }
-#else
-        ESP_LOGW(TAG, "release signature not checked: CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE is off");
 #endif
         ret = esp_https_ota_finish(h);      // validates the image, switches the boot slot
     } else {
