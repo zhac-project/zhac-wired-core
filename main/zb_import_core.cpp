@@ -10,6 +10,7 @@
 
 #include "backup_format.h"
 #include "json_buf.h"   // utf8_safe_copy, JsonWriter
+#include "zb_import_stage.h"
 
 namespace zbimport {
 
@@ -39,17 +40,23 @@ bool hex_ieee(JsonVariantConst v, uint64_t* out) {
     return hex_num(v, 16, out) && *out != 0 && *out != UINT64_MAX;
 }
 
-// 32 hex digits into 16 bytes.
+// 32 hex digits into 16 bytes. Its stack copies of the key are wiped on the way out.
 bool hex_key(JsonVariantConst v, uint8_t* out) {
     if (!v.is<const char*>()) return false;
     const char* s = v.as<const char*>();
     char half[17] = {};
-    uint64_t hi, lo;
-    if (strlen(s) != 32) return false;
-    memcpy(half, s, 16);
-    if (!hex_str(half, 16, &hi) || !hex_str(s + 16, 16, &lo)) return false;
-    for (int i = 0; i < 8; i++) { out[i] = (uint8_t)(hi >> (56 - 8 * i)); out[8 + i] = (uint8_t)(lo >> (56 - 8 * i)); }
-    return true;
+    uint64_t hi = 0, lo = 0;
+    bool ok = strlen(s) == 32;
+    if (ok) {
+        memcpy(half, s, 16);
+        ok = hex_str(half, 16, &hi) && hex_str(s + 16, 16, &lo);
+    }
+    if (ok)
+        for (int i = 0; i < 8; i++) { out[i] = (uint8_t)(hi >> (56 - 8 * i)); out[8 + i] = (uint8_t)(lo >> (56 - 8 * i)); }
+    zbstage::wipe(half, sizeof half);
+    zbstage::wipe(&hi, sizeof hi);
+    zbstage::wipe(&lo, sizeof lo);
+    return ok;
 }
 
 // A number in 0..max; absent = `dflt` when optional.
@@ -133,12 +140,7 @@ Err parse_device(JsonVariantConst v, const Plan& p, const Device* before, size_t
     return Err::None;
 }
 
-Err parse_into(const char* json, size_t len, Plan* p, Device* storage, size_t cap) {
-    if (!json) return Err::Json;
-    if (len > kMaxJson) return Err::TooLarge;
-    JsonDocument doc;
-    if (deserializeJson(doc, json, len)) return Err::Json;
-    JsonVariantConst root = doc.as<JsonVariantConst>();
+Err parse_root(JsonVariantConst root, Plan* p, Device* storage, size_t cap) {
     if (!root.is<JsonObjectConst>() || !streq(root["format"], "zhac-network-import")) return Err::Format;
     if (!root["version"].is<uint32_t>() || root["version"].as<uint32_t>() != 1) return Err::Version;
     const char* src = nullptr;
@@ -176,14 +178,34 @@ Err parse_into(const char* json, size_t len, Plan* p, Device* storage, size_t ca
     return Err::None;
 }
 
-}  // namespace
-
-Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap) {
+// The import file alone, or (apply) inside {"confirm":"IMPORT","import":...}. On any error `*out` is an empty plan:
+// no key, no devices left behind.
+Err parse_into(const char* json, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool, bool apply) {
     *out = Plan{};
     out->devices = storage;
-    const Err e = parse_into(json, len, out, storage, cap);
-    if (e != Err::None) { *out = Plan{}; out->devices = storage; }   // no key, no devices left behind
+    Err e = Err::Json;
+    if (json && len > (apply ? kMaxApply : kMaxJson)) {
+        e = Err::TooLarge;
+    } else if (json) {
+        JsonDocument doc = pool ? JsonDocument(pool) : JsonDocument();
+        if (!deserializeJson(doc, json, len)) {
+            JsonVariantConst root = doc.as<JsonVariantConst>();
+            if (apply && !streq(root["confirm"], "IMPORT")) e = Err::Confirm;
+            else e = parse_root(apply ? root["import"] : root, out, storage, cap);
+        }
+    }
+    if (e != Err::None) { *out = Plan{}; out->devices = storage; }
     return e;
+}
+
+}  // namespace
+
+Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool) {
+    return parse_into(json, len, out, storage, cap, pool, false);
+}
+
+Err parse_apply(const char* body, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool) {
+    return parse_into(body, len, out, storage, cap, pool, true);
 }
 
 const char* err_text(Err e) {
@@ -202,8 +224,18 @@ const char* err_text(Err e) {
         case Err::Nwk:           return "A device's network address is out of range (0001 to fff7).";
         case Err::TooMany:       return "Too many devices for this hub, or a device with more than 8 endpoints.";
         case Err::TooLarge:      return "The file is larger than 64 KiB.";
+        case Err::Confirm:       return "The import was not confirmed.";
     }
     return "Unknown error.";
+}
+
+size_t error_json(Err e, char* out, size_t cap) {
+    if (!out || cap == 0) return 0;
+    JsonWriter w(out, cap - 1);   // room for the NUL
+    w.raw("{\"error\":\"").raw(err_text(e)).raw("\"}");   // err_text: fixed English, nothing to escape
+    const size_t len = w.finish();
+    out[len] = 0;   // len is 0 on overflow: an empty string
+    return len;
 }
 
 size_t preview_json(const Plan& p, size_t current_devices, uint16_t current_pan, char* out, size_t cap) {
@@ -287,6 +319,56 @@ size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, 
 
 uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now) {
     return backup::fc_target(n.nwk_fc, n.created, now, fc_now);
+}
+
+uint32_t clock_s(int64_t t) {
+    return t >= 1700000000 && t <= UINT32_MAX ? (uint32_t)t : 0;   // backup.cpp's kClockSet
+}
+
+bool backup_fresh(int64_t at_s, int64_t now_s) {
+    return at_s >= 0 && now_s >= at_s && now_s - at_s <= kBackupFreshS;
+}
+
+Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io) {
+    io.forget_all();
+    for (size_t i = 0; i < p.n_devices; i++) {
+        ZapDevice rec;
+        to_record(p.devices[i], &rec);
+        // Heard by the old coordinator until now: counted from the import (the cloud's offline alerts skip a device
+        // never seen with a set clock), not "never".
+        rec.last_seen = now;
+        if (!io.add(rec)) return Stop::Records;
+    }
+    // The records persist before the stage and the mark: a cut leaves the import's records and the old network,
+    // which the import (again) or the full backup the gate asked for repairs.
+    if (!io.flush()) return Stop::Records;
+    zbstage::Stage st{};
+    st.coordinator_ieee = p.net.coordinator_ieee;
+    st.pan_id = p.net.pan_id;
+    st.ext_pan = p.net.ext_pan;
+    st.channel = p.net.channel;
+    memcpy(st.key, p.net.key, sizeof st.key);
+    st.min_fc = min_fc;
+    uint8_t blob[zbstage::kStageLen];
+    const size_t n = zbstage::encode_stage(st, blob, sizeof blob);
+    const bool staged = n && io.put_stage(blob, n);
+    zbstage::wipe(&st, sizeof st);
+    zbstage::wipe(blob, sizeof blob);
+    if (!staged) return Stop::Stage;
+    return io.put_mark() ? Stop::Done : Stop::Mark;   // last: only now does the next boot act
+}
+
+bool export_row(const ZapDevice& d, uint64_t coordinator_ieee, ExportRow* out) {
+    if (d.protocol != PROTO_ZIGBEE || zap_dev_is_removed(&d) || d.ieee_addr == coordinator_ieee || d.ieee_addr == 0 ||
+        d.ieee_addr == UINT64_MAX || d.nwk_addr < 0x0001 || d.nwk_addr > 0xFFF7)
+        return false;
+    *out = ExportRow{d.ieee_addr, d.nwk_addr};
+    return true;
+}
+
+uint32_t export_frame_counter(uint32_t live) {
+    constexpr uint32_t kMargin = 100000;   // backup::fc_target's
+    return live > UINT32_MAX - kMargin ? UINT32_MAX : live + kMargin;
 }
 
 }  // namespace zbimport

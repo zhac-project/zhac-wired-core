@@ -22,6 +22,17 @@ static bool write_ok() {
 esp_err_t nvs_open(const char*, nvs_open_mode_t, nvs_handle_t* out) { *out = 1; return ESP_OK; }
 void      nvs_close(nvs_handle_t) {}
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
+esp_err_t nvs_get_u8(nvs_handle_t, const char* key, uint8_t* out) {
+    auto it = g_kv.find(key);
+    if (it == g_kv.end() || it->second.size() != 1) return ESP_ERR_NVS_NOT_FOUND;
+    *out = it->second[0];
+    return ESP_OK;
+}
+esp_err_t nvs_set_u8(nvs_handle_t, const char* key, uint8_t v) {
+    if (!write_ok()) return ESP_FAIL;
+    g_kv[key].assign(1, v);
+    return ESP_OK;
+}
 esp_err_t nvs_get_u32(nvs_handle_t, const char* key, uint32_t* out) {
     auto it = g_kv.find(key);
     if (it == g_kv.end() || it->second.size() != 4) return ESP_ERR_NVS_NOT_FOUND;

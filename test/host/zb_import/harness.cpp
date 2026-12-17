@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Host check of the network import core (main/zb_import_core.cpp, R2): parsing and validating the import JSON v1, the
-// preview reply, the device records, the frame counter target, the open backup export. The network key is a secret: only the fake key below.
+// preview reply, the device records, the frame counter target, the open backup export; the apply request, its order
+// (records, stage, mark: the stage and the mark through the fake NVS of ../nvs_fake), the stage codec
+// (components/esp_zigbee_backend/include/zb_import_stage.h) and the export rows. The network key is a secret: only
+// the fake key below.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,7 +16,9 @@
 #include <ArduinoJson.h>
 
 #include "backup_format.h"
+#include "nvs.h"
 #include "zb_import_core.h"
+#include "zb_import_stage.h"
 
 static int s_fail = 0;
 #define CHECK(c, m) do { if (!(c)) { s_fail++; printf("  FAIL: %s\n", m); } else printf("  ok:   %s\n", m); } while (0)
@@ -330,7 +335,7 @@ static void test_no_key_leak() {
     }
     CHECK(clean, "err_text names no input byte, for each kind of bad file");
     bool texts = true;
-    for (int e = 0; e <= (int)Err::TooLarge; e++) {
+    for (int e = 0; e <= (int)Err::Confirm; e++) {
         const char* t = err_text((Err)e);
         texts = texts && t && *t && strlen(t) < 120 && !strstr(t, kKeyHex);
         for (int f = 0; f < e; f++) texts = texts && strcmp(t, err_text((Err)f)) != 0;
@@ -546,6 +551,353 @@ static void test_export_buffer() {
     CHECK(bound, "kExportBase + n * kExportPerDevice bounds the widest export");
 }
 
+// ── The stage the apply leaves for the next boot (zb_import_stage.h) ─────────────────────────────────────────────
+
+static zbstage::Stage st_sample() {
+    zbstage::Stage s{};
+    s.coordinator_ieee = 0x00124b0012345678ull;
+    s.pan_id = 0x1a62;
+    s.ext_pan = 0xdddddddd0000beefull;
+    s.channel = 15;
+    for (int i = 0; i < 16; i++) s.key[i] = (uint8_t)i;
+    s.min_fc = 0x12345400;
+    return s;
+}
+
+static bool st_eq(const zbstage::Stage& a, const zbstage::Stage& b) {
+    return a.coordinator_ieee == b.coordinator_ieee && a.pan_id == b.pan_id && a.ext_pan == b.ext_pan && a.channel == b.channel &&
+           memcmp(a.key, b.key, 16) == 0 && a.min_fc == b.min_fc;
+}
+
+static void test_eui64_le() {
+    printf("EUI-64 byte order\n");
+    uint8_t b[8];
+    zbstage::eui64_to_le(0x00124b0012345678ull, b);
+    const uint8_t le[8] = {0x78, 0x56, 0x34, 0x12, 0x00, 0x4b, 0x12, 0x00};
+    CHECK(memcmp(b, le, 8) == 0, "00124b0012345678 (as the files write it) is 78 56 34 12 00 4b 12 00 in the stack");
+    CHECK(zbstage::eui64_from_le(le) == 0x00124b0012345678ull, "and back");
+    zbstage::eui64_to_le(0xdddddddd0000beefull, b);
+    CHECK(b[0] == 0xef && b[1] == 0xbe && b[2] == 0 && b[7] == 0xdd && zbstage::eui64_from_le(b) == 0xdddddddd0000beefull,
+          "an extended PAN id the same way");
+    union { uint8_t u8[8]; uint64_t u64; } u;   // the shape of the stack's ezb_eui64_s
+    zbstage::eui64_to_le(0x00158d0001234567ull, u.u8);
+    CHECK(u.u64 == 0x00158d0001234567ull, "on a little-endian CPU (the ESP32s, this host) its u64 member reads the same number");
+}
+
+static void test_stage_roundtrip() {
+    printf("stage roundtrip\n");
+    const zbstage::Stage s = st_sample();
+    uint8_t b[zbstage::kStageLen + 8];
+    const size_t n = zbstage::encode_stage(s, b, sizeof b);
+    CHECK(n == zbstage::kStageLen && memcmp(b, "ZHACIM01", 8) == 0, "kStageLen bytes, magic and version first");
+    zbstage::Stage d;
+    memset(&d, 0xAA, sizeof d);
+    CHECK(zbstage::decode_stage(b, n, &d) && st_eq(s, d), "it decodes to the same network: addresses, PAN, channel, key, frame counter");
+    bool edges = true;
+    for (uint8_t ch : {11, 26}) {
+        zbstage::Stage e = s;
+        e.channel = ch;
+        e.min_fc = UINT32_MAX;
+        e.coordinator_ieee = 0xfffffffffffffffeull;
+        zbstage::Stage g{};
+        edges = edges && zbstage::encode_stage(e, b, sizeof b) == zbstage::kStageLen && zbstage::decode_stage(b, zbstage::kStageLen, &g) && st_eq(e, g);
+    }
+    CHECK(edges, "channels 11 and 26, frame counter 2^32-1, the widest address");
+    CHECK(zbstage::encode_stage(s, b, zbstage::kStageLen - 1) == 0 && zbstage::encode_stage(s, nullptr, 100) == 0, "no room, or no buffer: 0");
+    CHECK(zbstage::crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u, "the CRC is CRC-32 (IEEE 802.3, check value)");
+}
+
+static void test_stage_bad_crc() {
+    printf("stage refused when damaged\n");
+    const zbstage::Stage s = st_sample();
+    uint8_t b[zbstage::kStageLen + 1] = {};
+    zbstage::encode_stage(s, b, zbstage::kStageLen);
+    bool flips = true;
+    for (size_t i = 0; i < zbstage::kStageLen; i++)
+        for (int bit = 0; bit < 8; bit++) {
+            uint8_t x[zbstage::kStageLen];
+            memcpy(x, b, sizeof x);
+            x[i] ^= (uint8_t)(1 << bit);
+            zbstage::Stage d = st_sample();
+            d.min_fc = 7;   // a refused blob leaves the output alone
+            flips = flips && !zbstage::decode_stage(x, sizeof x, &d) && d.min_fc == 7;
+        }
+    CHECK(flips, "any one bit flipped, anywhere: refused, the output untouched");
+    zbstage::Stage d{};
+    CHECK(!zbstage::decode_stage(b, zbstage::kStageLen - 1, &d) && !zbstage::decode_stage(b, zbstage::kStageLen + 1, &d) &&
+          !zbstage::decode_stage(nullptr, zbstage::kStageLen, &d), "a blob of another length, or none: refused");
+
+    // Whole and CRC-valid, but not this version, or a channel no stack takes: refused (the channel becomes a shift).
+    const auto reseal = [](uint8_t* x) {
+        const uint32_t c = zbstage::crc32(x, zbstage::kStageLen - 4);
+        for (int i = 0; i < 4; i++) x[zbstage::kStageLen - 4 + i] = (uint8_t)(c >> (8 * i));
+    };
+    uint8_t v2[zbstage::kStageLen];
+    memcpy(v2, b, sizeof v2);
+    v2[7] = '2';
+    reseal(v2);
+    CHECK(!zbstage::decode_stage(v2, sizeof v2, &d), "version 02: refused");
+    bool chans = true;
+    for (uint8_t ch : {0, 10, 27, 255}) {
+        zbstage::Stage c = s;
+        c.channel = ch;
+        uint8_t x[zbstage::kStageLen];
+        chans = chans && zbstage::encode_stage(c, x, sizeof x) == zbstage::kStageLen && !zbstage::decode_stage(x, sizeof x, &d);
+    }
+    CHECK(chans, "channel 0, 10, 27, 255 in a sealed blob: refused");
+}
+
+// ── The apply (zbimport::apply): records, then the stage, then the mark ──────────────────────────────────────────
+
+// The hub side, faked: the records in a list, the stage and the mark in the fake NVS, where fake_nvs_cut(n) fails
+// every write after the next n (a power cut).
+struct FakeIo : ApplyIo {
+    std::string log;             // f forget, a add, F flush, s stage, m mark
+    std::vector<ZapDevice> recs;
+    int adds_ok = -1;            // adds that succeed before one fails; -1 = all
+    bool flush_ok = true;
+    void forget_all() override { log += 'f'; recs.clear(); }
+    bool add(const ZapDevice& r) override {
+        if (adds_ok == 0) return false;
+        if (adds_ok > 0) adds_ok--;
+        log += 'a';
+        recs.push_back(r);
+        return true;
+    }
+    bool flush() override { log += 'F'; return flush_ok; }
+    bool put_stage(const uint8_t* b, size_t n) override {
+        log += 's';
+        nvs_handle_t h;
+        return nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && nvs_set_blob(h, zbstage::kStageKey, b, n) == ESP_OK;
+    }
+    bool put_mark() override {
+        log += 'm';
+        nvs_handle_t h;
+        return nvs_open(zbstage::kNs, NVS_READWRITE, &h) == ESP_OK && nvs_set_u8(h, zbstage::kMarkKey, 1) == ESP_OK;
+    }
+};
+
+// What the next boot finds (esp_zigbee_backend.cpp network_import_if_marked): no mark = nothing to do; a mark = a
+// stage that decodes, or a broken import.
+enum class Boot { Nothing, Forms, Broken };
+static Boot boot_sees(zbstage::Stage* st) {
+    nvs_handle_t h;
+    nvs_open(zbstage::kNs, NVS_READONLY, &h);
+    uint8_t mark = 0;
+    if (nvs_get_u8(h, zbstage::kMarkKey, &mark) != ESP_OK || !mark) return Boot::Nothing;
+    uint8_t b[zbstage::kStageLen + 1];
+    size_t n = sizeof b;
+    return nvs_get_blob(h, zbstage::kStageKey, b, &n) == ESP_OK && zbstage::decode_stage(b, n, st) ? Boot::Forms : Boot::Broken;
+}
+
+static void test_apply_order() {
+    printf("apply order: records, then the stage, then the mark\n");
+    Run r(mk(dev(2) + "," + dev(3) + "," + kDev1));
+    const uint32_t kMinFc = 0x12345400, kStamp = 1765900000;
+    fake_nvs_clear();
+    FakeIo io;
+    CHECK(r.err == Err::None && apply(r.plan, kMinFc, kStamp, io) == Stop::Done && io.log == "faaaFsm",
+          "forget, add each device, flush, stage, mark: in that order");
+    zbstage::Stage st{};
+    CHECK(boot_sees(&st) == Boot::Forms, "the next boot finds the mark and a whole stage");
+    const Network& n = r.plan.net;
+    CHECK(st.coordinator_ieee == n.coordinator_ieee && st.pan_id == n.pan_id && st.ext_pan == n.ext_pan && st.channel == n.channel &&
+          memcmp(st.key, n.key, 16) == 0 && st.min_fc == kMinFc, "the stage is the import's network with the frame counter target");
+    bool recs = io.recs.size() == 3;
+    for (size_t i = 0; recs && i < 3; i++) {
+        ZapDevice z;
+        to_record(r.plan.devices[i], &z);
+        z.last_seen = kStamp;
+        recs = memcmp(&z, &io.recs[i], sizeof z) == 0;
+    }
+    CHECK(recs, "the records are to_record's, in order, last_seen stamped with the clock");
+    fake_nvs_clear();
+    FakeIo unset;
+    CHECK(apply(r.plan, kMinFc, 0, unset) == Stop::Done && unset.recs.size() == 3 && unset.recs[0].last_seen == 0 && unset.recs[2].last_seen == 0,
+          "the clock not set: last_seen stays 0");
+    Run none(mk(""));
+    fake_nvs_clear();
+    FakeIo empty;
+    CHECK(apply(none.plan, kMinFc, kStamp, empty) == Stop::Done && empty.log == "fFsm" && boot_sees(&st) == Boot::Forms,
+          "no devices: the network alone");
+
+    // A cut after each step: either no mark (the old network stays, the import can run again) or the mark with a whole
+    // stage. A failed step stops the apply there.
+    struct Cut { int adds_ok; bool flush_ok; int nvs_writes; Stop want; const char* log; };
+    const Cut cuts[] = {
+        {0, true, -1, Stop::Records, "f"},        {1, true, -1, Stop::Records, "fa"},     {2, true, -1, Stop::Records, "faa"},
+        {-1, false, -1, Stop::Records, "faaaF"},  {-1, true, 0, Stop::Stage, "faaaFs"},   {-1, true, 1, Stop::Mark, "faaaFsm"},
+    };
+    bool stops = true, safe = true;
+    for (const Cut& c : cuts) {
+        fake_nvs_clear();
+        FakeIo x;
+        x.adds_ok = c.adds_ok;
+        x.flush_ok = c.flush_ok;
+        fake_nvs_cut(c.nvs_writes);
+        const Stop s = apply(r.plan, kMinFc, kStamp, x);
+        fake_nvs_cut(-1);
+        stops = stops && s == c.want && x.log == c.log;
+        safe = safe && boot_sees(&st) == Boot::Nothing;
+    }
+    CHECK(stops, "each failure stops the apply at that step: nothing after it runs");
+    CHECK(safe, "a cut after any step before the mark: no mark, the next boot changes nothing");
+
+    // A stage left by a cut is replaced by the next apply, and only that one is formed.
+    fake_nvs_clear();
+    FakeIo cut;
+    fake_nvs_cut(1);
+    apply(r.plan, kMinFc, kStamp, cut);
+    fake_nvs_cut(-1);
+    Run other(rep(sample(), "\"1a62\"", "\"2b73\""));
+    FakeIo again;
+    CHECK(apply(other.plan, 1024, kStamp, again) == Stop::Done && boot_sees(&st) == Boot::Forms && st.pan_id == 0x2b73 && st.min_fc == 1024,
+          "after a cut, the import runs again over its stage");
+}
+
+// The apply request: {"confirm":"IMPORT","import":<import JSON v1>}.
+static std::string apply_body(const std::string& imp, const std::string& confirm = "\"IMPORT\"") {
+    return "{\"confirm\":" + confirm + ",\"import\":" + imp + "}";
+}
+
+static Err parse_body(const std::string& b, Plan* p, std::vector<Device>* st) {
+    st->assign(8, Device{});
+    memset(p, 0xAA, sizeof *p);
+    return parse_apply(b.data(), b.size(), p, st->data(), st->size());
+}
+
+static void test_apply_request() {
+    printf("apply request\n");
+    std::vector<Device> st;
+    Plan p;
+    Run ref(sample());
+    const Network& a = p.net;
+    const Network& b = ref.plan.net;
+    CHECK(parse_body(apply_body(sample()), &p, &st) == Err::None && p.n_devices == 1 && p.devices[0].ieee == 0x00158d0001234567ull &&
+          a.coordinator_ieee == b.coordinator_ieee && a.pan_id == b.pan_id && a.ext_pan == b.ext_pan && a.channel == b.channel &&
+          memcmp(a.key, b.key, 16) == 0 && a.key_seq == b.key_seq && a.nwk_fc == b.nwk_fc && a.created == b.created &&
+          strcmp(p.source, "zigbee2mqtt") == 0, "the import inside the envelope parses as parse() reads it alone");
+    CHECK(parse_body(apply_body(sample(), "\"import\""), &p, &st) == Err::Confirm && parse_body(apply_body(sample(), "true"), &p, &st) == Err::Confirm &&
+          parse_body("{\"import\":" + sample() + "}", &p, &st) == Err::Confirm, "confirm not \"IMPORT\" (another case, true, missing): refused");
+    CHECK(parse_body(sample(), &p, &st) == Err::Confirm, "the bare import file, no envelope: refused as not confirmed");
+    CHECK(parse_body(apply_body("[1]"), &p, &st) == Err::Format && parse_body("{\"confirm\":\"IMPORT\"}", &p, &st) == Err::Format,
+          "an import that is no object, or none: not an import");
+    CHECK(parse_body(apply_body(rep(sample(), "\"channel\":11", "\"channel\":27")), &p, &st) == Err::Channel &&
+          parse_body(apply_body(mk(kDev1 + "," + kDev1)), &p, &st) == Err::DupDevice, "the import inside is validated as parse() does");
+    CHECK(parse_body("{\"confirm\":\"IMPORT\",", &p, &st) == Err::Json, "not JSON");
+
+    std::string big = apply_body(sample());
+    big.insert(big.size() - 3, std::string(kMaxApply + 1 - big.size(), ' '));
+    CHECK(big.size() == kMaxApply + 1 && parse_body(big, &p, &st) == Err::TooLarge, "a body past kMaxApply: too large");
+    big.erase(big.size() - 4, 1);
+    CHECK(big.size() == kMaxApply && parse_body(big, &p, &st) == Err::None, "a body of exactly kMaxApply (the 64 KiB import and its envelope)");
+
+    // Both parsers take the document's memory from the allocator they are given (PSRAM on the hub).
+    struct Counting : ArduinoJson::Allocator {
+        size_t n = 0;
+        void* allocate(size_t s) override { n++; return malloc(s); }
+        void deallocate(void* q) override { free(q); }
+        void* reallocate(void* q, size_t s) override { n++; return realloc(q, s); }
+    } ca, cb;
+    const std::string s = sample(), ab = apply_body(sample());
+    st.assign(8, Device{});
+    CHECK(parse(s.data(), s.size(), &p, st.data(), 8, &ca) == Err::None && ca.n > 0 &&
+          parse_apply(ab.data(), ab.size(), &p, st.data(), 8, &cb) == Err::None && cb.n > 0, "parse and parse_apply use the given allocator");
+}
+
+// apply_error_text_has_no_key: every way an apply request is refused, each body holding the fake key. The reply
+// carries err_text only: no input byte, no key, and the plan keeps no key either.
+static void test_apply_error_no_key() {
+    printf("apply errors name no key\n");
+    std::string big = apply_body(sample());
+    big.insert(big.size() - 3, std::string(kMaxApply, ' '));
+    const std::string whole = apply_body(sample());
+    const std::string cut = whole.substr(0, whole.find(kKeyHex) + 40);   // the key in it, the JSON unfinished
+    const std::vector<std::string> bodies = {
+        apply_body(sample(), "\"no\""), "{\"import\":" + sample() + "}", sample(), cut,
+        apply_body(rep(sample(), "\"channel\":11", "\"channel\":10")), apply_body(rep(sample(), kKeyHex, std::string(kKeyHex) + "0")),
+        apply_body(rep(sample(), "\"1a62\"", "\"ffff\"")), apply_body(mk(kDev1 + "," + kDev1)), apply_body(rep(sample(), "\"version\":1", "\"version\":2")),
+        apply_body(rep(sample(), "\"dddddddddddddddd\"", "\"0000000000000000\"")), apply_body(rep(sample(), "\"c9e8\"", "\"fff8\"")),
+        apply_body(mk(kDev1 + "," + rep(kDev1, "00158d0001234567", "00124b0012345678"))), apply_body("[\"" + std::string(kKeyHex) + "\"]"), big,
+        apply_body(rep(sample(), "Kitchen door", kKeyHex), std::string("\"") + kKeyHex + "\""),
+    };
+    const uint8_t key[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    bool refused = true, clean = true, json = true, wiped = true;
+    for (const std::string& b : bodies) {
+        std::vector<Device> st;
+        Plan p;
+        const Err e = parse_body(b, &p, &st);
+        char reply[200];
+        const size_t n = error_json(e, reply, sizeof reply);
+        refused = refused && e != Err::None;
+        clean = clean && n > 0 && !strstr(reply, kKeyHex) && !strstr(reply, "0001020304") && !contains(reply, n, key, 16) &&
+                !strstr(reply, "00124b0012345678");
+        JsonDocument d;
+        json = json && !deserializeJson(d, reply, n) && strcmp(d["error"] | "", err_text(e)) == 0 && d.size() == 1;
+        for (int i = 0; i < 16; i++) wiped = wiped && p.net.key[i] == 0;
+    }
+    CHECK(refused, "every one of these requests is refused");
+    CHECK(clean, "the 400 reply has neither the key's hex nor its bytes nor an address from the file");
+    CHECK(json, "the reply is {\"error\":<err_text>}, nothing else");
+    CHECK(wiped, "a refused request leaves no key in the plan");
+    char tiny[8];
+    CHECK(error_json(Err::Json, tiny, sizeof tiny) == 0 && tiny[0] == 0, "a reply buffer too small: 0 and an empty string");
+}
+
+// ── The export: which pool records go out, at what frame counter ─────────────────────────────────────────────────
+
+static void test_export_rows() {
+    printf("export rows from the pool\n");
+    const uint64_t coord = 0x00124b00abcdef12ull;
+    ZapDevice d{};
+    d.ieee_addr = 0x00158d0001234567ull;
+    d.nwk_addr = 0xc9e8;
+    d.protocol = PROTO_ZIGBEE;
+    ExportRow r{};
+    CHECK(export_row(d, coord, &r) && r.ieee == d.ieee_addr && r.nwk == 0xc9e8, "a Zigbee device on the network: its IEEE and NWK");
+    const auto out = [&](void (*f)(ZapDevice&)) {   // the row is left out, and the output not written
+        ZapDevice x = d;
+        f(x);
+        ExportRow y{7, 7};
+        return !export_row(x, coord, &y) && y.ieee == 7 && y.nwk == 7;
+    };
+    CHECK(out([](ZapDevice& x) { x.ieee_addr = 0x00124b00abcdef12ull; }), "the coordinator itself: left out");
+    CHECK(out([](ZapDevice& x) { x.ieee_addr = 0; }) && out([](ZapDevice& x) { x.ieee_addr = UINT64_MAX; }), "IEEE 0 or all FF: left out");
+    CHECK(out([](ZapDevice& x) { x.nwk_addr = 0; }) && out([](ZapDevice& x) { x.nwk_addr = 0xfff8; }) &&
+          out([](ZapDevice& x) { x.nwk_addr = 0xffff; }), "NWK 0000, fff8, ffff: left out");
+    CHECK(!out([](ZapDevice& x) { x.nwk_addr = 0x0001; }) && !out([](ZapDevice& x) { x.nwk_addr = 0xfff7; }), "NWK 0001 and fff7: in");
+    CHECK(out([](ZapDevice& x) { x.protocol = PROTO_LOCAL; }), "the hub's own devices (Hub I/O, alarm, sound): left out");
+    CHECK(out([](ZapDevice& x) { x.flags = ZAP_DEV_REMOVED; }) && !out([](ZapDevice& x) { x.flags = ZAP_DEV_FIX_BINDS; }),
+          "a removed device: left out; other flags do not matter");
+
+    // Every row it passes goes back through parse() (as the export -> import round trip writes them).
+    const ExportRow rows[] = {{0x0000000000000001ull, 0x0001}, {0xfffffffffffffffeull, 0xfff7}};
+    bool back = true;
+    for (const ExportRow& x : rows) {
+        ZapDevice z = d;
+        z.ieee_addr = x.ieee;
+        z.nwk_addr = x.nwk;
+        ExportRow y{};
+        back = back && export_row(z, coord, &y);
+        char ieee[17], nwk[5];
+        snprintf(ieee, sizeof ieee, "%016llx", (unsigned long long)y.ieee);
+        snprintf(nwk, sizeof nwk, "%04x", y.nwk);
+        Run rr(mk(std::string("{\"ieee\":\"") + ieee + "\",\"nwk\":\"" + nwk + "\",\"type\":\"router\"}"));
+        back = back && rr.err == Err::None && rr.plan.devices[0].ieee == x.ieee && rr.plan.devices[0].nwk == x.nwk;
+    }
+    CHECK(back, "the edge rows it passes are rows the import takes");
+}
+
+static void test_small_rules() {
+    printf("gate, clock, export frame counter\n");
+    CHECK(!backup_fresh(-1, 100) && backup_fresh(100, 100) && backup_fresh(100, 1900) && !backup_fresh(100, 1901) && !backup_fresh(100, 99),
+          "a full backup counts for 1800 s from when it was sent, not before it, and not when there was none");
+    CHECK(clock_s(0) == 0 && clock_s(1699999999) == 0 && clock_s(-5) == 0 && clock_s(1700000000) == 1700000000u && clock_s(1765900000) == 1765900000u,
+          "the clock counts from 2023-11 (backup's kClockSet), else 0");
+    CHECK(export_frame_counter(123456) == 223456u && export_frame_counter(0) == 100000u && export_frame_counter(UINT32_MAX - 99999) == UINT32_MAX &&
+          export_frame_counter(UINT32_MAX) == UINT32_MAX, "the export's frame counter: the live one + 100000, never wrapping");
+}
+
 int main() {
     test_parse();
     test_refusals();
@@ -561,6 +913,14 @@ int main() {
     test_export_clock();
     test_export_roundtrip();
     test_export_buffer();
+    test_eui64_le();
+    test_stage_roundtrip();
+    test_stage_bad_crc();
+    test_apply_order();
+    test_apply_request();
+    test_apply_error_no_key();
+    test_export_rows();
+    test_small_rules();
     printf("%s (%d failed)\n", s_fail ? "FAILED" : "all ok", s_fail);
     return s_fail;
 }

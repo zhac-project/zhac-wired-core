@@ -3,23 +3,28 @@
 //
 // Network import (R2): move a Zigbee2MQTT / ZHA network onto this hub without re-pairing. The browser turns the other
 // system's files into one normalised "ZHAC network import v1" JSON; this is the hub's pure side of it: parse and
-// validate that JSON, build the preview reply, turn the devices into ZapDevice records, and write the hub's own
-// network as an open coordinator backup (the way out). No IDF, no FreeRTOS: host check test/host/zb_import/. Plan:
-// extra/docs/superpowers/plans/2026-12-17-r2-network-import.md.
+// validate that JSON (alone, or in the apply request), build the preview reply, turn the devices into ZapDevice
+// records, run the apply in its order (records, stage, mark), and write the hub's own network as an open coordinator
+// backup (the way out). No IDF, no FreeRTOS: host check test/host/zb_import/. The web server's side is zb_import.cpp.
+// Plan: extra/docs/superpowers/plans/2026-12-17-r2-network-import.md.
 //
 // The network key is a secret. It is read into Network::key and nowhere else: never logged, never in the preview,
-// never in an error text (err_text takes no input). The one place it is written out is open_backup_json (the export).
+// never in an error text (err_text takes no input). It is written out in two places: the stage blob apply() hands to
+// ApplyIo::put_stage (wiped after), and open_backup_json (the export).
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 
+#include <ArduinoJson.h>   // ArduinoJson::Allocator: the parsers' memory (PSRAM on the hub)
+
 #include "zap_common.h"
 
 namespace zbimport {
 
-constexpr size_t kMaxJson = 64 * 1024;   // the file, bytes
-constexpr size_t kMaxEp = 8;             // endpoints a ZapDevice holds
+constexpr size_t kMaxJson = 64 * 1024;       // the file, bytes
+constexpr size_t kMaxApply = kMaxJson + 64;  // the apply request: the file in {"confirm":"IMPORT","import":...}
+constexpr size_t kMaxEp = 8;                 // endpoints a ZapDevice holds
 
 struct Network {
     uint64_t coordinator_ieee;
@@ -60,7 +65,7 @@ struct Plan {
     uint16_t warnings;     // kWarn* bits
 };
 
-enum class Err : uint8_t { None, Json, Format, Version, Hex, Channel, Pan, ExtPan, Key, DupDevice, CoordAsDevice, Nwk, TooMany, TooLarge };
+enum class Err : uint8_t { None, Json, Format, Version, Hex, Channel, Pan, ExtPan, Key, DupDevice, CoordAsDevice, Nwk, TooMany, TooLarge, Confirm };
 
 // The file is usable, but not all of it: key_seq != 0 (the stack takes the key only), clusters past
 // ZAP_CLUSTERS_PER_EP or a name past its field cut, a device without endpoints (interviewed again after the import).
@@ -69,10 +74,18 @@ constexpr uint16_t kWarnKeySeq = 1, kWarnClustersCut = 2, kWarnNamesCut = 4, kWa
 // Parses and validates `json` (len bytes, no NUL needed). The devices go to `storage`, room for `cap` (the pool's
 // capacity); more than `cap` devices, or a device with more than 8 endpoints, is Err::TooMany. On any error `*out` is
 // an empty plan (no key, no devices): nothing half-imported. An IEEE of 0 or all FF (coordinator or device) is Err::Hex.
-Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap);
+// `pool` is where the document's memory comes from (null: the heap).
+Err parse(const char* json, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool = nullptr);
+
+// The apply request {"confirm":"IMPORT","import":<import JSON v1>}, at most kMaxApply bytes: the import as parse()
+// reads it; Err::Confirm when "confirm" is not exactly "IMPORT" (the bare file included).
+Err parse_apply(const char* body, size_t len, Plan* out, Device* storage, size_t cap, ArduinoJson::Allocator* pool = nullptr);
 
 // English, short, never contains input bytes.
 const char* err_text(Err e);
+
+// The 400 reply {"error":"<err_text>"}, NUL-terminated, and its length; 0 and an empty string when it does not fit.
+size_t error_json(Err e, char* out, size_t cap);
 
 // The preview reply, NUL-terminated, and its length; 0 when it does not fit `cap` (never cut JSON):
 //   {"source","network":{"coordinator_ieee","pan_id","extended_pan_id","channel","key_seq"},
@@ -91,8 +104,41 @@ void to_record(const Device& d, ZapDevice* out);
 // The NWK frame counter the imported network must start from: backup::fc_target(n.nwk_fc, n.created, now, fc_now).
 uint32_t frame_counter_target(const Network& n, uint32_t now, uint32_t fc_now);
 
+// Unix seconds, 0 while the clock was never set (below 2023-11, backup.cpp's kClockSet): last_seen and the export's
+// date take it.
+uint32_t clock_s(int64_t t);
+
+// The safety gate: a full backup sent whole at `at_s` (monotonic seconds, -1 = none this boot) still counts at
+// `now_s` for kBackupFreshS. Apply needs one, or a hub without Zigbee devices.
+constexpr int64_t kBackupFreshS = 1800;
+bool backup_fresh(int64_t at_s, int64_t now_s);
+
+// The hub's side of apply, called in this order by apply(): a false stops it there.
+struct ApplyIo {
+    virtual void forget_all() = 0;                                   // every Zigbee device, record, state, options
+    virtual bool add(const ZapDevice& rec) = 0;                      // one record into the pool and the device store
+    virtual bool flush() = 0;                                        // the records on flash
+    virtual bool put_stage(const uint8_t* blob, size_t n) = 0;       // zb_import_stage.h's blob
+    virtual bool put_mark() = 0;                                     // last: the next boot forms the staged network
+};
+
+enum class Stop : uint8_t { Done, Records, Stage, Mark };   // where apply() stopped; Done = all written
+
+// Forget the hub's devices, add the plan's (to_record, last_seen = `now`: 0 while the clock is not set), flush, stage
+// the network (min_fc = frame_counter_target at apply time), write the mark. A cut anywhere leaves either no mark
+// (the next boot changes nothing; the import can run again) or the mark with a whole stage (Review Focus 1).
+Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io);
+
 // One device of the running network for the export: what the hub's records hold, nothing else.
 struct ExportRow { uint64_t ieee; uint16_t nwk; };
+
+// A pool record that goes into the export, into `*out` (untouched otherwise): a Zigbee device on the network, not
+// removed, not the coordinator, with an IEEE and an NWK address the import takes back (not 0 / all FF; 0001..fff7).
+bool export_row(const ZapDevice& d, uint64_t coordinator_ieee, ExportRow* out);
+
+// The export's frame counter: the live one + 100000 (fc_target's margin). A restoring coordinator may start at it;
+// a higher counter is accepted, a lower one makes the devices drop its frames. Never wraps.
+uint32_t export_frame_counter(uint32_t live);
 
 // The widest open_backup_json output is kExportBase + n_rows * kExportPerDevice bytes with the NUL (a firmware text of
 // up to 32 plain characters; each added escape costs the text more): size the buffer with it.
