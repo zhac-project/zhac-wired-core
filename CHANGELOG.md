@@ -17,7 +17,8 @@ contents become the release-tag annotation at `just release`.
   www-spa CHANGELOG). The hub takes over the network of a Zigbee2MQTT, ZHA or zigpy install, so devices that already
   know that network find the hub with their old key, PAN, extended PAN and channel. They are expected to come back on
   their own, without re-pairing; a sleepy end device may need a button press. Not tested on hardware yet. The web UI
-  reads the old install's files (z2m: `coordinator_backup.json`, optionally `database.db` and `configuration.yaml`;
+  reads the old install's files (z2m: `coordinator_backup.json`, `database.db` and optionally `configuration.yaml`;
+  `database.db` is not optional for an ember or ezsp (Silicon Labs) install, and deCONZ gets its devices from it too;
   ZHA and zigpy: the open coordinator backup) and sends the hub one JSON file ("ZHAC network import v1", at most 256
   KiB).
   - **Import:** `POST /api/network/import/preview` answers what would change (network, device counts, warnings) and
@@ -32,19 +33,20 @@ contents become the release-tag annotation at `just release`.
     it) and has Zigbee devices (409 `take a full backup first`); a firmware update is still on trial (about 5 minutes
     after the restart that starts it, up to 10), as a rollback would restart the hub with the import half done (409
     `on_trial`); an import is already restarting the hub (409 `restarting`); the hub's Zigbee network is not running
-    (409 `zigbee_not_running`, as the export). A file with a bad address, a channel outside 11 to 26, more than 8
-    endpoints on a device or more devices than the hub holds is refused whole, with the reason (400). A network whose
-    key was changed since it was formed (key sequence number not 0) is refused too (400 `key_seq_unsupported`) until
-    the hub can switch to that sequence number.
+    (preview and apply answer 409 `zigbee_not_running`; the export answers 503). A file with a bad address, a channel
+    outside 11 to 26, more than 8 endpoints on a device or more devices than the hub holds is refused whole, with the
+    reason (400). A network whose key was changed since it was formed (key sequence number not 0) is refused too (400
+    `key_seq_unsupported`) until the hub can switch to that sequence number.
   - **Export:** `GET /api/network/backup?confirm=1` returns this hub's network (network key and frame counter, device
     addresses, no device link keys; not cached) in the open coordinator backup format that zigpy (ZHA) and
     Zigbee2MQTT use; not tested with them yet.
   - **What does not come over:** the devices' own trust-centre link keys, the coordinator's child table, groups and
     bindings. A device the file does not describe (every ZHA/zigpy device; a z2m device missing from `database.db`) is
-    interviewed again: its next frame queues the interview (at most once every 10 minutes), so it is identified when it
-    next talks; a battery one may need a button press. End devices that had the old coordinator as their parent have
-    to rejoin by themselves. The old coordinator must be switched off before the import: two coordinators on one
-    network break it.
+    interviewed again: its next frame queues the interview (at most once every 10 minutes, and only while 4 of the join
+    queue's 16 slots stay free: announces and **Re-interview** go to the front of the queue), so it is identified when
+    it next talks. A device that is still unidentified after it talks: wake it and press **Re-interview** on its page.
+    End devices that had the old coordinator as their parent have to rejoin by themselves. The old coordinator must be
+    switched off before the import: two coordinators on one network break it.
   - **The key stays secret:** this code never logs the key, and it is not in a preview or an error text; the request
     body, the staged copy and the buffers are wiped after use, and the staged network is erased from NVS at the boot
     that uses it (or at the next boot when its mark was never written).
