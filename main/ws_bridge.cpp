@@ -2202,8 +2202,10 @@ __attribute__((noinline)) static void cmd_system_crash_get(int fd, uint32_t id) 
 // Erases the dump (a few hundred ms of flash) and forgets its summary; no dump stored still answers ok. The dump is not
 // recoverable, so the page asks first.
 __attribute__((noinline)) static void cmd_system_crash_clear(int fd, uint32_t id) {
-    ESP_LOGW(TAG, "core dump cleared from the web UI");
-    reply_ok_or_err(fd, id, log_cloud_crash_clear(), "erase failed");
+    const bool ok = log_cloud_crash_clear();
+    if (ok) ESP_LOGW(TAG, "core dump cleared from the web UI");
+    else    ESP_LOGE(TAG, "core dump clear from the web UI failed");
+    reply_ok_or_err(fd, id, ok, "erase failed");
 }
 
 // Dispatch a parsed command envelope. Shared by the local WS rx path and,

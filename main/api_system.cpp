@@ -270,9 +270,10 @@ static esp_err_t handle_logs_get(httpd_req_t* req) {
     return e;
 }
 
-// GET /api/system/coredump (R9): the stored core dump as it lies in the partition, for esp-coredump and the .elf of
-// the same firmware. 4 KB at a time through one heap buffer that every path frees, so a slow or vanished client holds
-// no more than that. Nothing of the dump is logged.
+// GET /api/system/coredump (R9): the stored core dump as it lies in the partition (a raw image, so .bin), for a bug
+// report or esp-coredump. 4 KB at a time through one heap buffer that every path frees, so a slow or vanished client
+// holds no more than that. Nothing of the dump is logged. Clear (WS) and this download (REST) both run on the single
+// httpd task, so they cannot race.
 static esp_err_t handle_coredump(httpd_req_t* req) {
 #if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
     constexpr size_t kChunk = 4096;
@@ -287,9 +288,9 @@ static esp_err_t handle_coredump(httpd_req_t* req) {
         logcloud::CrashInfo ci;
         char disposition[72];
         if (log_cloud_crash_info(&ci))
-            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump-%08" PRIx32 ".elf\"", ci.id);
+            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump-%08" PRIx32 ".bin\"", ci.id);
         else
-            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump.elf\"");
+            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump.bin\"");
         httpd_resp_set_type(req, "application/octet-stream");
         httpd_resp_set_hdr(req, "Content-Disposition", disposition);
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");

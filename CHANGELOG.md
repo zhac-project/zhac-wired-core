@@ -169,11 +169,13 @@ contents become the release-tag annotation at `just release`.
   the remote link. Not tested on hardware yet. A new crash replaces the old dump.
   - `system.crash.get` answers `{"present":false}`, or `{"present":true,"id":"<8 hex>","size":<bytes>,"fresh":<bool>}`
     with the summary's `task`, `pc`, `cause` and `elf` (the firmware's ELF id) when it could be read. `fresh` is true
-    only on the boot that the crash caused. `last_crash` in `GET /api/status` (signed in) is unchanged (that boot only).
-  - `GET /api/system/coredump` (signed in) sends the stored dump as `application/octet-stream`, named
-    `zhac-coredump-<id>.elf`, in 4 KB pieces, never cached; 404 `{"error":"no_dump"}` when none is stored. Decode it
-    with the `.elf` of the same firmware: `esp-coredump info_corefile -c <file> zhac-wired-core.elf`. The hub does not
-    list a backtrace itself. The dump leaves the hub only through this route and is never logged.
+    only on the boot that the crash caused. `last_crash` in `GET /api/status` (signed in) is unchanged (that boot only,
+    until cleared).
+  - `GET /api/system/coredump` (signed in) sends the stored dump (a raw partition image, not a plain ELF) as
+    `application/octet-stream`, named `zhac-coredump-<id>.bin`, in 4 KB pieces, never cached; 404 `{"error":"no_dump"}`
+    when none is stored. Attach it to a bug report, with the firmware version the web UI shows. With the `.elf` of the
+    same build: `esp-coredump info_corefile -t raw -c <file> zhac-wired-core.elf`. The hub does not list a backtrace
+    itself. The dump leaves the hub only through this route and is never logged.
   - `system.crash.clear` erases the dump (the flash erase takes a few hundred milliseconds), forgets its summary and
     drops a crash report the remote link has not had yet; with no dump stored it answers ok too, and a failed erase
     answers an error and keeps the dump. The commands are WebSocket only and are not relayed from the remote link.
