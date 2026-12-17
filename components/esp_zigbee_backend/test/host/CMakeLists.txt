@@ -55,6 +55,10 @@ add_test(NAME tx_track COMMAND tx_track_tests)
 add_executable(bcast_budget_tests test_bcast_budget.cpp)
 add_test(NAME bcast_budget COMMAND bcast_budget_tests)
 
+# R7: install codes -- the label's hex or a vendor's QR text, its CRC-16/X-25 checked before the stack sees it.
+add_executable(install_code_tests test_install_code.cpp)
+add_test(NAME install_code COMMAND install_code_tests)
+
 add_executable(nvs_raw_tests test_nvs_raw.cpp)
 target_compile_definitions(nvs_raw_tests PRIVATE NVS_PIN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/nvs_pin.bin")
 add_test(NAME nvs_raw COMMAND nvs_raw_tests)

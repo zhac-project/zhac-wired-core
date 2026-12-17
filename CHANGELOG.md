@@ -105,6 +105,16 @@ contents become the release-tag annotation at `just release`.
     signed release, rotation and the messages: `docs/RELEASE_SIGNING.md`; key script: `tools/release-key.sh`.
   - The update task now logs how much of its stack was never used, once per update, for the hardware check.
   - Host test `test/host/release_sig` (DER to raw signature, key table, PSA verify, texts, the order of the calls).
+- **Add a device's install code** (both boards): the new command `zigbee.install_code.add` takes the code as printed on
+  the device (hex with its CRC) or the text of its QR code, checks the CRC and passes it to the Zigbee stack. It does
+  not open pairing. Add the code shortly before pairing: whether the stack keeps it across a restart is not confirmed.
+  Not tested on hardware yet.
+  - The command's arguments are `code` (at most 160 characters), `ieee` (needed only when the text has none) and
+    `fix_crc`. It reads the QR forms of Ubisys, Danfoss, Inovelli, Ledvance, Aqara, Philips Hue and the 95-character
+    one, `<ieee>|<key>` and `<ieee> <key>`, and a bare key. A code is 8, 10, 14 or 18 bytes with its CRC-16/X-25 (low
+    byte first); a wrong CRC is refused, unless `fix_crc` is true: some labels print a wrong CRC and the hub then
+    writes the right one. The reply names the IEEE and the length. The code is never logged.
+  - Host test `components/esp_zigbee_backend/test/host` (`install_code`): the vectors of zigbee-herdsman's tests.
 
 ### Fixed
 

@@ -37,6 +37,7 @@
 #include "device_backend.h"
 #include "zap_clock.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
+#include "zb_install_code.h"
 #include "esp_zb_netmap.h"
 #include "sys_diag.h"
 #include "dgm_store.h"
@@ -1336,6 +1337,37 @@ static void cmd_zigbee_permit_join_status(int fd, uint32_t id) {
     ws_server_reply(fd, buf, n);
 }
 
+// ── zigbee.install_code.add (R7) ──────────────────────────────────────
+//
+// The code of a device that is about to join, as printed on it (hex with its CRC) or as the text of its QR code.
+// zbic::parse judges it (CRC-16/X-25, lengths 8/10/14/18, the IEEE from the text or from `ieee`; a label with a wrong
+// CRC only with fix_crc) and the trust centre gets it. This does not open pairing. THE CODE IS A SECRET: it is never
+// logged, only the IEEE and the length, and the parsed copy is wiped once the stack has it.
+static void cmd_zigbee_install_code_add(int fd, uint32_t id, JsonDocument& doc) {
+    const char* code = doc["args"]["code"] | "";
+    if (std::strlen(code) > 160) { send_err(fd, id, "install code: the text is longer than 160 characters"); return; }
+    const char* ieee_arg = doc["args"]["ieee"] | "";
+    const bool fix_crc = doc["args"]["fix_crc"] | false;
+    zbic::Parsed p;
+    const zbic::Err pe = zbic::parse(code, ieee_arg, fix_crc, &p);
+    if (pe != zbic::Err::OK) { send_err(fd, id, zbic::text(pe)); return; }
+    const bool ok = esp_zb_add_install_code(p.ieee, p.code, p.len);
+    const uint64_t ieee = p.ieee;
+    const unsigned len = p.len;
+    const bool fixed = p.crc_fixed;
+    zbic::wipe(&p);
+    if (!ok) {
+        send_err(fd, id, radio_ok() ? "the Zigbee stack refused the install code" : "radio not running");
+        return;
+    }
+    ESP_LOGI(TAG, "install code added for 0x%016" PRIX64 " (%u bytes)", ieee, len);
+    char buf[160];
+    const int n = snprintf(buf, sizeof(buf),
+                           "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"ieee\":\"0x%016" PRIX64 "\",\"bytes\":%u,\"crc_fixed\":%s}}",
+                           id, ieee, len, fixed ? "true" : "false");
+    ws_server_reply(fd, buf, n);
+}
+
 // ── push helpers: {event, data} to the local clients + the cloud relay ──
 //
 // The relay is a listener too: the cloud keeps its device shadow from these
@@ -2182,6 +2214,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
 #endif
     if (std::strcmp(cmd, "zigbee.permit_join")  == 0) { cmd_zigbee_permit_join(fd, id, doc);  return; }
     if (std::strcmp(cmd, "zigbee.permit_join.status") == 0) { cmd_zigbee_permit_join_status(fd, id); return; }
+    if (std::strcmp(cmd, "zigbee.install_code.add") == 0) { cmd_zigbee_install_code_add(fd, id, doc); return; }
     if (std::strcmp(cmd, "uplink.get")          == 0) { cmd_uplink_get(fd, id);              return; }
     if (std::strcmp(cmd, "ota.update")          == 0) { cmd_ota_update(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.groups.list")  == 0) { cmd_device_groups_list(fd, id, doc);  return; }
