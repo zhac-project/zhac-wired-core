@@ -40,6 +40,11 @@ esp_err_t on_hop_event(esp_http_client_event_t* e) {
     return ESP_OK;
 }
 
+// Set by psa_verify() when PSA fails for another reason than a signature that does not fit (a key that does not
+// import, no memory): ota_sig_verify() then says the check failed, not that no key matches (final review M6). Only the
+// update task verifies, one update at a time.
+bool s_psa_failed = false;
+
 // The release key check on PSA: import the point as a P-256 public key, verify the hash, drop the key. r and s are
 // range-checked before this (relsig::der_to_raw): IDF v6.0's hardware ECDSA verify would take them as they are.
 bool psa_verify(const uint8_t point[65], const uint8_t digest[32], const uint8_t raw[64]) {
@@ -52,12 +57,15 @@ bool psa_verify(const uint8_t point[65], const uint8_t digest[32], const uint8_t
     psa_status_t s = psa_import_key(&a, point, 65, &id);
     if (s != PSA_SUCCESS) {
         ESP_LOGW(TAG, "a release key did not import (%d)", static_cast<int>(s));
+        s_psa_failed = true;
         return false;
     }
     s = psa_verify_hash(id, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest, 32, raw, 64);
     psa_destroy_key(id);
-    if (s != PSA_SUCCESS && s != PSA_ERROR_INVALID_SIGNATURE)
+    if (s != PSA_SUCCESS && s != PSA_ERROR_INVALID_SIGNATURE) {
         ESP_LOGW(TAG, "the signature check ended with PSA status %d", static_cast<int>(s));
+        s_psa_failed = true;
+    }
     return s == PSA_SUCCESS;
 }
 
@@ -87,8 +95,8 @@ relsig::SigOutcome fetch_sig(const char* image_url, OtaSig* out_sig) {
     std::unique_ptr<char[]> bufs(new (std::nothrow) char[2 * kUrlMax]);
     if (!bufs) return SigOutcome::CheckFailed;
     char* final_url = bufs.get();
-    if (ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, ota_fetch_hop) != OtaResolve::OK)
-        return SigOutcome::Unreadable;
+    out_sig->net = ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, ota_fetch_hop);
+    if (out_sig->net != OtaResolve::OK) return SigOutcome::Unreadable;
 
     esp_http_client_config_t c{};
     c.url = final_url;
@@ -118,6 +126,8 @@ relsig::SigOutcome fetch_sig(const char* image_url, OtaSig* out_sig) {
                 out = SigOutcome::Ok;
             }
         }
+    } else {
+        out_sig->net = OtaResolve::FAILED;   // no connection: "could not be reached", as for the image
     }
     esp_http_client_cleanup(cl);
     if (out == SigOutcome::Unreadable) ESP_LOGW(TAG, "no readable signature (HTTP status %d)", status);
@@ -154,6 +164,7 @@ relsig::SigOutcome ota_sig_fetch(const char* image_url, OtaSig* out) {
     using relsig::SigOutcome;
     if (!out) return SigOutcome::CheckFailed;
     out->len = 0;
+    out->net = OtaResolve::OK;
     if (const SigOutcome f = fetch_sig(image_url, out); f != SigOutcome::Ok) return f;
     uint8_t raw[64];
     return relsig::der_to_raw(out->der, out->len, raw) ? SigOutcome::Ok : SigOutcome::Unreadable;   // refuse a bad one now
@@ -163,8 +174,9 @@ relsig::SigOutcome ota_sig_verify(const esp_partition_t* part, size_t len, const
     using relsig::SigOutcome;
     uint8_t digest[32];
     if (!backup::crypto_init() || !hash_partition(part, len, digest)) return SigOutcome::CheckFailed;
+    s_psa_failed = false;
     const int k = relsig::verify(kReleaseKeys, kReleaseKeyCount, digest, sig.der, sig.len, psa_verify);
-    if (k < 0) return SigOutcome::NoKey;
+    if (k < 0) return s_psa_failed ? SigOutcome::CheckFailed : SigOutcome::NoKey;
     ESP_LOGI(TAG, "release signature verified (key \"%s\")", kReleaseKeys[k].name);
     return SigOutcome::Ok;
 }

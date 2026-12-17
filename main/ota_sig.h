@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "esp_partition.h"
+#include "ota_redirect.h"
 #include "release_sig_core.h"
 
 // The signature takes two steps, one TLS session at a time (the S31's internal RAM has room for one):
@@ -24,9 +25,11 @@
 struct OtaSig {
     uint8_t der[relsig::kSigMax + 1];   // the signature as fetched: a DER sequence, already shown well-formed
     size_t len = 0;
+    OtaResolve net = OtaResolve::OK;    // not OK: the .sig's server could not be reached, or redirected wrongly
 };
 
-// Ok: `*out` holds a well-formed DER signature (not yet checked against anything).
+// Ok: `*out` holds a well-formed DER signature (not yet checked against anything). Unreadable with out->net set: the
+// server was the problem (its redirect walk, or the request itself), told with the image's texts.
 relsig::SigOutcome ota_sig_fetch(const char* image_url, OtaSig* out);
 
 // Ok: the image in `part` is signed by one of the release keys.

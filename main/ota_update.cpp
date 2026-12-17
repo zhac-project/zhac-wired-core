@@ -241,11 +241,19 @@ esp_err_t on_http_event(esp_http_client_event_t* e) {
     return ESP_OK;
 }
 
+// The page's text for a failed redirect walk (ota_redirect.h): the image's, and its signature's, which lives on the
+// same server.
+const char* resolve_why(OtaResolve r) {
+    return r == OtaResolve::INSECURE ? "the update server redirected to an insecure http:// address"
+         : r == OtaResolve::TOO_MANY ? "the update server redirected too many times"
+                                     : "the update server could not be reached";
+}
+
 #if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
-// The update is refused for its signature: log it and tell the page (ota.complete's error text, one of four).
-void sig_refused(relsig::SigOutcome o, int total) {
-    ESP_LOGE(TAG, "update refused: %s", relsig::sig_outcome_text(o));
-    event("ota.complete", true, false, 0, total, relsig::sig_outcome_text(o));
+// The update is refused at its signature: log it and tell the page (ota.complete's error text).
+void sig_refused(const char* why, int total) {
+    ESP_LOGE(TAG, "update refused: %s", why);
+    event("ota.complete", true, false, 0, total, why);
 }
 #endif
 
@@ -278,7 +286,8 @@ void run(const char* url) {
     OtaSig sig;
     if (const relsig::SigOutcome fetched = ota_sig_fetch(url, &sig);
         relsig::ota_decide(fetched) == relsig::OtaStep::Abort) {
-        sig_refused(fetched, 0);
+        // A server that cannot be reached or redirects wrongly is told as for the image, not as an unreadable .sig.
+        sig_refused(sig.net != OtaResolve::OK ? resolve_why(sig.net) : relsig::sig_outcome_text(fetched), 0);
         return;
     }
 #else
@@ -294,9 +303,7 @@ void run(const char* url) {
     }
     const OtaResolve r = ota_resolve_redirects(url, final_url, final_url + kUrlMax, kUrlMax, ota_fetch_hop);
     if (r != OtaResolve::OK) {
-        const char* why = r == OtaResolve::INSECURE ? "the update server redirected to an insecure http:// address"
-                        : r == OtaResolve::TOO_MANY ? "the update server redirected too many times"
-                        : "the update server could not be reached";
+        const char* why = resolve_why(r);
         ESP_LOGE(TAG, "update refused: %s", why);
         event("ota.complete", true, false, 0, 0, why);
         free(final_url);
@@ -377,7 +384,12 @@ void run(const char* url) {
         return;
     }
     int last_pct = -1;
+    // Set at the first "in progress" answer: for an app image esp_https_ota_perform() gives it only once its first
+    // write to the spare slot succeeded. Before that the slot still holds the previous firmware, the one a rollback
+    // boots, so a failure leaves it alone (esp_ota_begin() out of memory, say; final review I4).
+    bool wrote = false;
     while ((ret = esp_https_ota_perform(h)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
+        wrote = true;
         const int got = esp_https_ota_get_image_len_read(h);
         const int pct = total > 0 ? got * 100 / total : 0;
         if (pct != last_pct) {
@@ -385,18 +397,17 @@ void run(const char* url) {
             last_pct = pct;
         }
     }
-    const int written = esp_https_ota_get_image_len_read(h);   // flash bytes: before finish or abort frees the handle
     if (ret == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
 #if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
         // R3, step 2: with every byte written and before esp_https_ota_finish() switches the boot slot, hash what is
         // in flash and check it against the signature fetched above. On any failure the update is aborted and the
         // running image stays.
-        const relsig::SigOutcome checked =
-            ota_sig_verify(next, static_cast<size_t>(esp_https_ota_get_image_len_read(h)), sig);
+        const int written = esp_https_ota_get_image_len_read(h);   // flash bytes: before abort or finish frees h
+        const relsig::SigOutcome checked = ota_sig_verify(next, static_cast<size_t>(written), sig);
         if (relsig::ota_decide(checked) == relsig::OtaStep::Abort) {
             esp_https_ota_abort(h);
-            sig_refused(checked, total);
-            scrap_written_image(next);
+            sig_refused(relsig::sig_outcome_text(checked), total);
+            if (wrote) scrap_written_image(next);
             return;
         }
 #endif
@@ -408,7 +419,7 @@ void run(const char* url) {
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "update failed: %s", esp_err_to_name(ret));
         event("ota.complete", true, false, 0, total, esp_err_to_name(ret));
-        if (written > 0) scrap_written_image(next);
+        if (wrote) scrap_written_image(next);
         return;
     }
     ESP_LOGI(TAG, "update written -- rebooting in 2 s");

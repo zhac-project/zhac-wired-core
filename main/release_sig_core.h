@@ -94,7 +94,7 @@ inline const char* sig_outcome_text(SigOutcome o) {
         case SigOutcome::Missing: return "signature missing";       // HTTP 404 / 410 on the .sig
         case SigOutcome::Unreadable: return "signature unreadable"; // too big, too slow, not a DER signature
         case SigOutcome::NoKey: return "signature does not match a release key";
-        case SigOutcome::CheckFailed: break;                        // the hash or a read failed
+        case SigOutcome::CheckFailed: break;                        // the hash, a read or the crypto library failed
     }
     return "signature check failed";
 }
