@@ -159,11 +159,11 @@ fixed strings, and `status` carries `pair_button` (true when the board has the b
 Both answer only the hub's own page (a foreign `Origin` or a Host that is not the hub's gets 403 `cross_site`), count
 toward the same per-peer lockout as sign-in (429 `too_many_attempts`, `Retry-After: 60`), and are LAN only: the remote
 link does not relay them. The hub logs the request and the approval with the peer's address; it never logs the token or
-the request id.
+the request id. Every answer carries `Cache-Control: no-store`.
 
 | Call | Answer |
 |---|---|
-| `POST /api/auth/pair`, `Content-Type: application/json`, body `{}` | `200 {"request_id":"<32 hex>","expires_in":60}`: a request is open for 60 s. `200 {"ok":true,"auth":false}`: sign-in is off, nothing to pair. `501 {"error":"no_button"}`: this board has no pairing button. `409 {"error":"pair_busy"}`: a request (or an approval nobody collected yet) is open; this counts as a failure toward the lockout. |
+| `POST /api/auth/pair`, `Content-Type: application/json`, body `{}` | `200 {"request_id":"<32 hex>","expires_in":60}`: a request is open for 60 s. `200 {"ok":true,"auth":false}`: sign-in is off, nothing to pair. `501 {"error":"no_button"}`: this board has no pairing button. `409 {"error":"pair_busy"}`: a request (or an approval nobody collected yet) is open, for this client or any other; this counts as a failure toward the lockout. `500 {"error":"button_failed"}`: the button's pin or timer would not start; no request is left open. |
 | `GET /api/auth/pair/<request_id>` | `200 {"status":"pending"}` until the owner holds the button; `200 {"status":"expired"}` after 60 s without a hold; `200 {"status":"approved","token":"<API token>"}` once, to the address that asked, after the owner held the button 3 to 10 seconds inside the minute. Then, and for any other id or address, `404 {"error":"unknown_request"}` (a failure toward the lockout). An approval nobody collects within 60 s lapses (`expired`). |
 
 The hold must start after the request and be released inside the window; a button already down when the request

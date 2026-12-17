@@ -123,7 +123,7 @@ contents become the release-tag annotation at `just release`.
   - Both routes answer only the hub's own page and share the sign-in lockout; a second ask while one is open, a wrong
     or foreign id and a wrong address count as failures. The token goes only to the address that asked, once, and the
     token and the request id are never logged. A button already down when the request arrives, a hold under 3 or over
-    10 seconds, or one that ends after the minute approves nothing. `GET /api/status` says `pair_button`.
+    10 seconds, or one that ends after the minute approves nothing. Answers are never cached. A button whose pin or timer will not start answers 500 and leaves no request open. `GET /api/status` says `pair_button`.
 - **Find my hub**: the new command `hub.identify` plays a short beep sequence on the hub's speaker and blinks the status
   LED white for eight seconds. The S31 board has both, the P4 boards only the speaker; a muted speaker is respected, and a
   board with neither answers with an error. `GET /api/status` (signed in) reports `identify`. Not tested on hardware yet.

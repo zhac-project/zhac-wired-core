@@ -7,4 +7,5 @@
 #pragma once
 
 bool pair_button_present();        // the board has a pairing button
-void pair_button_watch(bool on);   // on: start sampling and blink; off (or when the request ends): stop
+// on: start sampling and blink, false when the pin or the timer would not start; off (or when the request ends): stop.
+bool pair_button_watch(bool on);

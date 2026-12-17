@@ -16,6 +16,7 @@
 #include <arpa/inet.h>
 #include <cstdarg>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -29,7 +30,8 @@ static uint32_t    g_setup_left = 0;               // the first-claim window
 static std::string g_serial;                       // what auth.cpp printed on the console
 static std::string g_log;                          // every ESP_LOG line, "<level> <tag>: <text>"
 static bool        g_button = true;                // pair_button_present(): the board has a button
-static int         g_watch_on = 0, g_watch_off = 0;   // pair_button_watch calls
+static int         g_watch_on = 0, g_watch_off = 0, g_watch_failed = 0;   // pair_button_watch calls
+static bool        g_watch_fail = false;           // the pin or its timer will not start
 static size_t      g_last_fill_len = 0;
 
 int64_t esp_timer_get_time() { return g_now_us; }
@@ -47,16 +49,34 @@ void host_log(const char* level, const char* tag, const char* fmt, ...) {
     g_log += std::string(level) + " " + tag + ": " + buf + "\n";
 }
 bool pair_button_present() { return g_button; }
-void pair_button_watch(bool on) { (on ? g_watch_on : g_watch_off)++; }
+bool pair_button_watch(bool on) {
+    if (on && g_watch_fail) { g_watch_failed++; return false; }
+    (on ? g_watch_on : g_watch_off)++;
+    return true;
+}
 void esp_fill_random(void* buf, size_t len) {
-    static uint8_t n = 0;
+    static uint64_t x = 88172645463325252ull;   // xorshift64: a counter byte would repeat every 16 draws
     g_last_fill_len = len;
-    for (size_t i = 0; i < len; i++) static_cast<uint8_t*>(buf)[i] = n++;
+    for (size_t i = 0; i < len; i++) {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        static_cast<uint8_t*>(buf)[i] = static_cast<uint8_t>(x >> 32);
+    }
     g_last_fill_entropy = g_entropy_on;
 }
-SemaphoreHandle_t xSemaphoreCreateMutex() { static int m; return &m; }
+// Mutexes that are told apart (auth_init makes the lockout's first, the pairing slot's second), and a hook that
+// runs when one is given back: a test uses it to put another task's step in at exactly that point.
+static std::vector<SemaphoreHandle_t> g_mutexes;
+static std::function<void(SemaphoreHandle_t)> g_on_give;
+SemaphoreHandle_t xSemaphoreCreateMutex() {
+    static int m[8];
+    g_mutexes.push_back(&m[g_mutexes.size() % 8]);
+    return g_mutexes.back();
+}
 int xSemaphoreTake(SemaphoreHandle_t, int) { return pdTRUE; }
-int xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
+int xSemaphoreGive(SemaphoreHandle_t h) {
+    if (g_on_give) { auto f = g_on_give; f(h); }
+    return pdTRUE;
+}
 
 esp_err_t nvs_open(const char*, nvs_open_mode_t, nvs_handle_t* out) { *out = 1; return ESP_OK; }
 esp_err_t nvs_get_u8(nvs_handle_t, const char* k, uint8_t* out) {
@@ -558,6 +578,62 @@ int main() {
         auth_set_enabled(true);
         expect("  and so does turning sign-in off", get(kPoll + id8, 81) == "404 Not Found");
         g_now_us += 61 * 1000000LL;
+    }
+
+    // Fix round 1. M5: the answers are not cached (the poll carries the token, the ask the id).
+    g_now_us += 61 * 1000000LL;
+    {
+        auto no_store = [] { return g_resp_hdr["Cache-Control"] == "no-store" && g_resp_hdr_dups == 0; };
+        const std::string idc = open_request(82);
+        expect("pair: the ask is answered with Cache-Control: no-store, once", g_status == "200 OK" && no_store() && sec());
+        get(kPoll + idc, 82);
+        expect("  so is a pending poll", g_resp == "{\"status\":\"pending\"}" && no_store() && sec());
+        hold(4000);
+        get(kPoll + idc, 82);
+        expect("  the approved one with the token", resp_token() == current_token() && no_store() && sec());
+        get(kPoll + idc, 82);
+        expect("  and a refusal", g_status == "404 Not Found" && no_store() && sec());
+        post("/api/auth/pair", 82, "{}", "text/plain");
+        expect("  and a refused ask", g_status == "415 Unsupported Media Type" && no_store());
+    }
+
+    // M2: a rotation that lands right after the pickup's read of the token (the other task takes the lock the
+    // moment the poll gives it back) cannot change what that pickup was answered with: the approval and the token
+    // it was made under stay together, and nothing after it gets the new one.
+    g_now_us += 61 * 1000000LL;
+    {
+        const std::string idr = open_request(83);
+        hold(4000);
+        const std::string under = current_token();
+        char rotated[33] = {};
+        g_on_give = [&](SemaphoreHandle_t h) {
+            if (h != g_mutexes[1]) return;               // the pairing slot's lock, not the lockout's
+            g_on_give = nullptr;
+            auth_rotate_token(rotated, sizeof(rotated)); // the relay's system.token.rotate, in between
+        };
+        get(kPoll + idr, 83);
+        g_on_give = nullptr;
+        tokens.push_back(rotated);
+        expect("pair_pickup_vs_rotation: the rotation did run right after the pickup", rotated[0] && current_token() == rotated);
+        expect("  the pickup holds the token it was approved under, whole", g_status == "200 OK" && resp_token() == under);
+        expect("  the old token no longer signs in and the new one never went out",
+               !auth_check_token(under.c_str(), 83) && g_resp.find(rotated) == std::string::npos);
+        expect("  nobody can collect it twice", get(kPoll + idr, 83) == "404 Not Found");
+    }
+
+    // M8: a button that cannot be read leaves no request behind and says so.
+    g_now_us += 61 * 1000000LL;
+    {
+        g_watch_fail = true;
+        const int failed = g_watch_failed;
+        const std::string idf = [&] { post("/api/auth/pair", 84, "{}"); return rid(); }();
+        expect("pair: a button that will not start answers 500 button_failed, with no request id",
+               g_status == "500 Internal Server Error" && g_resp == "{\"error\":\"button_failed\"}" && idf.empty() &&
+               g_watch_failed == failed + 1);
+        g_watch_fail = false;
+        const std::string idg = open_request(84);
+        expect("  and the slot was released: the next ask works at once", hex32(idg) && g_status == "200 OK");
+        expect("  a poll of the lost ask finds nothing", get(kPoll + "0123456789abcdef0123456789abcdef", 84) == "404 Not Found");
     }
 
     // pair_logs_never_hold_the_token_or_id

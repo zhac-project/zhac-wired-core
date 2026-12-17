@@ -31,7 +31,7 @@ constexpr uint32_t kAttentionMs = 250;  // white: 250 ms on, 250 ms off
 led_strip_handle_t s_strip = nullptr;
 esp_timer_handle_t s_tick  = nullptr;
 volatile uint32_t  s_flash_until_ms = 0;   // written on the pump task, read on the timer task
-volatile uint32_t  s_attention_until_ms = 0;   // 0 = none; written by whoever asks, read on the timer task
+volatile uint32_t  s_attention_until_ms = 0;   // 0 = none; written by whoever asks, read and cleared on the timer task
 uint32_t           s_ticks = 0;
 uint8_t            s_cur[3] = {0, 0, 0};
 
@@ -48,11 +48,17 @@ void show(uint8_t r, uint8_t g, uint8_t b) {
 
 void on_tick(void*) {
     s_ticks++;
-    const uint32_t until = s_attention_until_ms;
-    if (until != 0 && static_cast<int32_t>(until - now_ms()) > 0) {
-        const uint8_t w = ((now_ms() / kAttentionMs) & 1) ? 0 : kLevel;
-        show(w, w, w);
-        return;
+    uint32_t until = s_attention_until_ms;
+    if (until != 0) {
+        const uint32_t now = now_ms();
+        if (static_cast<int32_t>(until - now) > 0) {
+            const uint8_t w = ((now / kAttentionMs) & 1) ? 0 : kLevel;
+            show(w, w, w);
+            return;
+        }
+        // Over: clear it, so the signed difference cannot read as "in the future" again after 24.8 days. Only if
+        // nobody asked again in the meantime.
+        __atomic_compare_exchange_n(&s_attention_until_ms, &until, 0u, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
     }
     if (static_cast<int32_t>(s_flash_until_ms - now_ms()) > 0) { show(0, 0, kLevel); return; }
     bool open = false;

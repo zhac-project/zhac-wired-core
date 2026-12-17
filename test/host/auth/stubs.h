@@ -80,7 +80,7 @@ void ws_server_close_unauthed();
 
 // pair_button.h: the BOOT-button reader (its timer and GPIO live in the firmware; the harness drives auth_pair_tick).
 bool pair_button_present();
-void pair_button_watch(bool on);
+bool pair_button_watch(bool on);
 
 const char* net_discovery_hostname();
 

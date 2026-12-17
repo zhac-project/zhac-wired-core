@@ -433,6 +433,7 @@ constexpr char kPairPrefix[] = "/api/auth/pair/";
 // POST /api/auth/pair {} -> {"request_id":"<32 hex>","expires_in":60}
 esp_err_t handle_pair_start(httpd_req_t* req) {
     sec_headers(req);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");   // a request id is not for a cache
     if (!auth_request_from_hub_page(req)) return auth_reply_cross_site(req);
     const uint32_t peer = peer_ipv4(req);
     if (locked(peer)) return reply_locked(req);
@@ -451,7 +452,10 @@ esp_err_t handle_pair_start(httpd_req_t* req) {
         record_failure(peer);
         return reply(req, "409 Conflict", "{\"error\":\"pair_busy\"}");
     }
-    pair_button_watch(true);
+    if (!pair_button_watch(true)) {   // the pin or its timer would not start: nobody could press anything
+        pair_clear();
+        return reply(req, "500 Internal Server Error", "{\"error\":\"button_failed\"}");
+    }
     char ip[48];
     peer_text(req, ip, sizeof(ip));
     ESP_LOGW(TAG, "pairing requested from %s: hold the hub button 3-10 s within 60 s", ip);
@@ -464,6 +468,7 @@ esp_err_t handle_pair_start(httpd_req_t* req) {
 // GET /api/auth/pair/<request_id> -> pending | expired | approved with the token, once
 esp_err_t handle_pair_poll(httpd_req_t* req) {
     sec_headers(req);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");   // the answer carries the token
     if (!auth_request_from_hub_page(req)) return auth_reply_cross_site(req);
     const uint32_t peer = peer_ipv4(req);
     if (locked(peer)) return reply_locked(req);
@@ -476,20 +481,24 @@ esp_err_t handle_pair_poll(httpd_req_t* req) {
         for (int i = 0; ok && i < 32; i++) ok = (p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f');
     }
     pair::Poll r = pair::Poll::UNKNOWN;
+    char approved[96] = {};
     if (ok) {
         memcpy(id, p, 32);
         PairGuard g;
         r = pair::poll(s_pair, id, peer, pair_now_ms());
+        // The token is read under the lock that auth_rotate_token holds while it clears the slot and writes
+        // s_token: an approval is answered with the token it was made under, never a half-rotated one.
+        if (r == pair::Poll::APPROVED)
+            snprintf(approved, sizeof(approved), "{\"status\":\"approved\",\"token\":\"%s\"}", s_token);
     }
     switch (r) {
     case pair::Poll::PENDING: return reply(req, nullptr, "{\"status\":\"pending\"}");
     case pair::Poll::EXPIRED: return reply(req, nullptr, "{\"status\":\"expired\"}");
     case pair::Poll::APPROVED: {
-        char ip[48], rsp[96];
+        char ip[48];
         peer_text(req, ip, sizeof(ip));
         ESP_LOGW(TAG, "pairing approved: token handed to %s", ip);
-        snprintf(rsp, sizeof(rsp), "{\"status\":\"approved\",\"token\":\"%s\"}", s_token);
-        return reply(req, nullptr, rsp);
+        return reply(req, nullptr, approved);
     }
     case pair::Poll::UNKNOWN: break;
     }
@@ -576,6 +585,7 @@ bool auth_password_is_set() { return s_pw_set; }
 
 bool auth_set_enabled(bool en) {
     const bool was = s_enabled;
+    if (!en) pair_clear();   // first: nobody is let in by a button press once sign-in is off
     s_enabled = en;
     nvs_handle_t h;
     esp_err_t e = nvs_open("zhac_auth", NVS_READWRITE, &h);
@@ -592,7 +602,6 @@ bool auth_set_enabled(bool en) {
     // signed in may be another site's page (the upgrade filter only runs while
     // sign-in is off), so they go. The owner's signed-in page stays.
     if (!en && was) ws_server_close_unauthed();
-    if (!en) pair_clear();   // nobody is let in by a button press while sign-in is off
     ESP_LOGW(TAG, "API auth %s", en ? "enabled" : "DISABLED -- anyone on the LAN has full access");
     if (e != ESP_OK) ESP_LOGE(TAG, "sign-in %s not saved: a restart brings the saved setting back", en ? "on" : "off");
     return e == ESP_OK;
@@ -609,13 +618,18 @@ bool auth_rotate_token(char* out, size_t cap) {
     char fresh[33];
     new_token(fresh);
     if (!persist_token(fresh)) return false;
-    memcpy(s_token, fresh, sizeof(fresh));
+    {
+        // One step under the pairing lock: the slot is emptied before the new token exists, so a pickup in
+        // flight cannot be handed the new one (it holds this lock while it reads s_token).
+        PairGuard g;
+        s_pair = pair::Req{};
+        memcpy(s_token, fresh, sizeof(fresh));
+    }
     if (s_enabled) {
         ws_server_set_api_token(s_token);
         ws_server_fd_deauth_all();   // sessions on the old token must re-auth
     }
     memcpy(out, fresh, sizeof(fresh));
-    pair_clear();   // an approval made before is not handed the new token
     ESP_LOGW(TAG, "API token rotated");
     return true;
 }

@@ -50,40 +50,49 @@ void on_sample(void*) {
     xSemaphoreGive(lock());
 }
 
-void start_locked() {
+// False when the pin or the timer would not start: the caller must not leave a request nobody can answer.
+bool start_locked() {
     if (!s_timer) {
         gpio_config_t io = {};
         io.pin_bit_mask = 1ULL << CONFIG_ZHAC_PAIR_BUTTON_GPIO;
         io.mode = GPIO_MODE_INPUT;
         io.pull_up_en = GPIO_PULLUP_ENABLE;   // the button pulls it low
-        gpio_config(&io);
+        if (gpio_config(&io) != ESP_OK) {
+            ESP_LOGE(TAG, "GPIO %d would not take the button setting", CONFIG_ZHAC_PAIR_BUTTON_GPIO);
+            return false;
+        }
         const esp_timer_create_args_t args = { .callback = on_sample, .arg = nullptr,
                                                .dispatch_method = ESP_TIMER_TASK, .name = "pair_button",
                                                .skip_unhandled_events = true };
         if (esp_timer_create(&args, &s_timer) != ESP_OK) {
             ESP_LOGE(TAG, "no timer: the button cannot be read");
             s_timer = nullptr;
-            return;
+            return false;
         }
     }
     if (!s_running) {
-        if (esp_timer_start_periodic(s_timer, kSampleUs) != ESP_OK) return;
+        if (esp_timer_start_periodic(s_timer, kSampleUs) != ESP_OK) {
+            ESP_LOGE(TAG, "the button timer would not start");
+            return false;
+        }
         s_running = true;
     }
     status_led_attention(kBlinkMs);   // a new request while the last one's timer still runs: a fresh minute
+    return true;
 }
 
 }  // namespace
 
 bool pair_button_present() { return true; }
 
-void pair_button_watch(bool on) {
+bool pair_button_watch(bool on) {
     xSemaphoreTake(lock(), portMAX_DELAY);
-    if (on) start_locked(); else stop_locked();
+    const bool ok = on ? start_locked() : (stop_locked(), true);
     xSemaphoreGive(lock());
+    return ok;
 }
 
 #else
 bool pair_button_present() { return false; }
-void pair_button_watch(bool) {}
+bool pair_button_watch(bool) { return false; }
 #endif
