@@ -495,19 +495,20 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
     if (ieee == 0) {
         // Frame from a device not in the pool: nothing to match a definition
         // against yet. Record it so /api/diagnostics/unhandled shows it rather
-        // than it vanishing. ZCL byte 0 is frame control (bit0 = cluster
-        // specific); the attr/cmd id sits after the 1-byte TSN.
-        const bool cluster_specific = ind->asdu && ind->asdu_length >= 1 && (ind->asdu[0] & 0x01) != 0;
-        const uint16_t attr_or_cmd = (ind->asdu && ind->asdu_length >= 3) ? ind->asdu[2] : 0;
-        zb_diag_record_unhandled(ind->cluster_id, attr_or_cmd, cluster_specific, 0);
+        // than it vanishing. The raw frame goes in: zb_diag_frame_id parses its
+        // header (a manufacturer-specific one is 5 bytes) and files it under its
+        // real attribute or command id.
+        const size_t zcl_len = ind->asdu ? ind->asdu_length : 0;
+        zb_diag_record_unhandled(ind->cluster_id, ind->asdu, zcl_len, 0);
         // Say so, rate-limited: a device that talks but is not in the pool was
         // invisible in the log, which reads exactly like a device that is silent.
         static int64_t s_unknown_log_us = 0;
         const int64_t now_us = esp_timer_get_time();
         if (now_us - s_unknown_log_us > 10 * 1000000LL) {
             s_unknown_log_us = now_us;
-            ESP_LOGI(TAG, "frame from a source not in the pool: nwk 0x%04x cluster 0x%04x %s 0x%02x",
-                     nwk, ind->cluster_id, cluster_specific ? "cmd" : "attr", attr_or_cmd);
+            const ZbFrameId fid = zb_diag_frame_id(ind->asdu, zcl_len);
+            ESP_LOGI(TAG, "frame from a source not in the pool: nwk 0x%04x cluster 0x%04x %s 0x%04x",
+                     nwk, ind->cluster_id, fid.is_cmd ? "cmd" : "attr", fid.id);
         }
         return false;
     }
@@ -561,11 +562,7 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
         ind->cluster_id, ind->src_endpoint, lqi,
         ind->asdu, ind->asdu_length);
 
-    if (!decoded) {
-        const bool cluster_specific = ind->asdu && ind->asdu_length >= 1 && (ind->asdu[0] & 0x01) != 0;
-        const uint16_t attr_or_cmd = (ind->asdu && ind->asdu_length >= 3) ? ind->asdu[2] : 0;
-        zb_diag_record_unhandled(ind->cluster_id, attr_or_cmd, cluster_specific, ieee);
-    }
+    if (!decoded) zb_diag_record_unhandled(ind->cluster_id, ind->asdu, ind->asdu ? ind->asdu_length : 0, ieee);
 
     // The decoder found a definition for this device, so its identity is
     // complete and supported whatever the pool says. A pool entry can lag
@@ -1052,6 +1049,9 @@ uint16_t esp_zigbee_backend_forget_all_devices(void) {
         // starve the idle task into the task watchdog.
         if ((n + 1) % 16 == 0) vTaskDelay(1);
     }
+    // These devices never went through device_cmd_remove, which drops a device's log of unhandled frames: clear the
+    // logs (and the ring) once, so a device that joins again under the same IEEE does not inherit its old entries.
+    zb_diag_reset();
     return n;
 }
 

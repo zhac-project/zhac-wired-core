@@ -21,7 +21,7 @@ cp "$H/esp_heap_caps.h" "$H/slice_tu.cpp" "$H/harness.cpp" "$W/"
 
 WSB=${WS_SRC:-$R/ws_bridge.cpp}
 : > "$W/ws_slice.inc"
-for f in send_err parse_ieee cmd_device_get on_zcl_attr; do
+for f in send_err parse_ieee support_fields cmd_device_get on_zcl_attr; do
     sed -n "/^static [a-z_0-9]* $f(.*{\$/,/^}/p" "$WSB" > "$W/$f.part"
     test "$(wc -l < "$W/$f.part")" -gt 4          # the slice found the whole function
     test "$(grep -c '^}' "$W/$f.part")" -eq 1     # and only that function

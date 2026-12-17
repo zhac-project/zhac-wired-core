@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <ArduinoJson.h>
@@ -14,6 +15,7 @@
 #include "device_shadow.h"
 #include "device_timer.h"
 #include "zhc_adapter.h"
+#include "zigbee_diagnostics.h"
 #include "zigbee_pool.h"
 
 void h_device_get(int fd, uint32_t id, JsonDocument& doc);
@@ -35,8 +37,10 @@ void ws_server_reply(int, const char* buf, size_t len) { g_replies.emplace_back(
 // The pool: one device.
 static const uint64_t kIeee = 0x00158D0007A1B2C3ULL;
 static ZapDevice g_dev{};
-void zigbee_pool_lock() {}
-void zigbee_pool_unlock() {}
+// The pool lock counts its depth: the support classifier must run with it released (its synth may refill from the pool).
+static int g_lock_depth = 0;
+void zigbee_pool_lock() { g_lock_depth++; }
+void zigbee_pool_unlock() { g_lock_depth--; }
 ZapDevice* pool_find_by_ieee(uint64_t ieee) { return ieee == kIeee ? &g_dev : nullptr; }
 
 // The shadow: g_attrs, handed out as device_shadow_copy_attrs does (a buffer the caller frees with free()).
@@ -100,6 +104,31 @@ char* zhac_adapter_exposes_json(uint64_t, const char*, const char*, size_t* len)
     return p;
 }
 size_t device_timer_gangs(uint64_t, char (*)[ATTR_KEY_MAX], size_t, bool*) { return 0; }
+
+// R4: the support classifier, the application version the hub kept and the device's own log of unhandled frames.
+static zhac_support_t                 g_support = ZHAC_SUPPORT_DEFINITION;
+static std::vector<zhac_support_gap_t> g_gaps;
+static int                            g_app_version = -1;
+static std::vector<ZbDevUnhandled>    g_unhandled;
+static int      g_support_calls = 0, g_support_depth = -1, g_log_calls = 0, g_log_depth = -1;
+static uint64_t g_support_ieee = 0, g_log_ieee = 0;
+zhac_support_t zhac_adapter_support(const ZapDevice* dev, zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX], size_t* n) {
+    g_support_calls++;
+    g_support_depth = g_lock_depth;
+    g_support_ieee  = dev->ieee_addr;
+    *n = std::min<size_t>(g_gaps.size(), ZHAC_SUPPORT_GAPS_MAX);
+    for (size_t i = 0; i < *n; i++) gaps[i] = g_gaps[i];
+    return g_support;
+}
+int zhac_adapter_app_version(uint64_t) { return g_app_version; }
+uint16_t zb_diag_device_snapshot(uint64_t ieee, ZbDevUnhandled* out, uint16_t max) {
+    g_log_calls++;
+    g_log_depth = g_lock_depth;
+    g_log_ieee  = ieee;
+    const uint16_t n = static_cast<uint16_t>(std::min<size_t>(g_unhandled.size(), max));
+    for (uint16_t i = 0; i < n; i++) out[i] = g_unhandled[i];
+    return n;
+}
 
 static std::string key_of(int i) {   // 47 characters, all different
     char k[ATTR_KEY_MAX];
@@ -260,6 +289,212 @@ int main() {
         CHECK(g_label_ieee == kIeee, "the label lookup gets the device's ieee");
         g_label_model.clear();
         g_label_vendor.clear();
+        g_attrs = keep;
+    }
+
+    // R4: support status. The classifier and the device log are fakes (above); what is checked is the document.
+    {
+        const std::vector<ShadowAttr> keep = g_attrs;
+        auto attr = [](const char* key, const char* str = "x") {
+            ShadowAttr a{};
+            std::snprintf(a.key, sizeof(a.key), "%s", key);
+            a.val_type = VAL_STR;
+            std::snprintf(a.str_val, sizeof(a.str_val), "%s", str);
+            return a;
+        };
+        auto gap = [](uint8_t reason, uint8_t ep = 0, uint16_t cluster = 0, uint16_t count = 0) {
+            zhac_support_gap_t g{};
+            g.reason = reason; g.ep = ep; g.cluster = cluster; g.count = count;
+            return g;
+        };
+        auto out_gap = [](uint8_t ep, std::initializer_list<uint16_t> ids) {
+            zhac_support_gap_t g{};
+            g.reason = ZHAC_GAP_OUTPUT_CLUSTERS; g.ep = ep;
+            for (uint16_t c : ids) g.clusters[g.count++] = c;
+            return g;
+        };
+        auto entry = [](uint16_t cluster, uint16_t count, bool is_cmd, bool has_id, uint16_t id, bool has_mfr, uint16_t mfr) {
+            ZbDevUnhandled u{};
+            u.cluster_id = cluster; u.count = count;
+            u.f.is_cmd = is_cmd; u.f.has_id = has_id; u.f.id = id; u.f.has_mfr = has_mfr; u.f.mfr = mfr;
+            return u;
+        };
+        auto json_of = [](JsonVariantConst v) { std::string o; serializeJson(v, o); return o; };
+        // Back to one plain device with no shadow keys.
+        auto plain = [&] {
+            g_attrs.clear();
+            g_dev.protocol = PROTO_ZIGBEE;
+            g_dev.endpoint_count = 0;
+            g_dev.interview_state = 0;
+            std::memset(g_dev.clusters, 0, sizeof(g_dev.clusters));
+            std::memset(g_dev.clusters_out, 0, sizeof(g_dev.clusters_out));
+            g_support = ZHAC_SUPPORT_DEFINITION;
+            g_gaps.clear();
+            g_unhandled.clear();
+            g_app_version = -1;
+            g_support_calls = g_log_calls = 0;
+            g_support_depth = g_log_depth = -1;
+            g_support_ieee = g_log_ieee = 0;
+        };
+
+        // support_fields_mapped: the classifier's gaps in its order, then the Tuya datapoints, then the device's log.
+        plain();
+        g_support = ZHAC_SUPPORT_GENERIC_PARTIAL;
+        g_gaps = {gap(ZHAC_GAP_UNMAPPED_CLUSTER, 1, 0x0702), out_gap(1, {6, 8}), gap(ZHAC_GAP_SYNTH_LIMIT, 2, 6),
+                  gap(ZHAC_GAP_MORE, 0, 0, 80)};
+        for (const char* k : {"dp_101", "dp_7", "dp_256", "dp_1_l1", "dp_x", "state"}) g_attrs.push_back(attr(k));
+        g_unhandled = {entry(0xFC11, 12, false, true, 0x00F7, true, 0x115F), entry(0x0006, 1, true, false, 0, false, 0)};
+        g_app_version = 70;
+        g_dev.interview_state = static_cast<uint8_t>(InterviewState::IDENTITY_READY);
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            JsonVariantConst D = d["data"];
+            CHECK(parsed && D["support"] == "generic_partial", "support: the classifier's level by name");
+            CHECK(parsed && D["support_gaps"].is<JsonArrayConst>() && D["support_gaps"].size() == 7,
+                  "support_gaps: the classifier's four, the datapoints and the log's two");
+            if (parsed && D["support_gaps"].size() == 7) {
+                const char* want[7] = {
+                    R"({"reason":"unmapped_cluster","ep":1,"cluster":1794})",
+                    R"({"reason":"output_clusters","ep":1,"clusters":[6,8]})",
+                    R"({"reason":"synth_limit","ep":2,"cluster":6})",
+                    R"({"reason":"more","count":80})",
+                    R"({"reason":"tuya_dp","dps":[7,101]})",
+                    R"({"reason":"unhandled","cluster":64529,"kind":"attr","id":247,"mfr":4447,"count":12})",
+                    R"({"reason":"unhandled","cluster":6,"kind":"cmd","count":1})"};
+                for (int i = 0; i < 7; i++) CHECK(json_of(D["support_gaps"][i]) == want[i], want[i]);
+            }
+            CHECK(parsed && D["interview"] == "identity_ready", "interview: the state by name");
+            CHECK(parsed && D["app_version"] == 70, "app_version: the kept one");
+            CHECK(g_support_ieee == kIeee && g_log_ieee == kIeee, "the classifier and the log are asked for this device");
+        }
+        g_app_version = -1;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["app_version"].isNull() && d["data"]["support"] == "generic_partial",
+                  "no kept application version: app_version left out");
+        }
+
+        // The five interview states, and one out of range.
+        {
+            const char* names[5] = {"none", "topology_ready", "identity_pending", "identity_ready", "failed"};
+            for (uint8_t st = 0; st < 6; st++) {
+                g_dev.interview_state = st == 5 ? 9 : st;
+                JsonDocument d;
+                const bool parsed = !deserializeJson(d, get());
+                if (st < 5) CHECK(parsed && d["data"]["interview"] == names[st], names[st]);
+                else CHECK(parsed && d["data"]["interview"].isNull(), "an interview state out of range: left out");
+            }
+        }
+
+        // An identity that is not ready: the one gap with only its reason.
+        plain();
+        g_support = ZHAC_SUPPORT_UNKNOWN;
+        g_gaps = {gap(ZHAC_GAP_INTERVIEW_INCOMPLETE)};
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["support"] == "unknown" &&
+                      json_of(d["data"]["support_gaps"]) == R"([{"reason":"interview_incomplete"}])",
+                  "unknown: the interview_incomplete gap, reason only");
+        }
+
+        // clusters_out_rows: rows parallel to eps / clusters.
+        plain();
+        g_dev.endpoint_count = 2;
+        g_dev.endpoints[0] = 1;
+        g_dev.endpoints[1] = 2;
+        g_dev.clusters[0][0] = 0x0006;
+        g_dev.clusters_out[0][0] = 0x0019;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && json_of(d["data"]["clusters_out"]) == "[[25],[]]", "clusters_out: [[25],[]] for out {0x19} and none");
+            CHECK(parsed && json_of(d["data"]["clusters"]) == "[[6],[]]", "  clusters unchanged");
+        }
+
+        // local_device_has_no_support: the hub's own devices have no definition.
+        plain();
+        g_dev.protocol = PROTO_LOCAL;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["local"] == true && d["data"]["support"].isNull() &&
+                      d["data"]["support_gaps"].isNull() && d["data"]["interview"].isNull() && d["data"]["app_version"].isNull(),
+                  "a hub-local device: no support, support_gaps, interview or app_version");
+            CHECK(g_support_calls == 0 && g_log_calls == 0, "  and the classifier and the log were not asked");
+            CHECK(parsed && d["data"]["secret_keys"].is<JsonArrayConst>() && d["data"]["clusters_out"].is<JsonArrayConst>(),
+                  "  secret_keys and clusters_out still sent");
+        }
+
+        // support_runs_outside_the_pool_lock; and the lock is balanced.
+        plain();
+        g_support = ZHAC_SUPPORT_GENERIC_COMPLETE;
+        (void)get();
+        CHECK(g_support_calls == 1 && g_support_depth == 0, "the classifier runs with the pool lock released");
+        CHECK(g_log_calls == 1 && g_log_depth == 0, "  and so does the device log's read");
+        CHECK(g_lock_depth == 0, "  the pool lock is balanced after the reply");
+
+        // secret_keys_named: the key is copied, not kept by pointer into the shadow copy freed before the reply is
+        // written (ASan reads the freed buffer if it is).
+        plain();
+        g_attrs.push_back(attr("pin_code_l1", "1234"));
+        g_attrs.push_back(attr("state", "ON"));
+        g_attrs.push_back(attr("action_code", "9"));
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && json_of(d["data"]["secret_keys"]) == R"(["pin_code_l1","action_code"])",
+                  "secret_keys names the keys that zcl_attr_key_is_secret flags");
+            CHECK(parsed && json_of(d["data"]["support_gaps"]) == "[]", "  no datapoints, no log: support_gaps empty, no tuya_dp");
+        }
+        plain();
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && json_of(d["data"]["secret_keys"]) == "[]", "no secret key: secret_keys is []");
+        }
+
+        // worst_case_device_reply_whole: 8 endpoints of 12 + 12 clusters, 17 gaps, 8 log entries with mfr, 64 raw
+        // datapoints among the 320 keys; sized by measureJson, never cut.
+        plain();
+        g_attrs = keep;
+        for (int i = 0; i < 64; i++) std::snprintf(g_attrs[i].key, sizeof(g_attrs[i].key), "dp_%d", i);
+        g_dev.endpoint_count = 8;
+        for (int e = 0; e < 8; e++) {
+            g_dev.endpoints[e] = static_cast<uint8_t>(e + 1);
+            for (int c = 0; c < ZAP_CLUSTERS_PER_EP; c++) {
+                g_dev.clusters[e][c]     = static_cast<uint16_t>(0x0100 + e * 16 + c);
+                g_dev.clusters_out[e][c] = static_cast<uint16_t>(0x0200 + e * 16 + c);
+            }
+        }
+        g_support = ZHAC_SUPPORT_GENERIC_PARTIAL;
+        for (int i = 0; i < 16; i++)
+            g_gaps.push_back(out_gap(static_cast<uint8_t>(i % 8 + 1), {0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205, 0x0206,
+                                                                       0x0207, 0x0208, 0x0209, 0x020A, 0x020B}));
+        g_gaps.push_back(gap(ZHAC_GAP_MORE, 0, 0, 9));
+        for (int i = 0; i < 8; i++)
+            g_unhandled.push_back(entry(static_cast<uint16_t>(0xFC00 + i), 65535, i & 1, true, static_cast<uint16_t>(0xFF00 + i), true, 0x115F));
+        g_app_version = 255;
+        g_dev.interview_state = static_cast<uint8_t>(InterviewState::IDENTITY_READY);
+        {
+            const std::string r = get();
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, r);
+            CHECK(parsed && d["id"] == 42 && d["ok"] == true, "worst case: the reply is whole JSON");
+            CHECK(parsed && d["data"]["support_gaps"].size() == 26, "  26 gaps: 17 static, the datapoints, 8 logged");
+            CHECK(parsed && d["data"]["clusters_out"].size() == 8 && d["data"]["clusters_out"][7].size() == 12,
+                  "  clusters_out: 8 rows of 12");
+            CHECK(parsed && d["data"]["clusters"].size() == 8 && d["data"]["clusters"][7].size() == 12, "  clusters: 8 rows of 12");
+            CHECK(parsed && d["data"]["attrs"].size() == DEVICE_SHADOW_ATTR_MAX, "  attrs: all 320 keys");
+            CHECK(parsed && d["data"]["support_gaps"][16]["reason"] == "more" &&
+                      d["data"]["support_gaps"][17]["reason"] == "tuya_dp" && d["data"]["support_gaps"][17]["dps"].size() == 64 &&
+                      d["data"]["support_gaps"][25]["id"] == 0xFF07,
+                  "  the order holds at the limit: 17 static, tuya_dp with 64 ids, the log's last");
+            std::printf("device.get of the worst-case device: %zu bytes\n", r.size());
+        }
+        plain();
         g_attrs = keep;
     }
 

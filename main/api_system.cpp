@@ -185,7 +185,7 @@ void system_diagnostics_fill(JsonObject out) {
         JsonObject o = arr.add<JsonObject>();
         o["cluster"] = fr[i].cluster_id;
         o["id"]      = fr[i].attr_or_cmd_id;
-        o["cs"]      = fr[i].cluster_specific;
+        o["cs"]      = fr[i].is_cmd != 0;   // true = a command, false = an attribute (a bool, as before)
         o["count"]   = fr[i].count;
         o["age_s"]   = now > fr[i].last_seen_s ? now - fr[i].last_seen_s : 0;
         char ib[19];
