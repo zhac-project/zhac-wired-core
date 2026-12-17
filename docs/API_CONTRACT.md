@@ -1,0 +1,151 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# The hub's API contract
+
+The hub offers three things to outside clients: REST routes, WebSocket (WS) commands, and pushes (events the hub sends
+without being asked). This page says how the hub names its API version, what `api/api.json` and `api/schemas.json`
+list, when to change the version, and what CI checks. The contract covers the hub's HTTP and WebSocket API. It does not
+cover MQTT.
+
+## 1. The version
+
+The version is a string `"MAJOR.MINOR"`, defined once in `main/api_version.h` (`ZHAC_API_VERSION_MAJOR`,
+`ZHAC_API_VERSION_MINOR`). It starts at `"1.0"`.
+
+The hub sends it as `api_version`:
+
+- in `GET /api/status` and in the WS `status` reply, for a signed-in caller only (the public status stays minimal);
+- in the `data` of the WS `auth` reply: `{"id":…,"ok":true,"data":{"api_version":"1.0"}}`.
+
+A client that gets no version is talking to a hub from before the contract (v2026121601 or older). It should assume 1.0.
+
+## 2. `api/api.json`
+
+The file is generated from the firmware sources by `tools/api_contract.py` and is committed. It lists:
+
+- **REST routes:** `method`, `path` and `auth`. `auth` is `token` for a route registered through `auth_register_uri` (the
+  sign-in gate) and `public` for one registered with a raw `httpd_register_uri_handler`. `/ws` is `public`: it signs in
+  with its first frame (`auth`).
+- **WS commands:** the `name` of every command `dispatch_envelope` (`main/ws_bridge.cpp`) answers.
+- **Pushes:** the `name` of every event, and its `reach`:
+  - `local`: the browsers on the hub's WebSocket;
+  - `cloud`: only the hub's remote link (`remote_client`);
+  - `both`.
+
+  `reach` is the emitter's audience. It is decided before the remote link's own event allow-list
+  (`kRemoteAllowedEvents` in zhac-components, `remote_allow.cpp`) and before `push_event`'s run-time `to_cloud` flag, so
+  `both` does not promise that the remote link receives the event.
+
+An entry may carry `if`: the text of the build condition around it (`CONFIG_ZHAC_WIFI_HOSTED`, `!CONFIG_X`, `A && B`).
+It is recorded, not evaluated: one file describes every build. Nested conditions are joined with `&&`, and a part that
+has an `||` of its own gets parentheses (`(A || B) && C`). `#ifdef X` is `X`, `#ifndef X` is `!X`, and `#elifdef` and
+`#elifndef` read the same way.
+
+It does not list:
+
+- payload shapes (see `api/schemas.json`);
+- the legacy `{"type":"log"}` frame, a raw broadcast that carries no event name;
+- conditions that CMake sets: the scanner reads every `.c` and `.cpp` file under `main/` and `components/` of this repo
+  and in zhac-components, whether or not a build compiles it. Only `#if` conditions in the source become an `if`.
+
+## 3. When to change the version
+
+| Change | Version |
+|---|---|
+| a route, command or push is added | minor |
+| a new optional field in a reply or push | minor (not checked) |
+| a route, command or push is removed (an alias included) | major |
+| a public route now needs the token | major |
+| a push no longer reaches local clients or the remote link | major |
+
+Compatibility is checked against the last release (section 5): the current major must be higher than the release's
+for a removal, and the current version must be higher for an addition. Going from token to public, or changing an
+`if`, is not checked.
+
+Payload changes are not checked. Removing a field from a reply or a push is a major change too: review it as one.
+
+## 4. How to regenerate
+
+```sh
+python3 tools/api_contract.py --write
+```
+
+It needs zhac-components next to this repo, at the commit `release-manifest.json` pins (or `--components DIR`, the
+`components` directory of that checkout). Commit the file with the change that made it stale. When `api/api.json` has a
+merge conflict, do not edit it by hand: finish the merge of the sources, then rerun `--write`.
+
+## 5. What CI checks
+
+The build workflow has a step, "API contract", on both boards: `python3 tools/api_contract.py --check --compat`.
+
+- `--check`: `api/api.json` equals what the code says (a diff is printed when it does not), and `api/schemas.json` covers
+  its scope and names only real commands and pushes (section 7).
+- `--compat`: the code, not the committed file, against `api/api.json` at the newest tag without a `-` in its name
+  (`git describe --tags --abbrev=0 --exclude '*-*'`; a release candidate is never the baseline). The rules are those of
+  section 3. When there is no such tag, or that tag has no `api/api.json`, the check is skipped with a notice. It runs
+  after `--check` and is not reached when `--check` fails. In a shallow clone there are no tags to find, so the check
+  stops with an error ("shallow clone: fetch tags (fetch-depth 0) to check compatibility") instead of passing.
+
+The host suite `test/host/api_contract` tests the tool on fixture trees and runs the real `--check`.
+
+The release workflow does not run it: its checkout is shallow, so a tag made from a commit that never passed the build
+workflow goes unchecked.
+
+## 6. When the generator fails
+
+The tool fails closed: a registration, a push or a command it meets and cannot attribute is an error that names
+`file:line`, and the error output ends with a line that points here. It can only meet what it reads, and it does not
+read everything:
+
+- only `.c` and `.cpp` files outside `test/` directories are read, so a registration or a push in a header is not seen;
+- an emitter that is reached through a function pointer is not found by its name: the wrapper that callers use needs an
+  entry in `FILE_EMITTERS` (the network map's `emit` is one).
+
+The styles it reads:
+
+- **REST:** an `httpd_uri_t` variable whose `uri` and `method` are string and `HTTP_*` literals (the last value assigned
+  before the call counts, until the end of the variable's block), or are read from the row of a route table
+  (`{"/path", HTTP_GET, handler}`) in a `for (auto& r : table)` loop; and the designated initializer of `/ws`. The call
+  is `auth_register_uri(hd, &u)` or `httpd_register_uri_handler(hd, &u)`.
+- **Commands:** `strcmp(cmd, "name")` lines in `dispatch_envelope`, and the one `for (const char* z : kZigbeeOnly)` guard
+  (every name in it must be dispatched). Inside `dispatch_envelope`, `cmd` may appear only there, as `!cmd` and in its own
+  declaration: `strcmp("x", cmd)`, `strncmp(cmd, ...)`, a copy of `cmd` or a call that gets it is an error.
+- **Pushes:** the first argument of an emitter: a string literal, or a ternary of two.
+
+To teach it a new style, change the tables at the top of `tools/api_contract.py` (and add a case to
+`test/host/api_contract/test_api_contract.py`); do not loosen a rule:
+
+| Table | What it holds |
+|---|---|
+| `REGISTER` | functions that register a handler, and the `auth` they give |
+| `WRAPPERS` | registering functions whose own body is not a route |
+| `EMITTERS` | functions that send a push, and who hears it (`local`, `cloud`, `both`) |
+| `FILE_EMITTERS` | an emitter that exists in one file only (a local wrapper) |
+| `RAW_FRAMES` | raw broadcasts allowed outside an emitter, per file |
+
+The scanner also fails when more routes are registered than `WS_SERVER_MAX_URI_HANDLERS` allows (the httpd handler
+slots), so a new route that does not fit shows up here and not at run time.
+
+## 7. `api/schemas.json`, v1
+
+It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 26 commands, and for the
+`data` of 4 pushes. It is written by hand. The scope is in `tools/api_contract.py` (`SCOPE_COMMANDS`, `SCOPE_PUSHES`):
+
+- the commands and pushes that Home Assistant uses: `auth`, `ping`, `status`, `net.status`, `device.list`,
+  `device.get`, `device.attr.set`, `zigbee.permit_join`; `attr.changed`, `attr.bulk`, `device.added`, `device.removed`;
+- the commands the remote link sends that this hub implements: `group.list`, `rule.*`, `rules.status`, `script.*` and
+  `system.restart`.
+
+A schema lists the required fields and their types; unknown fields stay allowed, so a new field is not a breaking
+change. A command whose reply never carries `data` has no `data` key and a `$comment` that says what it answers.
+
+`--check` verifies that the file is valid JSON, that every key names a command or push in `api/api.json`, that every name
+in the scope has a schema, and that an entry holds nothing but `params`, `data` and `$comment` (a push takes no
+`params`).
+
+**There is no validation yet.** The schemas are checked for coverage, not against real payloads: Python's standard
+library has no validator, and no dependency is added for it. They can drift from the payloads until one exists; a
+client that needs the guarantee should add one.

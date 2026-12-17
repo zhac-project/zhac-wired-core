@@ -85,6 +85,12 @@ jobs:
         working-directory: zhac-wired-core
         run: ./tools/check_sku_invariants.sh
 
+      # api/api.json matches the code and api/schemas.json covers it; nothing the last release offered is gone
+      # without a major bump (docs/API_CONTRACT.md). Python's standard library; tags are here (fetch-depth 0).
+      - name: API contract
+        working-directory: zhac-wired-core
+        run: python3 tools/api_contract.py --check --compat
+
       - name: Build
         uses: espressif/esp-idf-ci-action@v1
         with:

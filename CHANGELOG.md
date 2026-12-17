@@ -60,6 +60,21 @@ contents become the release-tag annotation at `just release`.
   has one) and `secret_keys` (the names of any secret attributes, such as a keypad code, whose values a page must
   hide). It is worked out when asked and nothing is stored; `device.list` is unchanged. It needs zhac-components with
   the support status. Not tested on hardware yet.
+- **The hub names the version of its API**, `"1.0"`. It is `api_version` in `GET /api/status` and WS `status` for a
+  signed-in caller, and in the WS `auth` reply, which now carries `data`
+  (`{"id":…,"ok":true,"data":{"api_version":"1.0"}}`) instead of a bare ok. A client that gets no version is talking to
+  an older hub and can assume 1.0. Not tested on hardware yet.
+- **`api/api.json` lists the hub's API:** every REST route (method, path and whether it needs the token), every WS
+  command, and every push (whether it reaches local clients, the remote link or both), with the build option each one
+  depends on. `tools/api_contract.py --write` generates it from the code. The build CI fails when the file is out of
+  date; when a route, command or push of the last release is gone, or a public route needs the token, without a major
+  version bump; and when something new comes without a version bump. A push that loses reach (it no longer
+  reaches the local clients, or no longer reaches the remote link) counts as a removal. The check needs the release tags: in a
+  shallow clone it stops with an error instead of passing. The scanner stops with an error, and names the file and line,
+  when it meets a registration, a push or a command it cannot attribute; the limits (headers and test directories are
+  not read, an emitter reached through a function pointer needs an entry in the tool's table, MQTT is not covered) are in
+  `docs/API_CONTRACT.md`. `api/schemas.json` (JSON Schema 2020-12) describes the arguments and replies of the commands
+  and pushes that outside clients use most. `docs/API_CONTRACT.md` says when to bump the version.
 
 ### Fixed
 
