@@ -140,7 +140,13 @@ It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the r
   `system.restart`.
 
 A schema lists the required fields and their types; unknown fields stay allowed, so a new field is not a breaking
-change. A command whose reply never carries `data` has no `data` key and a `$comment` that says what it answers.
+change. Fields a client may meet or not are properties outside `required`: `device.get`'s `link` (link statistics of a Zigbee
+device the hub holds some for, with `weak`, the names of the weak-link flags that are set), `weak` on a row of the hub's
+own device list (only when something is weak) and `status`'s `link_thresholds` (the limits for those flags, signed in).
+The WS command `net.map.passive` (the network drawn from what the hub already knows, nothing sent) is in `api/api.json`
+and outside the schemas: like `net.map.get` it is not relayed from the cloud link.
+
+A command whose reply never carries `data` has no `data` key and a `$comment` that says what it answers.
 
 `--check` verifies that the file is valid JSON, that every key names a command or push in `api/api.json`, that every name
 in the scope has a schema, and that an entry holds nothing but `params`, `data` and `$comment` (a push takes no

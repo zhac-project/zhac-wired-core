@@ -21,6 +21,8 @@
 #include "zhc_adapter.h"
 #include "zigbee_diagnostics.h"   // support_fields: the device's log of unhandled frames
 #include "zigbee_pool.h"
+#include "esp_zb_linkstat.h"   // link_fields: the hub's link statistics (R8)
+#include "link_settings.h"     // ... and the weak array
 
 [[maybe_unused]] static const char* TAG = "ws_bridge";
 void ws_server_reply(int fd, const char* buf, size_t len);   // harness.cpp: every frame sent

@@ -17,6 +17,7 @@
 #include "zhc_adapter.h"
 #include "zigbee_diagnostics.h"
 #include "zigbee_pool.h"
+#include "esp_zb_linkstat.h"
 
 void h_device_get(int fd, uint32_t id, JsonDocument& doc);
 
@@ -128,6 +129,19 @@ uint16_t zb_diag_device_snapshot(uint64_t ieee, ZbDevUnhandled* out, uint16_t ma
     const uint16_t n = static_cast<uint16_t>(std::min<size_t>(g_unhandled.size(), max));
     for (uint16_t i = 0; i < n; i++) out[i] = g_unhandled[i];
     return n;
+}
+
+// R8: the hub's link statistics for the device: g_link_known = an entry exists.
+static bool     g_link_known = false;
+static LinkView g_link{};
+static int      g_link_calls = 0;
+static uint64_t g_link_ieee = 0;
+bool esp_zb_linkstat_get(uint64_t ieee, LinkView* out) {
+    g_link_calls++;
+    g_link_ieee = ieee;
+    if (!g_link_known) return false;
+    *out = g_link;
+    return true;
 }
 
 static std::string key_of(int i) {   // 47 characters, all different
@@ -495,6 +509,100 @@ int main() {
             std::printf("device.get of the worst-case device: %zu bytes\n", r.size());
         }
         plain();
+        g_attrs = keep;
+    }
+
+    // R8: the link object. A Zigbee device the hub has statistics for carries `link`; one it has none for does not.
+    {
+        auto json_of = [](JsonVariantConst v) { std::string o; serializeJson(v, o); return o; };
+        const std::vector<ShadowAttr> keep = g_attrs;
+        g_attrs.clear();
+        g_dev.protocol = PROTO_ZIGBEE;
+
+        // device_get_has_link_object: every key, the counters as the 24 h sums, `weak` by name.
+        g_link_known = true;
+        g_link = LinkView{};
+        g_link.have_rx = true;
+        g_link.rssi = -78; g_link.rssi_avg = -80; g_link.lqi = 82; g_link.heard_s = 14;
+        g_link.hop_known = true; g_link.direct = true; g_link.last_hop = 0;
+        g_link.s = zblink::Sum{137, 3, 2, 0};
+        g_link.flags = zblink::kLqi | zblink::kRoutes;
+        g_link_calls = 0;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["ok"] == true, "a device with link statistics: the reply is whole JSON");
+            CHECK(parsed && json_of(d["data"]["link"]) ==
+                      R"({"rssi":-78,"rssi_avg":-80,"lqi":82,"heard_s":14,"direct":true,"last_hop":0,"route_changes":2,)"
+                      R"("deliveries":140,"failed":3,"rejoins":0,"weak":["lqi","routes"]})",
+                  "link: signal, hop, the 24 h counters (deliveries = sends confirmed or given up on) and weak by name");
+            CHECK(g_link_calls == 1 && g_link_ieee == kIeee, "  the statistics are read once, for this device");
+            // device.get's other keys are as before
+            CHECK(parsed && d["data"]["lqi"].is<int>() && d["data"]["ieee"] == "0x00158D0007A1B2C3", "  the rest of the document is there");
+        }
+        // a relayed device: the last hop is the relay's short address; not direct; nothing weak is an empty array.
+        g_link.direct = false; g_link.last_hop = 0x4F2A; g_link.flags = 0;
+        g_link.s = zblink::Sum{0, 0, 0, 5};
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["link"]["direct"] == false && d["data"]["link"]["last_hop"] == 0x4F2A,
+                  "a routed device: direct false, last_hop the relay's short address");
+            CHECK(parsed && d["data"]["link"]["weak"].is<JsonArrayConst>() && d["data"]["link"]["weak"].size() == 0 &&
+                      d["data"]["link"]["rejoins"] == 5 && d["data"]["link"]["deliveries"] == 0 && d["data"]["link"]["failed"] == 0,
+                  "  nothing weak: `weak` is still there, empty; the counters are zero or the sums");
+        }
+
+        // device_get_link_before_first_frame_omits_rssi: no frame since boot, no poll yet: only the counters and weak.
+        g_link = LinkView{};
+        g_link.s = zblink::Sum{0, 0, 1, 0};
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && json_of(d["data"]["link"]) == R"({"route_changes":1,"deliveries":0,"failed":0,"rejoins":0,"weak":[]})",
+                  "no frame and no poll yet: no rssi, rssi_avg, lqi, heard_s, direct or last_hop");
+        }
+        // a frame but no poll: the signal keys without the hop; a poll but no frame: the hop without the signal.
+        g_link.have_rx = true; g_link.rssi = -60; g_link.rssi_avg = -61; g_link.lqi = 100; g_link.heard_s = 0;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["link"]["rssi"] == -60 && d["data"]["link"]["heard_s"] == 0 &&
+                      d["data"]["link"]["direct"].isNull() && d["data"]["link"]["last_hop"].isNull(),
+                  "a frame but no poll yet: the signal keys, no direct or last_hop");
+        }
+        g_link.have_rx = false; g_link.hop_known = true; g_link.direct = true;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["link"]["rssi"].isNull() && d["data"]["link"]["lqi"].isNull() &&
+                      d["data"]["link"]["direct"] == true && d["data"]["link"]["last_hop"] == 0,
+                  "a poll but no frame yet: direct and last_hop, no signal keys");
+        }
+
+        // device_get_without_entry_has_no_link
+        g_link_known = false;
+        g_link_calls = 0;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["ok"] == true && d["data"]["link"].isNull() && d["data"]["support"].is<const char*>(),
+                  "a device the statistics hold nothing for: no link key, the rest unchanged");
+            CHECK(g_link_calls == 1, "  (it was asked)");
+        }
+
+        // a hub-local device is never asked.
+        g_link_known = true;
+        g_link_calls = 0;
+        g_dev.protocol = PROTO_LOCAL;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["local"] == true && d["data"]["link"].isNull() && g_link_calls == 0,
+                  "a hub-local device: no link, the statistics are not asked");
+        }
+        g_dev.protocol = PROTO_ZIGBEE;
+        g_link_known = false;
         g_attrs = keep;
     }
 

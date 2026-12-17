@@ -137,6 +137,22 @@ contents become the release-tag annotation at `just release`.
     being answered never cuts the other's blink. The beeps end by the speaker's own time limit, so they cannot cut a
     sound a rule started later. A blink or flash that ended is cleared, so the LED no longer shows a stale state after
     about 25 days without traffic (host test `status_led_core`).
+- **Weak-link flags and a live network map**: the hub now keeps, per device, the last signal strength, route changes,
+  failed deliveries and rejoins of the last 24 hours, and flags a device whose signal or link looks weak (`link` in
+  `device.get`, `weak` in the device list). The limits are settings (`link_thresholds`: signal 80, -85 dBm, 12 route
+  changes, 20 % failed sends, 3 rejoins by default). The new `net.map.passive` command draws the network from what the
+  hub already knows, without sending anything; the scan stays. Statistics start at zero after a restart. Not tested on
+  hardware yet.
+  - `device.get` carries `link` for a Zigbee device the hub has statistics for: `rssi`, `rssi_avg`, `lqi`, `heard_s`
+    (once a frame came in since the start), `direct` and `last_hop` (once the hub has read how it reaches the device;
+    `last_hop` is the relay's short address, 0 = the hub), the 24 hour counters `route_changes`, `deliveries`, `failed`
+    and `rejoins`, and `weak`, the names of the flags that are set. A row of the hub's own device list has `weak` only
+    when something is weak.
+  - `settings.set` and `POST /api/settings` take `link_thresholds` (`lqi`, `rssi`, `route_changes`, `fail_pct`,
+    `rejoins`, any subset; a value out of range or not a whole number refuses the whole request; 0 turns a flag off).
+    The limits are saved, apply at once, and are in `status` (signed in). `net.map.passive` is WebSocket only and is
+    not relayed from the remote link; its links may carry `rssi` and `age_s`. Host tests: `main/test/host`
+    (`link_settings`), `test/host/device_get`, `test/host/switch`.
 
 ### Fixed
 

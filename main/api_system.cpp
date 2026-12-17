@@ -15,6 +15,8 @@
 #include "mqtt_glue.h"
 #include "ntp_cfg.h"
 #include "sys_state.h"
+#include "esp_zb_linkstat.h"   // esp_zb_linkstat_set_thresholds
+#include "link_settings.h"      // apply_link_thresholds
 #include "zigbee_diagnostics.h"
 #include "log_ring.h"
 #include "log_cloud.h"
@@ -44,6 +46,10 @@ bool system_apply_settings(const char* json, size_t len) {
         if (!doc["log_to_cloud"].is<const char*>() || !logcloud::parse_level(doc["log_to_cloud"].as<const char*>(), &lvl))
             return false;
     }
+    // Weak-link limits (R8): the current ones with the request's keys merged in, all or nothing; null counts as absent.
+    zblink::Thresholds link = sys_link_thresholds();
+    const bool set_link = !doc["link_thresholds"].isNull();
+    if (set_link && !apply_link_thresholds(doc["link_thresholds"], link)) return false;
 
     // MQTT + Home Assistant discovery: persisted in NVS mqtt_cfg and applied
     // by mqtt_glue. (The mqtt_gw setters alone do NOT persist -- settings used
@@ -165,6 +171,14 @@ bool system_apply_settings(const char* json, size_t len) {
         bool en = doc["log_ws_enabled"] | log_sinks_get_ws_enabled();
         const char* lvl = doc["log_ws_level"] | (const char*)nullptr;
         log_sinks_set_ws(en, (lvl && lvl[0]) ? lvl[0] : log_sinks_get_ws_level());
+    }
+
+    // Weak-link limits (R8), last: the statistics take them at once, saved or not (they are not security); a failed
+    // save answers false so the page says so, and a reboot brings the saved limits back.
+    if (set_link) {
+        const bool saved = sys_set_link_thresholds(link);
+        esp_zb_linkstat_set_thresholds(link);
+        if (!saved) return false;
     }
     return true;
 }

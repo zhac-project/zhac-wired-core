@@ -13,6 +13,7 @@
 #include "esp_random.h"
 #include "nvs.h"
 #include "auth.h"
+#include "zb_link_stats.h"
 
 static const char* TAG = "sys_state";
 
@@ -25,6 +26,7 @@ static std::atomic<bool> s_remote_scripts{false};   // read on task_remote, writ
 static std::atomic<uint8_t> s_log_cloud{0};      // read by the log hook on every task, written on the httpd task
 static std::atomic<uint8_t> s_remote_level{0};   // as s_remote_scripts; view until sys_state_init reads it
 static std::atomic<bool> s_remote_alarm{false};
+static std::atomic<uint64_t> s_link{zblink::pack(zblink::Thresholds{})};   // zblink::pack; any task reads, httpd writes
 
 static_assert(sys_clamp_metrics_interval(0) == 1 && sys_clamp_metrics_interval(-5) == 1 &&
               sys_clamp_metrics_interval(1) == 1 && sys_clamp_metrics_interval(30) == 30 &&
@@ -108,6 +110,25 @@ static uint8_t load_remote_level() {
     return level;
 }
 
+// The weak-link limits as NVS keeps them: five u8, each loaded through the rule settings.set uses, so a stored value no
+// firmware writes leaves that limit at its default. rssi is stored as its magnitude (-85 dBm as 85), 0 = off.
+static const struct { const char* nvs_key; const char* field; bool negate; } kLinkKeys[] = {
+    {"link_lqi", "lqi", false}, {"link_rssi", "rssi", true}, {"link_routes", "route_changes", false},
+    {"link_fail", "fail_pct", false}, {"link_rejoin", "rejoins", false},
+};
+
+static zblink::Thresholds load_link_thresholds() {
+    zblink::Thresholds t;
+    nvs_handle_t h;
+    if (nvs_open("sys_cfg", NVS_READONLY, &h) != ESP_OK) return t;
+    for (const auto& k : kLinkKeys) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, k.nvs_key, &v) == ESP_OK) zblink::set_field(t, k.field, k.negate ? -static_cast<long>(v) : static_cast<long>(v));
+    }
+    nvs_close(h);
+    return t;
+}
+
 void sys_state_init() {
     s_metrics_enabled = nvs_get_u8("sys_cfg", "metrics_en", 0) != 0;
     s_ap_disabled     = nvs_get_u8("sys_cfg", "ap_disabled", 0) != 0;
@@ -116,6 +137,7 @@ void sys_state_init() {
     s_remote_scripts.store(nvs_get_u8("sys_cfg", "remote_scripts", 0) != 0);
     s_remote_alarm.store(nvs_get_u8("sys_cfg", "remote_alarm", 0) != 0);
     s_remote_level.store(load_remote_level());
+    s_link.store(zblink::pack(load_link_thresholds()));
     {
         const uint8_t lc = nvs_get_u8("sys_cfg", "log_cloud", 0);
         s_log_cloud.store(lc <= 3 ? lc : 0);
@@ -238,6 +260,22 @@ bool sys_set_remote_level(uint8_t level) {
     if (e != ESP_OK) ESP_LOGE(TAG, "remote_level=%u not saved: %s", (unsigned)level, esp_err_to_name(e));
     s_remote_level.store(sys_remote_level_after_save(s_remote_level.load(), level, e == ESP_OK));
     return e == ESP_OK;
+}
+
+zblink::Thresholds sys_link_thresholds() { return zblink::unpack(s_link.load(std::memory_order_relaxed)); }
+
+bool sys_set_link_thresholds(const zblink::Thresholds& t) {
+    s_link.store(zblink::pack(t));   // not security: applies at once, saved or not
+    const uint8_t v[] = {t.lqi, static_cast<uint8_t>(-t.rssi), t.route_changes, t.fail_pct, t.rejoins};
+    bool saved = true;
+    for (size_t i = 0; i < sizeof(v); i++) {
+        const esp_err_t e = nvs_set_u8_commit("sys_cfg", kLinkKeys[i].nvs_key, v[i]);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "%s=%u not saved: %s", kLinkKeys[i].nvs_key, (unsigned)v[i], esp_err_to_name(e));
+            saved = false;
+        }
+    }
+    return saved;
 }
 
 uint8_t sys_log_cloud() { return s_log_cloud.load(std::memory_order_relaxed); }

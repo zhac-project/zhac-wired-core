@@ -40,6 +40,8 @@
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
 #include "zb_install_code.h"
 #include "esp_zb_netmap.h"
+#include "esp_zb_linkstat.h"   // R8: link statistics (device.get link, the list's weak flags)
+#include "link_settings.h"      // R8: the weak array, the settings object
 #include "sys_diag.h"
 #include "dgm_store.h"
 #include "api_devices.h"
@@ -224,10 +226,8 @@ static void cmd_net_map_scan(int fd, uint32_t id) {
     ws_server_reply(fd, buf, n);
 }
 
-static void cmd_net_map_get(int fd, uint32_t id) {
-    size_t n = 0;
-    char* data = esp_zb_netmap_get_json(&n);
-    if (!data) { send_err(fd, id, "oom"); return; }
+// {"id":..,"ok":true,"data":<data>} around `data`, a PSRAM buffer of `n` bytes that this frees.
+static void reply_map(int fd, uint32_t id, char* data, size_t n) {
     const size_t cap = n + 48;
     char* env = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
     if (!env) { heap_caps_free(data); send_err(fd, id, "oom"); return; }
@@ -237,6 +237,24 @@ static void cmd_net_map_get(int fd, uint32_t id) {
     ws_server_reply(fd, env, h + n + 1);
     heap_caps_free(env);
     heap_caps_free(data);
+}
+
+static void cmd_net_map_get(int fd, uint32_t id) {
+    size_t n = 0;
+    char* data = esp_zb_netmap_get_json(&n);
+    if (!data) { send_err(fd, id, "oom"); return; }
+    reply_map(fd, id, data, n);
+}
+
+// net.map.passive (R8): the map drawn from what the hub already holds -- its neighbour and routing tables, route records
+// and the frames it heard -- with nothing sent on the air; the reply is the `map` object alone (links may carry rssi and
+// age_s). Not inlined, like cmd_device_list_page: its locals would otherwise grow every command's frame in
+// dispatch_envelope (see the note there). No stack yet answers not_ready.
+__attribute__((noinline)) static void cmd_net_map_passive(int fd, uint32_t id) {
+    size_t n = 0;
+    char* data = esp_zb_netmap_passive_json(&n);
+    if (!data) { send_err(fd, id, esp_zigbee_backend_network_up() ? "oom" : "not_ready"); return; }
+    reply_map(fd, id, data, n);
 }
 
 // Map events reach local browsers only: push_event() would also feed the cloud
@@ -686,6 +704,7 @@ static void cmd_device_list(int fd, uint32_t id, JsonDocument& doc) {
         o["battery"]      = d.battery_pct;
         o["ep_count"]     = d.endpoint_count;
         if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Alarm, Hub Sound: UIs hide the Zigbee buttons
+        else if (const uint8_t weak = esp_zb_linkstat_flags(d.ieee_addr)) link_add_weak(o, weak);   // R8: only when there is one
     }
     zigbee_pool_unlock();
 
@@ -760,11 +779,40 @@ static void support_fields(JsonObject D, const ZapDevice& snap, const uint8_t* d
     if (app_version >= 0) D["app_version"] = app_version;
 }
 
+// What the hub knows of a Zigbee device's link (R8): `link`, left out when it holds nothing for the device. The signal keys
+// (rssi, rssi_avg, lqi, heard_s) only once a frame came in since boot; direct and last_hop (the short address of the last
+// relay, 0 = the hub) only once a poll of the stack's tables resolved them. The counters are the sums of the last 24 hours:
+// `deliveries` = every send the stack confirmed or gave up on, `failed` the ones it gave up on, so failed / deliveries is
+// the share the weak-link flag tests. `weak` is always there, empty when nothing is. Not inlined: its LinkView would grow
+// cmd_device_get's frame, and that function is the one whose inlining into dispatch_envelope cost every command 576 B (see
+// cmd_device_list_page).
+__attribute__((noinline))
+static void link_fields(JsonObject D, uint64_t ieee) {
+    LinkView v;
+    if (!esp_zb_linkstat_get(ieee, &v)) return;
+    JsonObject L = D["link"].to<JsonObject>();
+    if (v.have_rx) {
+        L["rssi"]     = v.rssi;
+        L["rssi_avg"] = v.rssi_avg;
+        L["lqi"]      = v.lqi;
+        L["heard_s"]  = v.heard_s;
+    }
+    if (v.hop_known) {
+        L["direct"]   = v.direct;
+        L["last_hop"] = v.last_hop;
+    }
+    L["route_changes"] = v.s.route;
+    L["deliveries"]    = v.s.ok + v.s.fail;
+    L["failed"]        = v.s.fail;
+    L["rejoins"]       = v.s.rejoin;
+    link_add_weak(L, v.flags);
+}
+
 // Full per-device snapshot for the DeviceDetail page. Includes
 // endpoints, clusters, shadow attrs, and (when a def matches) exposes
 // — same shape the SPA expects from net-core's `device.get` so the
 // existing UI components render unchanged. R4 adds `clusters_out`, `secret_keys` and, for a Zigbee device,
-// the support fields (support_fields above).
+// the support fields (support_fields above), and `link` when the hub holds statistics for it (link_fields).
 static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s) { send_err(fd, id, "missing ieee"); return; }
@@ -856,7 +904,10 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     const uint64_t ieee_cp = dev->ieee_addr;
     zigbee_pool_unlock();
 
-    if (snap.protocol != PROTO_LOCAL) support_fields(D, snap, dps);   // outside the lock: the synth may refill from the pool
+    if (snap.protocol != PROTO_LOCAL) {   // outside the lock: the synth may refill from the pool
+        support_fields(D, snap, dps);
+        link_fields(D, snap.ieee_addr);   // R8
+    }
 
     // "No motion" interval (z2m option occupancy_timeout), only for sensors
     // whose def offers one: the def's default and the interval in force (the
@@ -2167,6 +2218,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "diag.tasks")         == 0) { cmd_diag_tasks(fd, id); return; }
     if (std::strcmp(cmd, "net.map.scan")       == 0) { cmd_net_map_scan(fd, id); return; }
     if (std::strcmp(cmd, "net.map.get")        == 0) { cmd_net_map_get(fd, id);  return; }
+    if (std::strcmp(cmd, "net.map.passive")    == 0) { cmd_net_map_passive(fd, id); return; }
     if (std::strcmp(cmd, "time.set")           == 0) { cmd_time_set(fd, id, doc); return; }
     if (std::strcmp(cmd, "device.list")        == 0) { cmd_device_list(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.get")         == 0) { cmd_device_get(fd, id, doc);          return; }
@@ -2480,6 +2532,7 @@ void ws_bridge_install() {
     event_bus_subscribe(EventType::DEVICE_OFFLINE, on_device_availability, nullptr, 4);   // at most 4 per ping tick
     event_bus_subscribe(EventType::RULE_CHANGED, on_rule_changed);
     esp_zb_netmap_set_listener(on_netmap_event);
+    esp_zb_linkstat_set_thresholds(sys_link_thresholds());   // R8: the saved weak-link limits (sys_state_init ran at boot)
     lua_engine_set_error_hook(on_script_error);
     ESP_LOGI(TAG, "WS rx (ping / status / device.{list,get,rename,delete,"
                    "attr.set,bind,reinterview,configure}) + "

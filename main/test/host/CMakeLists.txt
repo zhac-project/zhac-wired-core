@@ -126,3 +126,11 @@ add_test(NAME hub_identify_core COMMAND hub_identify_core_tests)
 add_executable(status_led_core_tests test_status_led_core.cpp)
 target_include_directories(status_led_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 add_test(NAME status_led_core COMMAND status_led_core_tests)
+
+# Weak-link settings: `link_thresholds` merged all-or-nothing, and the JSON they and the flags are reported in (R8).
+add_executable(link_settings_tests test_link_settings.cpp)
+target_include_directories(link_settings_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/esp_zigbee_backend/include
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME link_settings COMMAND link_settings_tests)

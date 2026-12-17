@@ -34,6 +34,7 @@
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_last_error
 #include "hub_identify.h"
 #include "sys_state.h"
+#include "link_settings.h"   // link_thresholds_json (R8)
 #include "ws_server.h"
 #include "zigbee_pool.h"
 #include "log_ring.h"
@@ -186,6 +187,7 @@ void api_status_fill(JsonObject doc) {
         sys_get_timezone(tz, sizeof(tz));
         doc["timezone"] = tz;
     }
+    link_thresholds_json(doc["link_thresholds"].to<JsonObject>(), sys_link_thresholds());   // R8: weak-link limits, as settings.set takes them
     doc["log_mqtt_enabled"] = log_sinks_get_mqtt_enabled();
     doc["log_ws_enabled"]   = log_sinks_get_ws_enabled();
     doc["metrics_mqtt_enabled"]    = sys_metrics_mqtt_enabled();

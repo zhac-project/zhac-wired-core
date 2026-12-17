@@ -100,6 +100,7 @@
     {"name": "hub.identify"},
     {"name": "logs.get"},
     {"name": "net.map.get"},
+    {"name": "net.map.passive"},
     {"name": "net.map.scan"},
     {"name": "net.status"},
     {"name": "ota.update"},
