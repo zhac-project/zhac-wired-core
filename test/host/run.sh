@@ -24,6 +24,9 @@
 #             2026-11-18 A12)
 #   zb_import/ the network import core (zb_import_core.cpp, R2): the import JSON v1 parsed and validated, the preview
 #             reply (never the network key), the device records, the frame counter target (pure C++, no stubs, no MUTANT hook)
+#   release_sig/ the signed-release core (release_sig_core.h, release_keys.h, R3): a DER ECDSA signature into raw r||s, the
+#             release key that verifies it (rotation), DER edge cases under ASan; PSA verify on the IDF tree's TF-PSA-Crypto
+#             (no stubs, no MUTANT hook)
 # Each runs the REAL code, cut out of main/ by sed or copied, against stubs of its neighbours, under ASan/UBSan,
 # and each takes MUTANT=<name> to show it can fail (see its run.sh). Needs the sibling checkouts next to this repo
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
