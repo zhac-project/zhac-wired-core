@@ -14,32 +14,36 @@ contents become the release-tag annotation at `just release`.
 ### Added
 
 - **Move a Zigbee network to this hub** (both boards; web UI: Settings, the card "Move a network to this hub", see
-  www-spa CHANGELOG). The hub takes over the network of a Zigbee2MQTT, ZHA or zigpy install, so devices that already know that
-  network find the hub with their old key, PAN, extended PAN and channel and need no re-pairing. The web UI reads the
-  old install's files (z2m: `coordinator_backup.json`, optionally `database.db` and `configuration.yaml`; ZHA and
-  zigpy: the open coordinator backup) and sends the hub one JSON file ("ZHAC network import v1", at most 64 KiB).
+  www-spa CHANGELOG). The hub takes over the network of a Zigbee2MQTT, ZHA or zigpy install, so devices that already
+  know that network find the hub with their old key, PAN, extended PAN and channel. They are expected to come back on
+  their own, without re-pairing; a sleepy end device may need a button press. Not tested on hardware yet. The web UI
+  reads the old install's files (z2m: `coordinator_backup.json`, optionally `database.db` and `configuration.yaml`;
+  ZHA and zigpy: the open coordinator backup) and sends the hub one JSON file ("ZHAC network import v1", at most 64
+  KiB).
   - **Import:** `POST /api/network/import/preview` answers what would change (network, device counts, warnings) and
-    changes nothing. `POST /api/network/import/apply` (body `{"confirm":"IMPORT","import":...}`, JSON only) forgets the
-    hub's Zigbee devices, stores the imported ones as records, stages the network in NVS and restarts the hub; the
+    changes nothing. `POST /api/network/import/apply` (body `{"confirm":"IMPORT","import":...}`, JSON only) forgets
+    the hub's Zigbee devices, stores the imported ones as records, stages the network in NVS and restarts the hub; the
     hub's own devices (Hub I/O, speaker) stay. At that boot the hub erases its old network, pins the old coordinator's
     address, forms the network with the imported key, PAN, extended PAN and channel, and raises the NWK frame counter
     above the old one (the full restore's rule: the file's counter, the time since the file was made at 20 frames a
     second, a margin of 100 000), so devices do not drop its frames. The floor is kept across later restarts.
   - **Refused when:** this hub has not sent a full backup in the last 30 minutes (Settings > Backup; a restart forgets
-    it) and has Zigbee devices (409 `take a full backup first`); a firmware update is less than 5 minutes old, as a
-    rollback would restart the hub with the import half done (409 `on_trial`); an import is already restarting the
-    hub (409 `restarting`). A file with a bad address, a channel outside 11 to 26, more than 8 endpoints on a device or
-    more devices than the hub holds is refused whole, with the reason (400).
-  - **Export:** `GET /api/network/backup?confirm=1` returns this hub's network in the open coordinator backup format that
-    zigpy and Zigbee2MQTT read (network key and frame counter, device addresses, no device link keys), not cached.
+    it) and has Zigbee devices (409 `take a full backup first`); a firmware update is still on trial (about 5 minutes
+    after the restart that starts it, up to 10), as a rollback would restart the hub with the import half done (409
+    `on_trial`); an import is already restarting the hub (409 `restarting`). A file with a bad address, a channel
+    outside 11 to 26, more than 8 endpoints on a device or more devices than the hub holds is refused whole, with the
+    reason (400).
+  - **Export:** `GET /api/network/backup?confirm=1` returns this hub's network in the open coordinator backup format
+    that zigpy and Zigbee2MQTT read (network key and frame counter, device addresses, no device link keys), not
+    cached.
   - **What does not come over:** the devices' own trust-centre link keys, the coordinator's child table, groups and
     bindings. A device the file does not describe (every ZHA/zigpy device; a z2m device missing from `database.db`) is
     interviewed again, a battery one when it next wakes, so it may need a button press. End devices that had the old
     coordinator as their parent have to rejoin by themselves. The old coordinator must be switched off before the
     import: two coordinators on one network break it.
-  - **The key stays secret:** it is never in a log line, a preview or an error text; the request body, the staged copy
-    and the buffers are wiped after use, and the staged network is erased from NVS at the boot that uses it (or at
-    the next boot when its mark was never written).
+  - **The key stays secret:** this code never logs the key, and it is not in a preview or an error text; the request
+    body, the staged copy and the buffers are wiped after use, and the staged network is erased from NVS at the boot
+    that uses it (or at the next boot when its mark was never written).
   - Host test `test/host/zb_import` (parsing, preview, export, apply order, boot steps, byte order of the addresses).
 
 ## [v2026121601] - 2026-12-16
