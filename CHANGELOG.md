@@ -62,19 +62,23 @@ contents become the release-tag annotation at `just release`.
   checked. Not tested on hardware yet.
   - **A refused update:** a missing, unreadable or non-matching signature stops the update; the hub keeps running the
     current firmware, the update dialog shows the reason ("signature missing", "signature unreadable", "signature does
-    not match a release key" or "signature check failed"), and the log says the same. A missing `.sig` is found before
-    any image byte is downloaded. After any update that stopped once image bytes were written, the first block of the
-    spare slot is erased, so that the bootloader's fallback scan cannot boot a complete image the check refused.
+    not match a release key" or "signature check failed"), and the log says the same. A `.sig` server that cannot be
+    reached, or redirects to `http://` or too often, is reported in the same words as for the image. A missing `.sig`
+    is found before any image byte is downloaded. After an update that stopped once it had written image bytes, the
+    first block of the spare slot is erased, so that the bootloader's fallback scan cannot boot a complete image the
+    check refused; an update that stopped before its first write leaves the firmware in that slot alone.
   - **Off by default for now:** the option is `default n`, and `main/release_keys.h` holds only a throwaway test key.
     The commit that adds the real release keys turns the option on. The hub that installs the first release with the
     keys built in still runs the older firmware, so that one update goes in unchecked; every update after it is checked.
   - **Release CI:** once a real key is compiled in, the release workflow signs every `-ota.bin` (the key is a secret of
-    a protected GitHub environment whose reviewers must approve), uploads `<asset>.sig` next to it, and publishes the
-    release only after every signature is checked; until then the release stays a draft. Until a real key is in,
-    releases are published as before, unsigned, with a warning. The workflow fails a release whose option is on but
-    that holds only the test key. Re-run only the failed job of a release run, never "Re-run all jobs" (the rebuilt
-    images would no longer match the signatures). Setup, rotation and the messages: `docs/RELEASE_SIGNING.md`; key
-    script: `tools/release-key.sh`.
+    a protected GitHub environment whose reviewers must approve; no script from the repository runs while the key is
+    on disk), uploads `<asset>.sig` next to it, downloads every `-ota.bin` of the draft release again and checks it
+    against its `.sig`, and only then publishes the release; until then the release stays a draft. Until a real key
+    is in, releases are published as before, unsigned, with a warning. After the builds the workflow reads the
+    option as each hub build resolved it and fails the release when it does not match the key table: on with only
+    the test key, or off with a release key. Re-run only the failed job of a release run, never "Re-run all jobs"
+    (the rebuilt images would no longer match the signatures). Setup, a test build on two hubs before the first
+    signed release, rotation and the messages: `docs/RELEASE_SIGNING.md`; key script: `tools/release-key.sh`.
   - The update task now logs how much of its stack was never used, once per update, for the hardware check.
   - Host test `test/host/release_sig` (DER to raw signature, key table, PSA verify, texts, the order of the calls).
 
