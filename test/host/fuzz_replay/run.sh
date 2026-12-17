@@ -16,6 +16,9 @@
 #                              ota_total       device_ota_core.h: the image size is checked against the file, not
 #                                              against the file after the magic
 #                              preview_key     zb_import_core.cpp: the preview writes the network key's hex after the channel
+#                              preview_key_half  zb_import_core.cpp: the preview's extended PAN id is the key's first half
+#                              preview_key_array zb_import_core.cpp: the preview's network object gains the key as a JSON array of
+#                                              bytes ("k":[0,1,...])
 #                              export_cut      zb_import_core.cpp: the export loses its closing "]}"
 #                              too_large       zb_import_core.cpp: a document over the size limit is parsed all the same
 # A crashing input is saved as crash-replay-<target>-<seed>-<k> in the repo (in the work directory for a mutant): to
@@ -45,6 +48,8 @@ case "${MUTANT:-}" in
     stage_overread) mutate backup_format.h 's/get_str(b + 180, r.host, 32, false)/get_str(b + 208, r.host, 32, false)/' backup_header ;;
     ota_total)      mutate device_ota_core.h 's/total > n - i/total > n/' ota_header ;;
     preview_key)    mutate zb_import_core.cpp '/n\.channel, n\.key_seq);$/a\    for (uint8_t b : n.key) w.fmt("%02x", b);' zb_import ;;
+    preview_key_half) mutate zb_import_core.cpp 's/(unsigned long long)n\.ext_pan, n\.channel, n\.key_seq/(unsigned long long)({uint64_t h = 0; for (int i = 0; i < 8; i++) h = h << 8 | n.key[i]; h;}), n.channel, n.key_seq/' zb_import ;;
+    preview_key_array) mutate zb_import_core.cpp 's/\\"key_seq\\":%u},"/\\"key_seq\\":%u,\\"k\\":[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]},"/; s/n\.channel, n\.key_seq);$/n.channel, n.key_seq, n.key[0], n.key[1], n.key[2], n.key[3], n.key[4], n.key[5], n.key[6], n.key[7], n.key[8], n.key[9], n.key[10], n.key[11], n.key[12], n.key[13], n.key[14], n.key[15]);/' zb_import ;;
     export_cut)     mutate zb_import_core.cpp '/w\.raw("\]}");/d' zb_import ;;
     too_large)      mutate zb_import_core.cpp 's/json \&\& len > (apply ? kMaxApply : kMaxJson)/json \&\& false/' zb_import ;;
     *) echo "unknown MUTANT" >&2; exit 98 ;;

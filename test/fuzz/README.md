@@ -28,7 +28,7 @@ one byte past it. A property that fails prints `fuzz property failed: <target>: 
 |--------|-----------------|-------|------------|
 | `ota_header` | `main/device_ota_core.h`: the OTA file check, the Query Next Image read, the session state machine | `[file_len LE16][file][events]` | a parsed header lies inside the file; the progress is 0 to 100 after every event |
 | `backup_header` | `main/backup_format.h`: the full backup's file and stage headers, `parts_match`, `fc_target`, `newer_fw` | `[selector][body]`, selector % 3 picks the file header, the stage header or the other two | pack then parse keeps every field; `total` is the 64-bit sum and at most 1 GiB; `parts_match` names a partition iff it refuses; `fc_target`; `newer_fw` is one-way |
-| `zb_import` | `main/zb_import_core.cpp`, `zb_import_stage.h`: the network import and its stage blob | `[selector][body]`, selector % 3 picks `parse`, `parse_apply` or the stage decoder | an error leaves an empty plan; the preview fits 1 KB and never holds the network key (in any spelling); the export fits its documented size, is JSON and holds the key; a document over the size limit is refused; stage decode then encode gives the same blob |
+| `zb_import` | `main/zb_import_core.cpp`, `zb_import_stage.h`: the network import and its stage blob | `[selector][body]`, selector % 3 picks `parse`, `parse_apply` or the stage decoder | an error leaves an empty plan; the preview fits 1 KB, holds only the documented members with the plan's own values, and never holds the network key; the export fits its documented size, is JSON and holds the key; a document over the size limit is refused; stage decode then encode gives the same blob |
 | `ws_json` | `alarm_core.cpp`, `user_io_config.cpp`, `transition_arg.h`, `device_options_key.h`: the JSON helpers behind the WebSocket and REST commands | `[f][body]`, `f` picks the call | a transition is -1 or 0 to 65534; a parsed option key prints back the same |
 | `rules` | zhac-components `simple_rules`: `dsl_parse` and `expr_compile` | `[selector][text]` | the parse error text is at most 191 characters; a compiled expression evaluates at the edges of `int32_t` |
 | `device_cmd` | zhac-components `device_cmd`: `device_cmd_set_json`, `device_cmd_value_from_json` | `[f][JSON]` | none |
@@ -52,8 +52,8 @@ directory, overrides `../zhac-components/components`). `.gitattributes` marks th
 
 `sh test/host/fuzz_replay/run.sh` builds every target with g++ and runs it; the exit code is the number of targets that
 failed. `MUTANT=<name> sh test/host/fuzz_replay/run.sh` plants one known bug in a copy of a `main/` file (never in the
-repo) and runs the target it belongs to; the run must fail, which shows the target can see that kind of bug. The six
-mutants (`total_wrap`, `stage_overread`, `ota_total`, `preview_key`, `export_cut`, `too_large`) are listed in the header
+repo) and runs the target it belongs to; the run must fail, which shows the target can see that kind of bug. The eight
+mutants (`total_wrap`, `stage_overread`, `ota_total`, `preview_key`, `preview_key_half`, `preview_key_array`, `export_cut`, `too_large`) are listed in the header
 of `run.sh`.
 
 ## Reproducing a failure

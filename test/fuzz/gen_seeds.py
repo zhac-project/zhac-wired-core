@@ -196,6 +196,14 @@ ALARM_API = """{"profiles":[
        "sensors":[{"ieee":"0x00158D0001020304","entry":true},{"ieee":"0x1"}]}],
      "keypads":[{"ieee":"0x10","trusted":true}],"codes":["1234"]}"""
 
+# the stored form as alarm_cfg_pack writes it: 2 profiles, 2 sensors, 3 outputs (state, warning, alarm), a keypad and a
+# code, so that the unpack paths of the "o", "k" and "c" rows are reached (the config is the API form's flood and night
+# profiles, plus an alarm output; packed once with alarm_cfg_pack, and alarm_cfg_unpack reads it back)
+ALARM_PACKED = ('{"v":2,"p":[["flood","Flood",2,0,0,0,60,1],["night","Night",0,3,0,20,180,0]],'
+                '"s":[["00158D0001020304",3,2],["0000000000000001",2,0]],'
+                '"o":[[0,"00158D0005060708",2,"","",0,1],[0,"00158D00090A0B0C",0,"emergency","high",1,0],'
+                '[1,"00158D00090A0B0D",1,"bell","high",0,0]],"k":[["0000000000000010",1]],"c":["1234"]}')
+
 # the stored form: test_alarm_core.cpp stored_config_shape(), one that reads and the refusals
 ALARM_STORED = [
     '{"v":2,"p":[["a","A",0,0,0,0,180,0,"later"]],"s":[["0000000000000001",1,0,9]],"zz":[1]}',
@@ -224,6 +232,7 @@ def ws_json_seeds():
         "gen-alarm-empty": b"\x00" + b'{"profiles":[]}',
         "gen-alarm-empty-keep": b"\x40" + b'{"profiles":[]}',
         "ok-alarm-stored": b"\x01" + ALARM_STORED[0].encode(),
+        "ok-alarm-stored-packed": b"\x01" + ALARM_PACKED.encode(),
         "ok-user-io": b"\x02" + b'{"pins":[{"gpio":21,"mode":"out","name":"relay"}]}',
         "gen-user-io-skip": b"\x82" + (b'{"pins":[{"gpio":21,"mode":"out","name":"relay"},{"gpio":99,"mode":"out","name":"bad"},'
                                        b'{"gpio":22,"mode":"in","name":"button"}]}'),
