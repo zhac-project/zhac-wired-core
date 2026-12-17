@@ -59,7 +59,7 @@ void check_preview_structure(const Plan& p, const char* buf, size_t n) {
     JsonDocument d;
     FUZZ_CHECK(!deserializeJson(d, buf, n), "zb_import: the preview is JSON");
     // a member written twice would collapse in the document and hide the first: the document must be the whole text
-    FUZZ_CHECK(measureJson(d) == n, "zb_import: the preview has no member twice");
+    FUZZ_CHECK(measureJson(d) == n, "zb_import: the preview is one minified JSON document");
     const JsonVariantConst root = d.as<JsonVariantConst>();
     const JsonVariantConst net = root["network"], rep = root["replaces"];
     FUZZ_CHECK(only(root, {"source", "network", "devices", "routers", "end_devices", "with_endpoints", "warnings", "replaces"}) &&
@@ -97,15 +97,17 @@ void check_preview(const Plan& p) {
     const auto buf = std::make_unique<char[]>(kCap);
     const size_t n = preview_json(p, 3, 0x1a62, buf.get(), kCap);
     FUZZ_CHECK(n > 0, "zb_import: the preview fits 1 KB");
-    // the key's spellings, as a second line behind the structure: hex in either case, either byte order, raw bytes
+    // the key's spellings, as a second line behind the structure: hex in either case, either byte order
     for (const uint8_t* key : {p.net.key, kFakeKey}) {
         for (int how = 0; how < 4; how++) {
             char s[33];
             spell(key, how & 1, how & 2, s);
             FUZZ_CHECK(!holds(buf.get(), n, s, 32), "zb_import: the preview never holds the network key");
         }
-        FUZZ_CHECK(!holds(buf.get(), n, key, 16), "zb_import: the preview never holds the network key");
     }
+    // the raw bytes: of the fake key only. The plan's own key can sit in the preview by chance (an extended PAN id of
+    // "0000000000000001" is the bytes 30 30 .. 31); the structure check catches a raw leak of it.
+    FUZZ_CHECK(!holds(buf.get(), n, kFakeKey, 16), "zb_import: the preview never holds the network key");
     check_preview_structure(p, buf.get(), n);
 }
 
