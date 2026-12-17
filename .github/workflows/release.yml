@@ -19,6 +19,7 @@
 # so a published release never lacks its signatures. Signing is active only
 # when main/release_keys.h at the tag holds a key not named "test"; until then
 # `publish-unsigned` publishes the release as it always was, with a warning.
+# Every hub build must require a signature exactly when signing is active.
 # Once active, the job needs the release-signing environment and its
 # ZHAC_RELEASE_KEY secret; without them the run ends red and the release stays
 # a draft. Setup and rotation: docs/RELEASE_SIGNING.md.
@@ -43,8 +44,7 @@ jobs:
       # Is signing set up? Decided from the key table of THIS tag, not from the secret: any entry
       # whose name is not "test" (the throwaway key of the development builds) means the hubs of this
       # release check signatures, so the release must be signed. An unreadable table fails here, early.
-      # The reverse is refused too: ZHAC_OTA_REQUIRE_SIGNATURE `default y` (its Kconfig block) with only the test key
-      # would build hubs that ask for a signature nothing signs, so the option flips together with the real key.
+      # After the builds, each hub build's ZHAC_OTA_REQUIRE_SIGNATURE must agree with this answer.
       - name: Is a release key compiled in?
         id: keys
         run: |
@@ -53,22 +53,6 @@ jobs:
           echo "release keys in main/release_keys.h: $(echo $names)"
           if echo "$names" | grep -qvx test; then active=true; else active=false; fi
           echo "active=$active" >> "$GITHUB_OUTPUT"
-          # The option's default, read from its own config block (up to its help text or the next entry).
-          req=$(awk '
-            /^[[:space:]]*config[[:space:]]+ZHAC_OTA_REQUIRE_SIGNATURE[[:space:]]*$/ { seen = 1; inblk = 1; next }
-            inblk && /^[[:space:]]*(help|---help---|config|menuconfig|menu|endmenu|choice|endchoice|comment|if|endif|source)([[:space:]]|$)/ { inblk = 0 }
-            inblk && /^[[:space:]]*default[[:space:]]+y([[:space:]]|$)/ { dy = 1 }
-            END { print (!seen ? "missing" : dy ? "y" : "n") }
-          ' zhac-wired-core/main/Kconfig.projbuild)
-          echo "ZHAC_OTA_REQUIRE_SIGNATURE default in main/Kconfig.projbuild: $req"
-          if [ "$req" = missing ]; then
-            echo "::error title=signature option not found::ZHAC_OTA_REQUIRE_SIGNATURE is not in main/Kconfig.projbuild, so this check cannot tell whether hubs require a signature."
-            exit 1
-          fi
-          if [ "$req" = y ] && [ "$active" != true ]; then
-            echo "::error title=signature required, no release key::ZHAC_OTA_REQUIRE_SIGNATURE is default y but main/release_keys.h holds only the test key: this release would be unsigned and hubs would refuse it. Put the release keys in release_keys.h together with the option. See docs/RELEASE_SIGNING.md."
-            exit 1
-          fi
 
       # Every sibling at the commit release-manifest.json names. The manifest
       # is part of the tagged tree, so the tag alone rebuilds the same inputs.
@@ -227,6 +211,28 @@ jobs:
         working-directory: zhac-wired-core
         run: ./tools/check_resolved_config.sh
 
+      # The hubs of this release must require a signature exactly when the release is signed. Read from what each hub
+      # build resolved (Kconfig default, sdkconfig.defaults, any override), not from Kconfig, so it stops both
+      # mistakes: the option on with only the test key (an unsigned release its own hubs would refuse to update from)
+      # and a release key with the option off (a signed release whose hubs check nothing). Absent counts as off.
+      - name: Hubs require a signature exactly when the release is signed
+        working-directory: zhac-wired-core
+        env:
+          SIGNED: ${{ steps.keys.outputs.active }}
+        run: |
+          for b in build build.s31 build.p4rev3x; do
+            req=$(jq -r .ZHAC_OTA_REQUIRE_SIGNATURE "$b/config/sdkconfig.json")
+            [ "$req" = true ] || req=false
+            echo "$b: ZHAC_OTA_REQUIRE_SIGNATURE $req, release key compiled in: $SIGNED"
+            [ "$req" = "$SIGNED" ] && continue
+            if [ "$req" = true ]; then
+              echo "::error title=signature required, no release key::$b requires a signature (ZHAC_OTA_REQUIRE_SIGNATURE) but main/release_keys.h holds only the test key: this release would be unsigned and those hubs would refuse it. Put the release keys in release_keys.h together with the option. See docs/RELEASE_SIGNING.md."
+            else
+              echo "::error title=release key, no signature check::main/release_keys.h holds a release key but $b does not require a signature (ZHAC_OTA_REQUIRE_SIGNATURE off): the release would be signed for hubs that check nothing. Turn the option on together with the keys. See docs/RELEASE_SIGNING.md."
+            fi
+            exit 1
+          done
+
       - name: Name, checksum, notes
         run: |
           img="zhac-wired-p4-rev1x-${GITHUB_REF_NAME}.bin"
@@ -376,8 +382,10 @@ jobs:
   # (docs/RELEASE_SIGNING.md). The private key is the secret ZHAC_RELEASE_KEY of the release-signing environment,
   # which holds the required reviewers: this job waits for one of them. Without the secret the job FAILS -- once a
   # release key is compiled in, a tagged release is never published unsigned. The release job leaves the release a
-  # draft; the last step here publishes it, after every -ota.bin has its .sig. If anything before fails, the release
-  # stays a draft (fix, re-run this job). Skipped while only the "test" key is compiled in (publish-unsigned below).
+  # draft; the last step here publishes it, once every -ota.bin in it verifies against its .sig. If anything before
+  # fails, the release stays a draft (fix, re-run this job). Skipped while only the "test" key is compiled in
+  # (publish-unsigned below). The workflow file of the tag runs next to the key: the approver checks
+  # `git diff <previous tag> <tag> -- .github/` first (docs/RELEASE_SIGNING.md).
   sign:
     needs: release
     if: needs.release.outputs.signing == 'true'
@@ -385,17 +393,20 @@ jobs:
     timeout-minutes: 15
     environment: release-signing
     steps:
-      - uses: actions/checkout@v4
+      # Pinned to commits, the tag in the comment (resolved with git ls-remote, 2026-12-17): this job holds the
+      # release key, so a moved tag must not change the code that runs in it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: ota-images
           path: ota
 
       # The key reaches only this step, through the environment (never into the script text), is written to a 0600
-      # file, and is never printed, echoed or traced. Each signature is checked against the key's public half
-      # before anything is uploaded.
+      # file, and is never printed, echoed or traced. While it is on disk nothing from the repository runs: only
+      # this script, openssl and the runner's text tools (main/release_keys.h is read as text). Each signature is
+      # checked against the key's public half before anything is uploaded.
       - name: Sign every OTA image and verify each signature
         shell: bash
         env:
@@ -412,14 +423,24 @@ jobs:
           chmod 600 "$key"
           openssl pkey -in "$key" -pubout -out "$pub"
 
-          # The hubs of this release can verify only keys compiled into it: the signing key must be one of them.
-          want=$(sh tools/release-key.sh point "$key" | grep -o '0x[0-9a-f][0-9a-f]' | cut -c3- | tr -d '\n')
-          have=$(grep -o '0x[0-9a-f][0-9a-f]' main/release_keys.h | cut -c3- | tr -d '\n')
-          case "$have" in
-            *"$want"*) echo "signing key: one of the release keys in main/release_keys.h" ;;
-            *) echo "::error title=wrong signing key::the public half of ZHAC_RELEASE_KEY is not in main/release_keys.h; hubs would refuse every signature. See docs/RELEASE_SIGNING.md."
-               exit 1 ;;
-          esac
+          # The hubs of this release can verify only keys compiled into it: the signing key must be one of them. Its
+          # public point 04|X|Y: a P-256 SubjectPublicKeyInfo is this 26-byte prefix and the 65-byte point.
+          spki=$(openssl pkey -in "$key" -pubout -outform DER | od -An -v -tx1 | tr -d ' \n')
+          want=${spki#3059301306072a8648ce3d020106082a8648ce3d030107034200}
+          if [ "$want" = "$spki" ] || [ ${#want} -ne 130 ] || [ "${want#04}" = "$want" ]; then
+            echo "::error title=not a P-256 key::ZHAC_RELEASE_KEY is not a P-256 private key. See docs/RELEASE_SIGNING.md."
+            exit 1
+          fi
+          # The points of main/release_keys.h, its comments and strings taken out (a key that is only in a comment is
+          # not compiled in), in lower case, 65 bytes to a line.
+          sed -zE 's#"([^"\\]|\\.)*"|//[^\n]*|/\*([^*]|\*+[^*/])*\*+/# #g' main/release_keys.h |
+            { grep -oiE '0x[0-9a-f]{2}' || :; } | cut -c3- | tr -d '\n' | tr A-F a-f | fold -w 130 > "$RUNNER_TEMP/keys.txt"
+          if grep -qxF -e "$want" "$RUNNER_TEMP/keys.txt"; then
+            echo "signing key: one of the release keys in main/release_keys.h"
+          else
+            echo "::error title=wrong signing key::the public half of ZHAC_RELEASE_KEY is not in main/release_keys.h; hubs would refuse every signature. See docs/RELEASE_SIGNING.md."
+            exit 1
+          fi
 
           mkdir sigs
           n=0
@@ -434,26 +455,33 @@ jobs:
           done
           echo "signed and verified $n image(s)"
 
+      # The public half stays: the next step checks the release with it.
       - name: Remove the key
         if: always()
         shell: bash
-        run: |
-          shred -u "$RUNNER_TEMP/release-key.pem" 2>/dev/null || rm -f "$RUNNER_TEMP/release-key.pem"
-          rm -f "$RUNNER_TEMP/release-pub.pem"
+        run: shred -u "$RUNNER_TEMP/release-key.pem" 2>/dev/null || rm -f "$RUNNER_TEMP/release-key.pem"
 
-      - name: Upload the signatures to the release
+      # Then what the release now serves is checked as a hub checks it: every -ota.bin in the draft, downloaded again,
+      # against its .sig there. A file that changed after it was signed (a rebuilt job uploaded over it, a hand edit)
+      # stops the release here, still a draft.
+      - name: Upload the signatures and verify the release's files against them
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release upload "$GITHUB_REF_NAME" sigs/*.sig --clobber
-          # Every OTA image the release now lists must have its signature next to it.
-          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets.txt"
-          for a in $(grep -e '-ota\.bin$' "$RUNNER_TEMP/assets.txt"); do
-            grep -qx -e "$a.sig" "$RUNNER_TEMP/assets.txt" || { echo "::error::$a has no .sig in the release"; exit 1; }
+          mkdir rel
+          gh release download "$GITHUB_REF_NAME" --dir rel --pattern '*-ota.bin' --pattern '*-ota.bin.sig'
+          n=0
+          for f in rel/*-ota.bin; do
+            [ -e "$f" ] || { echo "::error::the release has no -ota.bin"; exit 1; }
+            [ -e "$f.sig" ] || { echo "::error::$(basename "$f") has no .sig in the release"; exit 1; }
+            openssl dgst -sha256 -verify "$RUNNER_TEMP/release-pub.pem" -signature "$f.sig" "$f" ||
+              { echo "::error::$(basename "$f") in the release does not match its .sig"; exit 1; }
+            n=$((n + 1))
           done
-          echo "OK: every -ota.bin in the release has its .sig"
+          echo "OK: $n -ota.bin in the release, each verified against its .sig"
 
       # Last: nothing above failed, so every -ota.bin in the draft has a verified .sig. Publish (and mark "latest"
       # unless it is a test build; a draft could not be).

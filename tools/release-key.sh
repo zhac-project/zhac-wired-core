@@ -6,7 +6,8 @@
 #
 #   tools/release-key.sh new <name>        make a P-256 key pair: <name>.pem (the PRIVATE key, mode 0600, never
 #                                          overwritten) and print its public half as the main/release_keys.h entry
-#   tools/release-key.sh point <name>.pem  print that entry again (the release workflow uses it too)
+#   tools/release-key.sh point <name>.pem  print that entry again (the release workflow does not run this script: it
+#                                          derives the point with openssl inline, no repo script next to the key)
 #
 # The entry goes to stdout (paste it into main/release_keys.h), the reminders to stderr. The key is named after the
 # file ("release-1.pem" -> "release-1"). docs/RELEASE_SIGNING.md has the whole procedure.
