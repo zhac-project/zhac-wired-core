@@ -26,7 +26,8 @@ environment nor the secret is used.
   installers. They are written over USB or from the browser flasher, which need the board in front of you, and the
   hub never checks them.
 - The hub, on an update (from the web UI, or started from elsewhere with an image URL):
-  1. fetches `<image URL>.sig` first (at most 80 bytes, 10 seconds, same redirect handling as the image);
+  1. fetches `<image URL>.sig` first (at most 80 bytes, about 10 seconds, same redirect handling as the image; the
+     clock is checked only between reads, so a slow server is still refused but may take a little longer);
   2. downloads the image into the spare slot;
   3. reads it back from flash, hashes it, and verifies the signature against the public keys compiled into the
      firmware (`main/release_keys.h`, one or two);
@@ -68,7 +69,9 @@ rights on the GitHub repository.
    - In `main/release_keys.h`, replace the `test` entry with the `release-1` and `release-2` entries the script
      printed (that order).
    - In `main/Kconfig.projbuild`, change `ZHAC_OTA_REQUIRE_SIGNATURE` from `default n` to `default y`, and drop the
-     "Default n only until..." paragraph from its help text.
+     "Default n only until..." paragraph from its help text. Do both in the same commit: the `release` job fails
+     when the option is `default y` but only the `test` key is compiled in, so a release cannot ask hubs for a
+     signature that nothing signs.
    - Run `sh test/host/release_sig/run.sh` (it checks the key table is well formed), and build.
    - From the first tag with this commit on, every release must be signed: steps 1 to 3 have to be done before you
      tag it.
@@ -95,8 +98,13 @@ is checked.
 
 Once a real key is in `release_keys.h`: if the secret is missing (step 3 not done, or a fork), or any signing step
 fails, the `sign` job ends red (for a missing secret with the message "release not signed") and the release stays a
-draft: nothing is published without its signatures. Fix the cause (add the secret, correct the key) and re-run the failed `sign` job; it re-signs from
-the artifacts of the same run and publishes. A draft you no longer want can be deleted on the Releases page.
+draft: nothing is published without its signatures. Fix the cause (add the secret, correct the key) and re-run the
+failed `sign` job; it re-signs from the artifacts of the same run and publishes. A draft you no longer want can be
+deleted on the Releases page.
+
+Never use "Re-run all jobs" on a release run. It builds the images again, and they embed their build time, so the new
+files differ from the ones already uploaded; the upload then overwrites the release assets, and the `.sig` files that
+exist stop matching. Re-run only the failed job.
 
 ## Rotation
 
@@ -125,12 +133,13 @@ If the signing key leaks or is lost:
 ## When a signature is missing or wrong
 
 The hub refuses the update, keeps running the current firmware, and shows one of these in the update dialog (the
-`ota.complete` event's error text). The boot slot is never switched:
+`ota.complete` event's error text). The boot slot is never switched, and if the image was already in the spare
+slot, its first block is erased so that not even the bootloader's fallback can start it:
 
 | Message | Meaning |
 | --- | --- |
 | signature missing | the server answered 404 or 410 for `<image URL>.sig`. Nothing of the image was downloaded. |
-| signature unreadable | the `.sig` is longer than 80 bytes, did not arrive in 10 seconds, could not be fetched, or is not a P-256 DER signature |
+| signature unreadable | the `.sig` is longer than 80 bytes, did not arrive in about 10 seconds (the clock is checked only between reads, so a slow server can take longer before it is refused), could not be fetched, or is not a P-256 DER signature |
 | signature does not match a release key | the signature is well formed but none of the compiled-in keys verifies it for this image |
 | signature check failed | the hub could not hash the image it wrote, or hit a read error or low memory while checking |
 

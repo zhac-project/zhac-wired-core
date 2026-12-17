@@ -43,13 +43,32 @@ jobs:
       # Is signing set up? Decided from the key table of THIS tag, not from the secret: any entry
       # whose name is not "test" (the throwaway key of the development builds) means the hubs of this
       # release check signatures, so the release must be signed. An unreadable table fails here, early.
+      # The reverse is refused too: ZHAC_OTA_REQUIRE_SIGNATURE `default y` (its Kconfig block) with only the test key
+      # would build hubs that ask for a signature nothing signs, so the option flips together with the real key.
       - name: Is a release key compiled in?
         id: keys
         run: |
           names=$(grep -oE '^[[:space:]]*\{"[^"]+",' zhac-wired-core/main/release_keys.h | sed -E 's/^[[:space:]]*\{"([^"]+)",/\1/')
           test -n "$names" || { echo "::error::no key entries found in main/release_keys.h" >&2; exit 1; }
           echo "release keys in main/release_keys.h: $(echo $names)"
-          if echo "$names" | grep -qvx test; then echo "active=true" >> "$GITHUB_OUTPUT"; else echo "active=false" >> "$GITHUB_OUTPUT"; fi
+          if echo "$names" | grep -qvx test; then active=true; else active=false; fi
+          echo "active=$active" >> "$GITHUB_OUTPUT"
+          # The option's default, read from its own config block (up to its help text or the next entry).
+          req=$(awk '
+            /^[[:space:]]*config[[:space:]]+ZHAC_OTA_REQUIRE_SIGNATURE[[:space:]]*$/ { seen = 1; inblk = 1; next }
+            inblk && /^[[:space:]]*(help|---help---|config|menuconfig|menu|endmenu|choice|endchoice|comment|if|endif|source)([[:space:]]|$)/ { inblk = 0 }
+            inblk && /^[[:space:]]*default[[:space:]]+y([[:space:]]|$)/ { dy = 1 }
+            END { print (!seen ? "missing" : dy ? "y" : "n") }
+          ' zhac-wired-core/main/Kconfig.projbuild)
+          echo "ZHAC_OTA_REQUIRE_SIGNATURE default in main/Kconfig.projbuild: $req"
+          if [ "$req" = missing ]; then
+            echo "::error title=signature option not found::ZHAC_OTA_REQUIRE_SIGNATURE is not in main/Kconfig.projbuild, so this check cannot tell whether hubs require a signature."
+            exit 1
+          fi
+          if [ "$req" = y ] && [ "$active" != true ]; then
+            echo "::error title=signature required, no release key::ZHAC_OTA_REQUIRE_SIGNATURE is default y but main/release_keys.h holds only the test key: this release would be unsigned and hubs would refuse it. Put the release keys in release_keys.h together with the option. See docs/RELEASE_SIGNING.md."
+            exit 1
+          fi
 
       # Every sibling at the commit release-manifest.json names. The manifest
       # is part of the tagged tree, so the tag alone rebuilds the same inputs.
@@ -330,8 +349,9 @@ jobs:
           path: zhac-wired-*-ota.bin
           if-no-files-found: error
 
-      # A DRAFT: the sign job publishes it once every .sig is uploaded. (make_latest
-      # is set there too: a draft cannot be "latest".)
+      # A DRAFT: the sign job publishes it once every .sig is uploaded, or publish-unsigned
+      # does while only the test key is compiled in. (Both set "latest" when they publish:
+      # a draft cannot be "latest".)
       # A tag with a suffix (v2026100301-rc1) is a test build: a pre-release,
       # which the hub's Firmware page labels and GitHub never marks "latest",
       # so the browser flasher keeps offering the last real release.
