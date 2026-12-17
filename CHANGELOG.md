@@ -60,9 +60,13 @@ contents become the release-tag annotation at `just release`.
   command, and every push (whether it reaches local clients, the remote link or both), with the build option each one
   depends on. `tools/api_contract.py --write` generates it from the code. The build CI fails when the file is out of
   date; when a route, command or push of the last release is gone, or a public route needs the token, without a major
-  version bump; and when something new comes without a version bump. `api/schemas.json` (JSON Schema 2020-12) describes
-  the arguments and replies of the commands and pushes that outside clients use most. `docs/API_CONTRACT.md` says when
-  to bump the version.
+  version bump; and when something new comes without a version bump. A push that loses reach (it no longer
+  reaches the local clients, or no longer reaches the remote link) counts as a removal. The check needs the release tags: in a
+  shallow clone it stops with an error instead of passing. The scanner stops with an error, and names the file and line,
+  when it meets a registration, a push or a command it cannot attribute; the limits (headers and test directories are
+  not read, an emitter reached through a function pointer needs an entry in the tool's table, MQTT is not covered) are in
+  `docs/API_CONTRACT.md`. `api/schemas.json` (JSON Schema 2020-12) describes the arguments and replies of the commands
+  and pushes that outside clients use most. `docs/API_CONTRACT.md` says when to bump the version.
 
 ## [v2026121601] - 2026-12-16
 
