@@ -19,6 +19,7 @@
 #include "device_shadow.h"
 #include "device_timer.h"
 #include "zhc_adapter.h"
+#include "zigbee_diagnostics.h"   // support_fields: the device's log of unhandled frames
 #include "zigbee_pool.h"
 
 [[maybe_unused]] static const char* TAG = "ws_bridge";

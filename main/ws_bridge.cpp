@@ -32,6 +32,7 @@
 #include "esp_heap_caps.h"
 #include "sys_tasks.h"
 #include "zigbee_mgr.h"
+#include "zigbee_diagnostics.h"   // zb_diag_device_snapshot: device.get's unhandled frames
 #include "device_backend.h"
 #include "zap_clock.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
@@ -566,8 +567,10 @@ static int format_device_row(const ZapDevice& d, bool first, char* row, size_t c
                        first, row, cap);
 }
 
-// One cloud page: the devices after IEEE `after` (0 = the first page).
-static void cmd_device_list_page(int fd, uint32_t id, uint64_t after) {
+// One cloud page: the devices after IEEE `after` (0 = the first page). Not inlined: once the compiler pulled this 1.3 KB
+// frame into dispatch_envelope (R4 grew cmd_device_get and tipped its inlining budget), every command's stack grew by
+// 576 B (-fstack-usage: 864 -> 1440).
+__attribute__((noinline)) static void cmd_device_list_page(int fd, uint32_t id, uint64_t after) {
     constexpr size_t kCap  = 8 * 1024;   // remote_client's per-frame cap
     constexpr size_t kTail = 48;         // `],"next_cursor":"0x0123456789ABCDEF"}}`
     char* buf = (char*)heap_caps_malloc(kCap, MALLOC_CAP_SPIRAM);
@@ -670,10 +673,73 @@ static void cmd_device_list(int fd, uint32_t id, JsonDocument& doc) {
 
 // ── device.get ───────────────────────────────────────────────────────
 //
+// How well the hub supports the device (R4): `support` (zhac_support_name), `support_gaps`, `interview` and
+// `app_version`, worked out now from `snap`, a copy of the pool record, and kept nowhere. `dps` is a bitmap of the
+// Tuya datapoints the shadow holds as dp_<n> (bit n of byte n / 8). Call it with the pool lock RELEASED: the
+// classifier's synth may refill from the pool. The caller leaves hub-local devices out (no definition, so they
+// would read "Not supported yet"). The gap and log arrays are ~600 B of the 12 KB the httpd and relay tasks have.
+static void support_fields(JsonObject D, const ZapDevice& snap, const uint8_t* dps) {
+    zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX];
+    size_t ng = 0;
+    D["support"] = zhac_support_name(zhac_adapter_support(&snap, gaps, &ng));
+    JsonArray G = D["support_gaps"].to<JsonArray>();
+    for (size_t i = 0; i < ng; i++) {
+        const zhac_support_gap_t& g = gaps[i];
+        JsonObject o = G.add<JsonObject>();
+        o["reason"] = zhac_gap_reason_name(g.reason);
+        switch (g.reason) {
+            case ZHAC_GAP_UNMAPPED_CLUSTER:
+            case ZHAC_GAP_MFR_CLUSTER:
+            case ZHAC_GAP_SYNTH_LIMIT:
+                o["ep"] = g.ep;
+                o["cluster"] = g.cluster;
+                break;
+            case ZHAC_GAP_OUTPUT_CLUSTERS: {
+                o["ep"] = g.ep;
+                JsonArray c = o["clusters"].to<JsonArray>();
+                for (uint16_t k = 0; k < g.count && k < ZAP_CLUSTERS_PER_EP; k++) c.add(g.clusters[k]);
+                break;
+            }
+            case ZHAC_GAP_MORE: o["count"] = g.count; break;
+            default: break;   // interview_incomplete: the reason alone
+        }
+    }
+    // The Tuya datapoints no definition decodes (the shadow's dp_<n> keys), ascending.
+    // ponytail: an unmapped DP inside a frame that also carries mapped DPs is still not seen; the upgrade path is
+    // per-DP consumption tracking in the dispatch.
+    JsonArray ids;
+    for (int n = 0; n < 256; n++) {
+        if (!(dps[n >> 3] & (1u << (n & 7)))) continue;
+        if (ids.isNull()) {
+            JsonObject o = G.add<JsonObject>();
+            o["reason"] = zhac_gap_reason_name(ZHAC_GAP_TUYA_DP);
+            ids = o["dps"].to<JsonArray>();
+        }
+        ids.add(n);
+    }
+    // Frames no converter took, first seen first. `id` and `mfr` only when the frame held them.
+    ZbDevUnhandled log[ZB_DIAG_DEVICE_MAX];
+    const uint16_t nl = zb_diag_device_snapshot(snap.ieee_addr, log, ZB_DIAG_DEVICE_MAX);
+    for (uint16_t i = 0; i < nl; i++) {
+        JsonObject o = G.add<JsonObject>();
+        o["reason"]  = zhac_gap_reason_name(ZHAC_GAP_UNHANDLED);
+        o["cluster"] = log[i].cluster_id;
+        o["kind"]    = log[i].f.is_cmd ? "cmd" : "attr";
+        if (log[i].f.has_id)  o["id"]  = log[i].f.id;
+        if (log[i].f.has_mfr) o["mfr"] = log[i].f.mfr;
+        o["count"]   = log[i].count;
+    }
+    static const char* const kInterview[] = {"none", "topology_ready", "identity_pending", "identity_ready", "failed"};
+    if (snap.interview_state < sizeof(kInterview) / sizeof(kInterview[0])) D["interview"] = kInterview[snap.interview_state];
+    const int app_version = zhac_adapter_app_version(snap.ieee_addr);
+    if (app_version >= 0) D["app_version"] = app_version;
+}
+
 // Full per-device snapshot for the DeviceDetail page. Includes
 // endpoints, clusters, shadow attrs, and (when a def matches) exposes
 // — same shape the SPA expects from net-core's `device.get` so the
-// existing UI components render unchanged.
+// existing UI components render unchanged. R4 adds `clusters_out`, `secret_keys` and, for a Zigbee device,
+// the support fields (support_fields above).
 static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s) { send_err(fd, id, "missing ieee"); return; }
@@ -729,17 +795,31 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
         eps.add(dev->endpoints[i]);
     }
     JsonArray cls = D["clusters"].to<JsonArray>();
+    JsonArray cls_out = D["clusters_out"].to<JsonArray>();   // rows parallel to eps / clusters: what the endpoint sends
     for (uint8_t i = 0; i < dev->endpoint_count && i < 8; i++) {
         JsonArray row = cls.add<JsonArray>();
+        JsonArray row_out = cls_out.add<JsonArray>();
         for (uint8_t j = 0; j < ZAP_CLUSTERS_PER_EP; j++) {
             if (dev->clusters[i][j] != 0) row.add(dev->clusters[i][j]);
+            if (dev->clusters_out[i][j] != 0) row_out.add(dev->clusters_out[i][j]);
         }
     }
+    const ZapDevice snap = *dev;   // the support fields below are worked out after the unlock
 
     // Every key the shadow holds (up to 320, 152 B each): a PSRAM copy, not a stack array.
     uint16_t nsa = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(dev->ieee_addr, &nsa);
     shadow_attrs_json(D["attrs"].to<JsonObject>(), dev->ieee_addr, sa, nsa);   // as the REST list (json_text.h)
+    // From the same copy: the keys that hold a secret (the page hides their values), and the Tuya datapoints. A key is
+    // added as char* so ArduinoJson copies it: `sa` is freed right after (a const char* would be kept by pointer).
+    uint8_t dps[32] = {};
+    JsonArray secret_keys = D["secret_keys"].to<JsonArray>();
+    for (uint16_t j = 0; sa && j < nsa; j++) {
+        char* key = sa[j].key;
+        const int dp = zhac_adapter_raw_dp_id(key);
+        if (zcl_attr_key_is_secret(key)) secret_keys.add(key);
+        else if (dp >= 0) dps[dp >> 3] |= static_cast<uint8_t>(1u << (dp & 7));
+    }
     free(sa);
 
     // Snapshot model/manuf strings — exposes builder reads them outside the lock.
@@ -750,6 +830,8 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     snprintf(manu_cp,  sizeof(manu_cp),  "%s", dev->manufacturer_name);
     const uint64_t ieee_cp = dev->ieee_addr;
     zigbee_pool_unlock();
+
+    if (snap.protocol != PROTO_LOCAL) support_fields(D, snap, dps);   // outside the lock: the synth may refill from the pool
 
     // "No motion" interval (z2m option occupancy_timeout), only for sensors
     // whose def offers one: the def's default and the interval in force (the

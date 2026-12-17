@@ -52,6 +52,21 @@ contents become the release-tag annotation at `just release`.
     that uses it (or at the next boot when its mark was never written).
   - Host test `test/host/zb_import` (parsing, preview, export, apply order, boot steps, byte order of the addresses,
     refusals); the interview a frame queues: `components/esp_zigbee_backend/test/host` (`iv_requeue`).
+- **`device.get` says how well the hub supports the device** (Zigbee devices only, not the hub's own Hub I/O, Alarm
+  and Hub Sound). New fields: `support` (`definition`, `generic_complete`, `generic_partial`, `none` or `unknown`) and
+  `support_gaps`, the reasons the support is not complete: clusters the hub does not map, output clusters (the
+  commands a remote sends) it ignores, Tuya datapoints no definition decodes, and frames no converter took; also
+  `interview` (the interview state), `clusters_out` (each endpoint's output clusters), `app_version` (when the hub
+  has one) and `secret_keys` (the names of any secret attributes, such as a keypad code, whose values a page must
+  hide). It is worked out when asked and nothing is stored; `device.list` is unchanged. It needs zhac-components with
+  the support status. Not tested on hardware yet.
+
+### Fixed
+
+- **Diagnostics, unhandled ZCL frames:** a report was listed under its command id, and a manufacturer-specific frame
+  under a byte of its manufacturer code. The frame is now read by its real header, so the attribute or command column
+  is right, and each device keeps its own short log of the frames no converter took (cleared when the device is
+  removed, and by a network reset or import). Not tested on hardware yet.
 
 ## [v2026121601] - 2026-12-16
 
