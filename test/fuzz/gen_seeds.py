@@ -7,11 +7,16 @@
 
 regress-* seeds (a fuzz finding's input, committed by hand) are never touched. Python standard library only, except
 that tools/zhac_backup.py (whose pack() writes the backup header) imports `cryptography`, as test/host/backup does.
+The rules seeds read the string literals of the sibling zhac-components checkout's simple_rules host tests
+(ZHAC_COMPONENTS, the `components` directory, overrides ../zhac-components/components).
 """
+import glob
 import importlib.util
 import os
+import re
 import struct
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEEDS = os.path.join(HERE, "seeds")
@@ -130,6 +135,187 @@ def backup_seeds(tool):
     }
 
 
+# ---- zb_import: [selector][body] -------------------------------------------------------------------------------
+# The JSON is built as test/host/zb_import/harness.cpp does (kNet, kDev1, mk, dev); only the fake key.
+
+KEY_HEX = "000102030405060708090a0b0c0d0e0f"
+NET = ('"network":{"coordinator_ieee":"00124b0012345678","pan_id":"1a62","extended_pan_id":"dddddddddddddddd",'
+       '"channel":11,"network_key":"%s","network_key_seq":0,"nwk_frame_counter":123456}' % KEY_HEX)
+DEV1 = ('{"ieee":"00158d0001234567","nwk":"c9e8","name":"Kitchen door","type":"end_device","manufacturer":"LUMI",'
+        '"manufacturer_code":4447,"model":"lumi.sensor_magnet.aq2","power_source":"battery",'
+        '"endpoints":[{"ep":1,"profile":260,"device_id":24321,"in":[0,3,6],"out":[0,4]}]}')
+
+
+def mk(devs, net=NET, created="1765900000"):
+    return ('{"format":"zhac-network-import","version":1,"source":"zigbee2mqtt","created":' + created + "," + net +
+            ',"devices":[' + devs + "]}")
+
+
+def sample(): return mk(DEV1)
+
+
+def dev(i, endpoints='[{"ep":1,"in":[0],"out":[]}]'):
+    """A router (even i) or end device (odd i) with an endpoint, ieee 00158d00000000NN."""
+    return ('{"ieee":"00158d00000000%02x","nwk":"%04x","name":"d%d","type":"%s","endpoints":%s}' %
+            (i, 0x1000 + i, i, "end_device" if i % 2 else "router", endpoints))
+
+
+def import_stage():
+    """zb_import_stage.h encode_stage(): coordinator 00124b0012345678, PAN 1a62, extended PAN dddddddddddddddd, channel 11,
+    key 00..0f, min_fc 223456; the 64-bit numbers little-endian, then the CRC-32 of the first 47 bytes."""
+    b = (b"ZHACIM01" + struct.pack("<Q", 0x00124B0012345678) + le16(0x1A62) + struct.pack("<Q", 0xDDDDDDDDDDDDDDDD) +
+         bytes([11]) + bytes(range(16)) + le32(223456))
+    assert len(b) == 47
+    return b + le32(zlib.crc32(b))
+
+
+def zb_import_seeds():
+    return {
+        "ok-sample": b"\x00" + sample().encode(),
+        "gen-ten": b"\x00" + mk(",".join(dev(i) for i in range(10))).encode(),
+        "gen-no-endpoints": b"\x00" + mk(dev(0, "[]")).encode(),
+        "gen-clusters-cut": b"\x00" + mk(dev(0, '[{"ep":1,"in":[%s],"out":[]}]' % ",".join(map(str, range(20))))).encode(),
+        "gen-names-cut": b"\x00" + mk(DEV1.replace("Kitchen door", "n" * 40).replace("lumi.sensor_magnet.aq2", "m" * 40)).encode(),
+        "gen-escapes": b"\x00" + mk(DEV1.replace("Kitchen door", 'q\\"b\\\\ é Кухня')).encode(),
+        "gen-zha": b"\x00" + sample().replace("zigbee2mqtt", "zha").encode(),
+        "ok-apply": b"\x01" + ('{"confirm":"IMPORT","import":' + sample() + "}").encode(),
+        "gen-apply-bare": b"\x01" + sample().encode(),
+        "ok-stage": b"\x02" + import_stage(),
+    }
+
+
+# ---- ws_json: [f][body]; the call is (f & 0x3f) % 5, the flags 0x40 (keep) and 0x80 (skip bad rows) ---------------
+
+# main/test/host/test_alarm_core.cpp config_json(), the API form (a Cyrillic profile name included)
+ALARM_API = """{"profiles":[
+      {"id":"flood","name":"Flood","class":"water","siren_time":60,"notify_arm":true,
+       "sensors":[{"ieee":"0x00158D0001020304"}],
+       "outputs":[{"ieee":"0x00158D0005060708","kind":"state","value":"off","keep":true},
+                  {"ieee":"0x00158D00090A0B0C","kind":"warning","mode":"emergency"}]},
+      {"id":"night","name":"Ніч","class":"intrusion","role":"night","trigger_delay":20,
+       "sensors":[{"ieee":"0x00158D0001020304","entry":true},{"ieee":"0x1"}]}],
+     "keypads":[{"ieee":"0x10","trusted":true}],"codes":["1234"]}"""
+
+# the stored form: test_alarm_core.cpp stored_config_shape(), one that reads and the refusals
+ALARM_STORED = [
+    '{"v":2,"p":[["a","A",0,0,0,0,180,0,"later"]],"s":[["0000000000000001",1,0,9]],"zz":[1]}',
+    '{"v":2,"p":[]}',
+    '{"v":3,"p":[]}',
+    '{"p":[]}',
+    '{"v":2,"p":[["a","A",5,0,0,0,180,0]]}',
+    '{"v":2,"p":[["a","A",0,4,0,0,180,0]]}',
+    '{"v":2,"p":[["a","A",0,0,0,0,180,0]],"o":[[1,"0000000000000005",0,"burglar","high",1,0]]}',
+    '{"v":2,"p":[["a","A",0,0,0,0,180,0]],"o":[[0,"0000000000000005",3,"","",0,0]]}',
+    '{"v":2,"p":[["a","A",0,0,0,0,180,0]],"o":[[0,"0000000000000005",1,"0123456789012345678901234","",0,0]]}',
+    '{"v":2,"p":[["a","A",0,0,0,0,180,0]],"s":[["5",1,0]]}',
+    '{"v":2,"p":[["a","A",0,0,0,0,180,0]],"c":["12"]}',
+]
+
+
+def opt_key(ieee):
+    """main/device_options_key.h opt_key(): 'o' + the address in 13 base-32 digits."""
+    digits = "0123456789abcdefghijklmnopqrstuv"
+    return "o" + "".join(digits[(ieee >> (5 * i)) & 31] for i in range(12, -1, -1))
+
+
+def ws_json_seeds():
+    seeds = {
+        "ok-alarm-api": b"\x00" + ALARM_API.encode(),
+        "gen-alarm-empty": b"\x00" + b'{"profiles":[]}',
+        "gen-alarm-empty-keep": b"\x40" + b'{"profiles":[]}',
+        "ok-alarm-stored": b"\x01" + ALARM_STORED[0].encode(),
+        "ok-user-io": b"\x02" + b'{"pins":[{"gpio":21,"mode":"out","name":"relay"}]}',
+        "gen-user-io-skip": b"\x82" + (b'{"pins":[{"gpio":21,"mode":"out","name":"relay"},{"gpio":99,"mode":"out","name":"bad"},'
+                                       b'{"gpio":22,"mode":"in","name":"button"}]}'),
+        "ok-transition": b"\x03" + b'{"transition":1.5}',
+        "ok-opt-key": b"\x04" + opt_key(0x00158D0001234567).encode(),
+        "gen-opt-key-high": b"\x04" + b"o" + b"v" * 13,
+    }
+    for i, j in enumerate(ALARM_STORED[1:], 1):
+        seeds["gen-alarm-stored-%d" % i] = b"\x01" + j.encode()
+    for i, t in enumerate(("null", "6553.4", "6553.5", '"1"', "{}")):
+        seeds["gen-transition-%d" % i] = b"\x03" + ('{"transition":%s}' % t).encode()
+    return seeds
+
+
+# ---- rules: [selector][text]; selector & 1: 0 a DSL rule, 1 an expression ---------------------------------------
+
+def c_strings(src):
+    """The string literals of a C++ source, unescaped (\\" \\\\ \\n \\t); comments and character literals skipped."""
+    esc = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "'": "'", "0": "\0"}
+    i, n = 0, len(src)
+    while i < n:
+        if src.startswith("//", i):
+            i = src.find("\n", i)
+            i = n if i < 0 else i
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif src[i] == "'":
+            i += 1
+            while i < n and src[i] != "'":
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+        elif src[i] == '"' and src[i - 1] == "R":   # a raw string: R"delim( ... )delim"
+            m = re.match(r'"([^(\s]*)\(', src[i:])
+            end = src.find(")" + m.group(1) + '"', i)
+            yield src[i + m.end():end]
+            i = end + len(m.group(1)) + 2
+        elif src[i] == '"':
+            j, out = i + 1, []
+            while src[j] != '"':
+                if src[j] == "\\":
+                    out.append(esc.get(src[j + 1], src[j:j + 2]))
+                    j += 2
+                else:
+                    out.append(src[j])
+                    j += 1
+            yield "".join(out)
+            i = j + 1
+        else:
+            i += 1
+
+
+def literals(files):
+    out = set()
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            out.update(c_strings(fh.read()))
+    return out
+
+
+def rules_seeds():
+    c = os.environ.get("ZHAC_COMPONENTS") or os.path.join(HERE, "..", "..", "..", "zhac-components", "components")
+    tests = os.path.join(c, "simple_rules", "test", "host")
+    seeds = {"ok-dsl": b"\x00ON x#a=1 DO log m ENDON", "ok-expr": b"\x01%value%/(%value%-1)"}
+    # every rule text of the tests, at most 150 of them, evenly spread over the sorted list
+    rules = sorted(s for s in literals(sorted(glob.glob(os.path.join(tests, "test_*.cpp")))) if s.startswith("ON ") and
+                   len(s.encode()) <= 1023)
+    rules = [rules[k * len(rules) // 150] for k in range(150)] if len(rules) > 150 else rules
+    for k, s in enumerate(rules):
+        seeds["gen-dsl-%03d" % k] = b"\x00" + s.encode()
+    exprs = sorted(s for s in literals([os.path.join(tests, "test_expr_eval.cpp")]) if 1 <= len(s.encode()) <= 47)
+    for k, s in enumerate(exprs):
+        seeds["gen-expr-%03d" % k] = b"\x01" + s.encode()
+    return seeds
+
+
+# ---- device_cmd: [f][body]; f bit 0 also converts the body as one value, bits 1-2 pick the transition --------------
+
+def device_cmd_seeds():
+    return {
+        "ok-set": b'\x00{"state":"ON","brightness":200}',
+        "gen-color": b'\x00{"color":{"x":0.3,"y":0.3}}',
+        "gen-gradient": b'\x00{"gradient":["#ff0000","#00ff00"],"gradient_style":"linear"}',
+        "gen-transition-only": b'\x00{"transition":2}',
+        "gen-17-keys": b"\x00{" + ",".join('"k%d":%d' % (i, i) for i in range(17)).encode() + b"}",
+        "gen-numbers": b'\x00{"state":true,"level":1e40,"n":-9223372036854775808}',
+        "gen-long-text": b'\x00{"effect":"' + b"a" * 1100 + b'"}',
+        "gen-array-root": b"\x00[1,2]",
+        "gen-value-root": b'\x01{"a":[1,{"b":2}]}',
+    }
+
+
 def write(target, seeds):
     d = os.path.join(SEEDS, target)
     os.makedirs(d, exist_ok=True)
@@ -150,3 +336,7 @@ def write(target, seeds):
 if __name__ == "__main__":
     write("ota_header", ota_seeds())
     write("backup_header", backup_seeds(load_backup_tool()))
+    write("zb_import", zb_import_seeds())
+    write("ws_json", ws_json_seeds())
+    write("rules", rules_seeds())
+    write("device_cmd", device_cmd_seeds())

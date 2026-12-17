@@ -1,2 +1,6 @@
 ota_header 65536
 backup_header 512
+zb_import 65536
+ws_json 32768
+rules 1024
+device_cmd 4096

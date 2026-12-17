@@ -1,0 +1,1 @@
+‚{"pins":[{"gpio":21,"mode":"out","name":"relay"},{"gpio":99,"mode":"out","name":"bad"},{"gpio":22,"mode":"in","name":"button"}]}

@@ -15,6 +15,9 @@
 #                                              its 32-byte copy runs past the 216-byte block
 #                              ota_total       device_ota_core.h: the image size is checked against the file, not
 #                                              against the file after the magic
+#                              preview_key     zb_import_core.cpp: the preview writes the network key's hex after the channel
+#                              export_cut      zb_import_core.cpp: the export loses its closing "]}"
+#                              too_large       zb_import_core.cpp: a document over the size limit is parsed all the same
 # A crashing input is saved as crash-replay-<target>-<seed>-<k> in the repo (in the work directory for a mutant): to
 # reproduce, build the target and run it on that file; to keep it, copy it to test/fuzz/seeds/<target>/regress-<name>.
 # Needs the sibling zhac-components checkout next to this repo for the targets that use it (ZHAC_COMPONENTS
@@ -41,6 +44,9 @@ case "${MUTANT:-}" in
     total_wrap)     mutate backup_format.h '/total(r) > kMaxTotal) return false;/d' backup_header ;;
     stage_overread) mutate backup_format.h 's/get_str(b + 180, r.host, 32, false)/get_str(b + 208, r.host, 32, false)/' backup_header ;;
     ota_total)      mutate device_ota_core.h 's/total > n - i/total > n/' ota_header ;;
+    preview_key)    mutate zb_import_core.cpp '/n\.channel, n\.key_seq);$/a\    for (uint8_t b : n.key) w.fmt("%02x", b);' zb_import ;;
+    export_cut)     mutate zb_import_core.cpp '/w\.raw("\]}");/d' zb_import ;;
+    too_large)      mutate zb_import_core.cpp 's/json \&\& len > (apply ? kMaxApply : kMaxJson)/json \&\& false/' zb_import ;;
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 [ -z "$only" ] || out=$W
