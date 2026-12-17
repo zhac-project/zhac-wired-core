@@ -524,7 +524,7 @@ int main() {
         g_link = LinkView{};
         g_link.have_rx = true;
         g_link.rssi = -78; g_link.rssi_avg = -80; g_link.lqi = 82; g_link.heard_s = 14;
-        g_link.hop_known = true; g_link.direct = true; g_link.last_hop = 0;
+        g_link.polled = true; g_link.hop_known = true; g_link.direct = true; g_link.last_hop = 0;
         g_link.s = zblink::Sum{137, 3, 2, 0};
         g_link.flags = zblink::kLqi | zblink::kRoutes;
         g_link_calls = 0;
@@ -553,6 +553,16 @@ int main() {
                   "  nothing weak: `weak` is still there, empty; the counters are zero or the sums");
         }
 
+        // a routed device no route record names (the hub's tables say nothing of its relay): direct is false, there is no
+        // last_hop (the hub does not know it; it must not say 0 = "the hub itself").
+        g_link.hop_known = false; g_link.direct = false; g_link.last_hop = 0;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["link"]["direct"] == false && d["data"]["link"]["last_hop"].isNull(),
+                  "a routed device without a route record: direct false, no last_hop");
+        }
+
         // device_get_link_before_first_frame_omits_rssi: no frame since boot, no poll yet: only the counters and weak.
         g_link = LinkView{};
         g_link.s = zblink::Sum{0, 0, 1, 0};
@@ -562,7 +572,8 @@ int main() {
             CHECK(parsed && json_of(d["data"]["link"]) == R"({"route_changes":1,"deliveries":0,"failed":0,"rejoins":0,"weak":[]})",
                   "no frame and no poll yet: no rssi, rssi_avg, lqi, heard_s, direct or last_hop");
         }
-        // a frame but no poll: the signal keys without the hop; a poll but no frame: the hop without the signal.
+        // a frame but no poll: the signal keys without the hop (direct is not known yet); a poll but no frame: the hop
+        // without the signal.
         g_link.have_rx = true; g_link.rssi = -60; g_link.rssi_avg = -61; g_link.lqi = 100; g_link.heard_s = 0;
         {
             JsonDocument d;
@@ -571,7 +582,7 @@ int main() {
                       d["data"]["link"]["direct"].isNull() && d["data"]["link"]["last_hop"].isNull(),
                   "a frame but no poll yet: the signal keys, no direct or last_hop");
         }
-        g_link.have_rx = false; g_link.hop_known = true; g_link.direct = true;
+        g_link.have_rx = false; g_link.polled = true; g_link.hop_known = true; g_link.direct = true;
         {
             JsonDocument d;
             const bool parsed = !deserializeJson(d, get());

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // esp_zb_linkstat -- link statistics per Zigbee device and weak-link flags (R8), fed from what the stack hands the
-// backend anyway: the RSSI of every APS frame, the confirm of every send, the announce of a device that rejoined, a
-// route-failure signal, and the stack's own neighbour / routing / route-record tables read every 30 s. Nothing here
+// backend anyway: the RSSI of every APS frame, the confirm of every send, the announce of a device that rejoined, and
+// the stack's own neighbour / routing / route-record tables read every 30 s (a path that changed since the last poll is a
+// route change). Nothing here
 // puts a frame on the air. The rules and the 24 hour window are zb_link_stats.h.
 //
 // Threads: the hooks run on the Zigbee task (`joined` on the interview task); readers (esp_zb_linkstat_get / _flags,
@@ -26,7 +27,8 @@ struct LinkView {
     int8_t   rssi, rssi_avg;      // dBm: the last frame, and the running average the flags use
     uint8_t  lqi;                 // of the last frame (zhc_zb::lqi_from_rssi, as the device list's)
     uint32_t heard_s;             // seconds since that frame
-    bool     direct, hop_known;   // hop_known: a poll resolved how the hub reaches it; direct: a neighbour of the hub
+    bool     polled;              // a poll ran since the entry was made: `direct` is a fact (false = no table names it)
+    bool     direct, hop_known;   // direct: a neighbour of the hub; hop_known: last_hop is valid (a neighbour, or a route record)
     uint16_t last_hop;            // short address of the last relay before it, 0 = the hub (valid with hop_known)
     zblink::Sum s;                // the 24 hour window
     uint8_t  flags;               // zblink::Flag bits at the current thresholds
@@ -41,11 +43,9 @@ void esp_zb_linkstat_delivery(uint64_t ieee, bool ok);
 // Zigbee task. A device the hub knew announced again (rejoin, power cycle). Not counted in the first minute after
 // esp_zb_linkstat_joined: a new device announces again while it is interviewed.
 void esp_zb_linkstat_rejoin(uint64_t ieee);
-// Any task. The hub just made the pool entry of a new device (the interview task, on its first announce or frame).
+// Any task. The hub just made the pool entry of a new device, or took a removed one back (the interview task, on its first
+// announce or frame): what was counted before is dropped.
 void esp_zb_linkstat_joined(uint64_t ieee);
-// Zigbee task. A NWK network-status signal about the device at short address `nwk`; counted when `status` is a route
-// or link failure (zblink::is_route_error).
-void esp_zb_linkstat_route_error(uint16_t nwk, uint8_t status);
 // Zigbee task, from the heartbeat each second: cheap except once every 30 s, when it reads the stack's neighbour,
 // routing and route-record tables in place (and, the first time, allocates the table).
 void esp_zb_linkstat_poll(int64_t now_us);
@@ -63,7 +63,6 @@ inline void esp_zb_linkstat_rx(uint64_t, int8_t) {}
 inline void esp_zb_linkstat_delivery(uint64_t, bool) {}
 inline void esp_zb_linkstat_rejoin(uint64_t) {}
 inline void esp_zb_linkstat_joined(uint64_t) {}
-inline void esp_zb_linkstat_route_error(uint16_t, uint8_t) {}
 inline void esp_zb_linkstat_poll(int64_t) {}
 inline bool esp_zb_linkstat_get(uint64_t, LinkView*) { return false; }
 inline uint8_t esp_zb_linkstat_flags(uint64_t) { return 0; }

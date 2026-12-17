@@ -55,6 +55,7 @@ static std::map<std::string, uint8_t> g_flash;   // durable "namespace/key" -> u
 static std::map<std::string, std::string> g_flash_str;   // durable strings, set by the cases (nvs_set_str stores none)
 static int g_opens_rw = 0;                       // read-write opens (a settings write starts with one)
 static int g_flash_writes = 0;                   // commits that changed a durable value
+static int g_commits = 0;                        // commits that went through
 struct Handle { std::string ns; std::map<std::string, uint8_t> pending; };
 static std::map<nvs_handle_t, Handle> g_open;
 static nvs_handle_t g_next = 1;
@@ -79,6 +80,7 @@ esp_err_t nvs_set_u8(nvs_handle_t h, const char* key, uint8_t v) {
 }
 esp_err_t nvs_commit(nvs_handle_t h) {
     if (g_fail.commit != ESP_OK) return g_fail.commit;   // the pending write is lost with the handle
+    g_commits++;
     Handle& o = g_open.at(h);
     for (auto& kv : o.pending) {
         auto it = g_flash.find(kv.first);
@@ -639,6 +641,10 @@ int main() {
         ck("rssi -100 is saved as 100 and loads back",
            apply("{\"link_thresholds\":{\"rssi\":-100}}") && nv("link_rssi") == 100 && (sys_state_init(), sys_link_thresholds().rssi == -100));
 
+        g_opens_rw = g_commits = 0;
+        ck("one save is one handle and one commit, not five",
+           apply("{\"link_thresholds\":{\"lqi\":71}}") && g_opens_rw == 1 && g_commits == 1 && nv("link_lqi") == 71);
+
         // Refused before anything applies.
         for (const char* bad : {"{\"link_thresholds\":{\"lqi\":256}}", "{\"link_thresholds\":{\"rssi\":-111}}",
                                 "{\"link_thresholds\":{\"lqi\":80.5}}", "{\"link_thresholds\":{\"colour\":1}}",
@@ -660,7 +666,7 @@ int main() {
             const bool r = apply("{\"link_thresholds\":{\"lqi\":70}}");
             g_fail = none;
             const bool applied = sys_link_thresholds().lqi == 70 && g_linkstat_set.size() == 1 && g_linkstat_set.back().lqi == 70;
-            const bool logged_err = logged("link_lqi");
+            const bool logged_err = logged("weak-link limits");
             sys_state_init();
             ck("save FAILS: bad settings, but applied at once", !r && applied && logged_err && sys_link_thresholds() == def);
         }

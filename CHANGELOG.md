@@ -144,10 +144,17 @@ contents become the release-tag annotation at `just release`.
   hub already knows, without sending anything; the scan stays. Statistics start at zero after a restart. Not tested on
   hardware yet.
   - A device that has just paired and announces again while it is being interviewed does not count as rejoining: its
-    announces in the first minute are ignored.
+    announces in the first minute are ignored. The same holds when a device is paired again after a leave or a delete,
+    and its old counters are dropped.
+  - A frame's signal strength is that of the last radio hop, so for a device behind a relay it is the relay's link: the
+    signal flags (`lqi`, `rssi`) are raised for devices the hub hears directly only, and the relay carries its own flag.
+    Failed sends to a device that is offline are not counted, a route error report is no longer counted as a route
+    change, and a route that changed counts once per device per check (every 30 s). `net.map.passive` answers a busy
+    error when the Zigbee stack's lock is not free in time, instead of an out-of-memory one.
   - `device.get` carries `link` for a Zigbee device the hub has statistics for: `rssi`, `rssi_avg`, `lqi`, `heard_s`
-    (once a frame came in since the start), `direct` and `last_hop` (once the hub has read how it reaches the device;
-    `last_hop` is the relay's short address, 0 = the hub), the 24 hour counters `route_changes`, `deliveries`, `failed`
+    (once a frame came in since the start), `direct` (once the hub has read its tables: true for a neighbour of the hub,
+    false when no table says so) and `last_hop` (only when a table names it: the relay's short address, 0 = the hub),
+    the 24 hour counters `route_changes`, `deliveries`, `failed`
     and `rejoins`, and `weak`, the names of the flags that are set. A row of the hub's own device list has `weak` only
     when something is weak.
   - `settings.set` and `POST /api/settings` take `link_thresholds` (`lqi`, `rssi`, `route_changes`, `fail_pct`,

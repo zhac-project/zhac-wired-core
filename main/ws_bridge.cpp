@@ -249,11 +249,16 @@ static void cmd_net_map_get(int fd, uint32_t id) {
 // net.map.passive (R8): the map drawn from what the hub already holds -- its neighbour and routing tables, route records
 // and the frames it heard -- with nothing sent on the air; the reply is the `map` object alone (links may carry rssi and
 // age_s). Not inlined, like cmd_device_list_page: its locals would otherwise grow every command's frame in
-// dispatch_envelope (see the note there). No stack yet answers not_ready.
+// dispatch_envelope (see the note there). No stack yet answers not_ready; a stack whose lock is not free in time, busy.
 __attribute__((noinline)) static void cmd_net_map_passive(int fd, uint32_t id) {
     size_t n = 0;
-    char* data = esp_zb_netmap_passive_json(&n);
-    if (!data) { send_err(fd, id, esp_zigbee_backend_network_up() ? "oom" : "not_ready"); return; }
+    bool busy = false;
+    char* data = esp_zb_netmap_passive_json(&n, &busy);
+    if (!data) {
+        send_err(fd, id, busy ? "the Zigbee stack is busy; try again"
+                         : esp_zigbee_backend_network_up() ? "oom" : "not_ready");
+        return;
+    }
     reply_map(fd, id, data, n);
 }
 
@@ -780,8 +785,10 @@ static void support_fields(JsonObject D, const ZapDevice& snap, const uint8_t* d
 }
 
 // What the hub knows of a Zigbee device's link (R8): `link`, left out when it holds nothing for the device. The signal keys
-// (rssi, rssi_avg, lqi, heard_s) only once a frame came in since boot; direct and last_hop (the short address of the last
-// relay, 0 = the hub) only once a poll of the stack's tables resolved them. The counters are the sums of the last 24 hours:
+// (rssi, rssi_avg, lqi, heard_s) only once a frame came in since boot -- and a frame's RSSI is the last radio hop's, so for
+// a device that is not `direct` it describes its relay's link. `direct` is there once a poll of the stack's tables ran (true:
+// a neighbour of the hub; false: no table says so); last_hop (the short address of the last relay, 0 = the hub) only when a
+// table gave it: a neighbour, or a route record. The counters are the sums of the last 24 hours:
 // `deliveries` = every send the stack confirmed or gave up on, `failed` the ones it gave up on, so failed / deliveries is
 // the share the weak-link flag tests. `weak` is always there, empty when nothing is. Not inlined: its LinkView would grow
 // cmd_device_get's frame, and that function is the one whose inlining into dispatch_envelope cost every command 576 B (see
@@ -797,10 +804,8 @@ static void link_fields(JsonObject D, uint64_t ieee) {
         L["lqi"]      = v.lqi;
         L["heard_s"]  = v.heard_s;
     }
-    if (v.hop_known) {
-        L["direct"]   = v.direct;
-        L["last_hop"] = v.last_hop;
-    }
+    if (v.polled)    L["direct"]   = v.direct;
+    if (v.hop_known) L["last_hop"] = v.last_hop;
     L["route_changes"] = v.s.route;
     L["deliveries"]    = v.s.ok + v.s.fail;
     L["failed"]        = v.s.fail;

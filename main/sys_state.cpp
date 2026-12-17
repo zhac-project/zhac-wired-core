@@ -267,15 +267,16 @@ zblink::Thresholds sys_link_thresholds() { return zblink::unpack(s_link.load(std
 bool sys_set_link_thresholds(const zblink::Thresholds& t) {
     s_link.store(zblink::pack(t));   // not security: applies at once, saved or not
     const uint8_t v[] = {t.lqi, static_cast<uint8_t>(-t.rssi), t.route_changes, t.fail_pct, t.rejoins};
-    bool saved = true;
-    for (size_t i = 0; i < sizeof(v); i++) {
-        const esp_err_t e = nvs_set_u8_commit("sys_cfg", kLinkKeys[i].nvs_key, v[i]);
-        if (e != ESP_OK) {
-            ESP_LOGE(TAG, "%s=%u not saved: %s", kLinkKeys[i].nvs_key, (unsigned)v[i], esp_err_to_name(e));
-            saved = false;
-        }
+    // One handle, five values, one commit: a flash write per limit would be five.
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("sys_cfg", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        for (size_t i = 0; i < sizeof(v) && e == ESP_OK; i++) e = nvs_set_u8(h, kLinkKeys[i].nvs_key, v[i]);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
     }
-    return saved;
+    if (e != ESP_OK) ESP_LOGE(TAG, "weak-link limits not saved: %s", esp_err_to_name(e));
+    return e == ESP_OK;
 }
 
 uint8_t sys_log_cloud() { return s_log_cloud.load(std::memory_order_relaxed); }

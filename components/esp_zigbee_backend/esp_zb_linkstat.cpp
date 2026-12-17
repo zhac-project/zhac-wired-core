@@ -115,12 +115,6 @@ void esp_zb_linkstat_joined(uint64_t ieee) {
     touch(ieee, [](Entry& e, uint32_t now) { zblink::note_joined(e, now); });
 }
 
-void esp_zb_linkstat_route_error(uint16_t nwk, uint8_t status) {
-    if (!zblink::is_route_error(status)) return;
-    const uint64_t ieee = ieee_of(nwk);
-    touch(ieee, [](Entry& e, uint32_t now) { zblink::note_route_change(e, now); });
-}
-
 // ---- The poll (Zigbee task, from the heartbeat) ---------------------------------------------------------------------
 
 void esp_zb_linkstat_poll(int64_t now_us) {
@@ -151,7 +145,8 @@ void esp_zb_linkstat_poll(int64_t now_us) {
             taskEXIT_CRITICAL(&s_mux);
         }
     }
-    {   // Routing table: a different next hop than at the last poll is a route change. Only a live route counts.
+    {   // Routing table: a different next hop than at the last poll is a route change (one per device per poll, counted
+        // when the round ends: zblink::end_round). Only a live route counts.
         ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
         ezb_nwk_route_info_t r{};
         while (ezb_nwk_get_next_route(&it, &r) == EZB_ERR_NONE) {
@@ -160,7 +155,7 @@ void esp_zb_linkstat_poll(int64_t now_us) {
             const uint64_t ieee = ieee_of(r.dest_addr);
             if (!ieee) continue;
             taskENTER_CRITICAL(&s_mux);
-            if (Entry* e = t->get(ieee, now)) zblink::note_route(*e, r.next_hop_addr, r.dest_addr, now);
+            if (Entry* e = t->get(ieee, now)) zblink::note_route(*e, r.next_hop_addr, r.dest_addr);
             taskEXIT_CRITICAL(&s_mux);
         }
     }
@@ -173,16 +168,16 @@ void esp_zb_linkstat_poll(int64_t now_us) {
             const uint64_t ieee = ieee_of(rec.dest_address);
             if (!ieee) continue;
             taskENTER_CRITICAL(&s_mux);
-            if (Entry* e = t->get(ieee, now)) zblink::note_record(*e, round, rec.path, rec.relay_count, now);
+            if (Entry* e = t->get(ieee, now)) zblink::note_record(*e, round, rec.path, rec.relay_count);
             taskEXIT_CRITICAL(&s_mux);
         }
     }
 
-    // A device no table named this round is not a neighbour any more and its hop is unknown. In chunks, so the
-    // interrupts are never off for more than a few stores' time.
+    // The round ends: a path change is counted, and a device no table named is not a neighbour and its hop is unknown. In
+    // chunks, so the interrupts are never off for more than a few stores' time.
     for (size_t i = 0; i < t->n; i += kChunk) {
         taskENTER_CRITICAL(&s_mux);
-        for (size_t j = i; j < t->n && j < i + kChunk; ++j) zblink::end_round(t->e[j], round);
+        for (size_t j = i; j < t->n && j < i + kChunk; ++j) zblink::end_round(t->e[j], round, now);
         taskEXIT_CRITICAL(&s_mux);
     }
 
@@ -210,6 +205,7 @@ bool esp_zb_linkstat_get(uint64_t ieee, LinkView* out) {
     out->rssi_avg   = e.rssi_avg;
     out->lqi        = e.have_rx ? zhc_zb::lqi_from_rssi(e.rssi) : uint8_t(0);
     out->heard_s    = e.have_rx ? zblink::age_s(now, e.rx_s) : 0;
+    out->polled     = e.polled;
     out->direct     = e.direct;
     out->hop_known  = e.hop_known;
     out->last_hop   = e.last_hop;
@@ -253,7 +249,8 @@ Neighbor chain_node(uint16_t nwk, uint8_t type) {
 
 }  // namespace
 
-char* esp_zb_netmap_passive_json(size_t* len) {
+char* esp_zb_netmap_passive_json(size_t* len, bool* busy) {
+    if (busy) *busy = false;
     auto* known = static_cast<Known*>(heap_caps_calloc(ZAP_MAX_DEVICES, sizeof(Known), MALLOC_CAP_SPIRAM));
     auto* local = static_cast<Neighbor*>(heap_caps_calloc(kLocalMax, sizeof(Neighbor), MALLOC_CAP_SPIRAM));
     auto* hops  = static_cast<Hop*>(heap_caps_calloc(kHopMax, sizeof(Hop), MALLOC_CAP_SPIRAM));
@@ -326,6 +323,7 @@ char* esp_zb_netmap_passive_json(size_t* len) {
                 }
             }
         }
+        if (!got && busy) *busy = true;   // the stack's lock was not free in time: not "out of memory"
         if (got && xpan.u64 != 0) {
             // A destination's type, from the pool (a relay is a router already).
             const auto type_of = [&](Neighbor& n) {

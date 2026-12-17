@@ -12,7 +12,9 @@
 //     covers the last 24 to 25 hours;
 //   * how the hub reaches it, as the stack's tables said at the last poll (direct neighbour / last relay).
 //
-// A threshold of 0 turns that flag off. The signal flags need a frame heard in the last 24 hours.
+// A threshold of 0 turns that flag off. The signal flags (lqi, rssi) need a frame heard in the last 24 hours, and a
+// device the hub hears directly: a frame's RSSI is the last radio hop's, so for a device behind a relay it measures the
+// relay's link, and the relay carries its own flag.
 #pragma once
 
 #include "../esp_zb_lqi.h"
@@ -85,10 +87,12 @@ struct Entry {
     bool     have_rx;     // a frame with a reading came in since boot
     uint32_t rx_s;        // when (monotonic s): the last frame; for an entry no frame has reached, when it was made
     bool     direct;      // in the hub's neighbour table at the last poll
+    bool     polled;      // a poll round has ended on this entry: `direct` is what the tables said, not "not asked yet"
     uint16_t last_hop;    // short address of the last relay before the device, 0 = the hub itself (valid with hop_known)
     bool     hop_known;
     uint8_t  sig_set;     // bit per path kind: the signature below holds a value
     uint8_t  hop_seq;     // the poll round that last saw the device in a table (note_neighbor / note_record), 0 = none
+    uint8_t  chg;         // this round's path changes (kChg*), counted once when the round ends
     uint16_t sig[2];      // the last path signature seen: 0 the routing table's next hop, 1 the route record's relays
     uint32_t joined_s;    // when the hub made the device's pool entry (a new pairing), 0 = it was there before
 };
@@ -127,9 +131,15 @@ inline void note_delivery(Entry& e, bool ok, uint32_t now_s) {
 
 inline void note_route_change(Entry& e, uint32_t now_s) { sat_inc(slot(e, now_s).route); }
 
-// The hub just made the device's pool entry (a new pairing). Its announces in the next kJoinGraceS seconds are the
-// pairing itself (a device often announces two or three times while it is interviewed), not rejoins.
-inline void note_joined(Entry& e, uint32_t now_s) { e.joined_s = now_s ? now_s : 1; }
+// The hub just made the device's pool entry (a new pairing, or a pairing again after a leave or a delete): what was
+// counted for the device before is not this one's, so the 24 hours start over. Its announces in the next kJoinGraceS
+// seconds are the pairing itself (a device often announces two or three times while it is interviewed), not rejoins.
+inline void note_joined(Entry& e, uint32_t now_s) {
+    for (Bucket& b : e.b) b = Bucket{};
+    e.sig_set = 0;
+    e.chg = 0;
+    e.joined_s = now_s ? now_s : 1;
+}
 
 // A device the hub knew announced again (a rejoin, a power cycle).
 inline void note_rejoin(Entry& e, uint32_t now_s) {
@@ -137,15 +147,19 @@ inline void note_rejoin(Entry& e, uint32_t now_s) {
     sat_inc(slot(e, now_s).rejoin);
 }
 
+// What a poll round saw of the path to a device (Entry::chg): the routing table's next hop changed, the route record
+// changed, the device has a route record in this round.
+inline constexpr uint8_t kChgHop = 1, kChgRecord = 2, kHasRecord = 4;
+
 // The path the stack holds to the device, as a 16-bit signature: kind 0 the routing table's next hop, 1 the route
-// record. The first value seen is stored, a different one later is one route change.
-inline void note_path(Entry& e, unsigned kind, uint16_t sig, uint32_t now_s) {
+// record. The first value seen is stored, a different one later is a change for this round (end_round counts it).
+inline void note_path(Entry& e, unsigned kind, uint16_t sig) {
     if (kind > 1) return;
-    const uint8_t bit = static_cast<uint8_t>(1u << kind);
+    const uint8_t bit = static_cast<uint8_t>(1u << kind);   // = kChgHop / kChgRecord
     if (!(e.sig_set & bit)) { e.sig_set = static_cast<uint8_t>(e.sig_set | bit); e.sig[kind] = sig; return; }
     if (e.sig[kind] == sig) return;
     e.sig[kind] = sig;
-    note_route_change(e, now_s);
+    e.chg = static_cast<uint8_t>(e.chg | bit);
 }
 
 // FNV-1a over the relays' short addresses, in order: the signature of a route record.
@@ -160,8 +174,8 @@ inline uint16_t path_sig(const uint16_t* relays, size_t n) {
 
 // The routing table's row for the device: the next hop. A route straight to the device has signature 0, so a device that
 // rejoined under a new short address (its next hop is itself) is not a route change.
-inline void note_route(Entry& e, uint16_t next_hop, uint16_t dest, uint32_t now_s) {
-    note_path(e, 0, next_hop == dest ? uint16_t(0) : next_hop, now_s);
+inline void note_route(Entry& e, uint16_t next_hop, uint16_t dest) {
+    note_path(e, 0, next_hop == dest ? uint16_t(0) : next_hop);
 }
 
 // ---- How the hub reaches a device: one poll round --------------------------------------------------------------------
@@ -169,7 +183,8 @@ inline void note_route(Entry& e, uint16_t next_hop, uint16_t dest, uint32_t now_
 // A poll reads the stack's neighbour table and route records into a round `r` (Table::begin_round) and ends it with
 // end_round on every entry. The device's hop is what the latest round that named it said: a neighbour of the hub
 // (direct, hop 0) outranks a route record (not direct, the record's last relay), whatever order they are read in; a
-// device no table named is not direct and its hop is unknown.
+// device no table named is not direct and its hop is unknown. A path that changed is one route change for the round,
+// counted at its end: the route record's if the device has one in the round, else the routing table's next hop.
 
 inline void note_neighbor(Entry& e, uint8_t round) {
     e.direct = true;
@@ -180,9 +195,10 @@ inline void note_neighbor(Entry& e, uint8_t round) {
 
 // A route record of the device: `relays` in order from the hub, `n` of them (0 = straight to the hub). Also the
 // record's signature, for the route-change count.
-inline void note_record(Entry& e, uint8_t round, const uint16_t* relays, size_t n, uint32_t now_s) {
+inline void note_record(Entry& e, uint8_t round, const uint16_t* relays, size_t n) {
     if (n > kMaxRelays) n = kMaxRelays;
-    note_path(e, 1, path_sig(relays, n), now_s);
+    e.chg = static_cast<uint8_t>(e.chg | kHasRecord);
+    note_path(e, 1, path_sig(relays, n));
     if (e.hop_seq == round && e.direct) return;   // a neighbour of the hub this round: its own table wins
     e.direct = false;                             // it was one in an earlier round, and no table says so now
     e.hop_known = true;
@@ -190,21 +206,16 @@ inline void note_record(Entry& e, uint8_t round, const uint16_t* relays, size_t 
     e.hop_seq = round;
 }
 
-// The round `round` is over: a device no table named in it loses its hop.
-inline void end_round(Entry& e, uint8_t round) {
+// The round `round` is over (at `now_s`): a path change is counted, and a device no table named loses its hop.
+inline void end_round(Entry& e, uint8_t round, uint32_t now_s) {
+    const bool changed = (e.chg & kHasRecord) ? (e.chg & kChgRecord) : (e.chg & kChgHop);
+    if (changed) note_route_change(e, now_s);
+    e.chg = 0;
+    e.polled = true;
     if (e.hop_seq == round) return;
     e.direct = false;
     e.hop_known = false;
     e.last_hop = 0;
-}
-
-// NWK network-status codes that mean a route or a link failed (D7): no route, tree link failure, link failure,
-// parent link failure, source route failure, many-to-one route failure.
-inline bool is_route_error(uint8_t nwk_status) {
-    switch (nwk_status) {
-        case 0x00: case 0x01: case 0x02: case 0x09: case 0x0b: case 0x0c: return true;
-        default: return false;
-    }
 }
 
 // ---- The window ---------------------------------------------------------------------------------------------------
@@ -227,7 +238,7 @@ enum Flag : uint8_t { kLqi = 1, kRssi = 2, kRoutes = 4, kFailures = 8, kRejoins 
 
 inline uint8_t flags(const Entry& e, const Thresholds& t, uint32_t now_s) {
     uint8_t f = 0;
-    if (e.have_rx && age_s(now_s, e.rx_s) <= kStaleS) {
+    if (e.direct && e.have_rx && age_s(now_s, e.rx_s) <= kStaleS) {   // a routed device's frames carry its relay's signal
         if (t.lqi && zhc_zb::lqi_from_rssi(e.rssi_avg) < t.lqi) f |= kLqi;
         if (t.rssi && e.rssi_avg < t.rssi) f |= kRssi;
     }

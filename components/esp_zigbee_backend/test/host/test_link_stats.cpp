@@ -26,6 +26,13 @@ static void expect_eq(const char* what, long got, long want) {
 constexpr uint32_t H = 3600;
 const Thresholds kDef{};
 
+// A device in the hub's neighbour table: the only kind whose frames say anything about its own link.
+static Entry direct_entry() {
+    Entry e{};
+    note_neighbor(e, 1);
+    return e;
+}
+
 // Review Focus 1 -----------------------------------------------------------------------------------------------------
 
 static void window_expires_after_24h() {
@@ -76,11 +83,11 @@ static void counters_saturate() {
 // Review Focus 2 -----------------------------------------------------------------------------------------------------
 
 static void lqi_flag_boundary() {
-    Entry a{};
+    Entry a = direct_entry();
     note_rx(a, -80, 100);
     expect_eq("-80 dBm reads LQI 79", zhc_zb::lqi_from_rssi(a.rssi_avg), 79);
     expect("LQI 79 < 80 flags lqi", (flags(a, kDef, 100) & kLqi) != 0);
-    Entry b{};
+    Entry b = direct_entry();
     note_rx(b, -79, 100);
     expect_eq("-79 dBm reads LQI 83", zhc_zb::lqi_from_rssi(b.rssi_avg), 83);
     expect("LQI 83 does not flag", (flags(b, kDef, 100) & kLqi) == 0);
@@ -91,22 +98,22 @@ static void lqi_flag_boundary() {
 }
 
 static void rssi_flag_boundary() {
-    Entry a{};
+    Entry a = direct_entry();
     note_rx(a, -85, 100);
     expect("-85 dBm is not below -85", (flags(a, kDef, 100) & kRssi) == 0);
-    Entry b{};
+    Entry b = direct_entry();
     note_rx(b, -86, 100);
     expect("-86 dBm is below -85", (flags(b, kDef, 100) & kRssi) != 0);
 }
 
 static void rssi_flag_uses_average() {
-    Entry e{};
+    Entry e = direct_entry();
     for (int i = 0; i < 5; ++i) note_rx(e, -70, 100 + i);
     note_rx(e, -95, 110);
     expect("one -95 after five -70 does not flag rssi", (flags(e, kDef, 110) & kRssi) == 0);
     expect("... nor lqi", (flags(e, kDef, 110) & kLqi) == 0);
     expect("... the last frame is still -95", e.rssi == -95);
-    Entry w{};
+    Entry w = direct_entry();
     for (int i = 0; i < 5; ++i) note_rx(w, -95, 100 + i);
     expect("five -95 flag rssi", (flags(w, kDef, 105) & kRssi) != 0);
     expect("... and lqi", (flags(w, kDef, 105) & kLqi) != 0);
@@ -169,10 +176,45 @@ static void routes_and_rejoins_flag_at_the_limit() {
 }
 
 static void stale_signal_not_flagged() {
-    Entry e{};
+    Entry e = direct_entry();
     note_rx(e, -100, 1000);
     expect("fresh -100 dBm flags", flags(e, kDef, 1000 + H) == (kLqi | kRssi));
     expect_eq("the same signal 25 h later flags nothing", flags(e, kDef, 1000 + 25 * H), 0);
+}
+
+// The exact edge: a signal exactly 24 h old still counts, one second older says nothing about the link now.
+static void stale_boundary_is_exact() {
+    Entry e = direct_entry();
+    note_rx(e, -100, 1000);
+    expect_eq("heard 24 h ago to the second: still flags", flags(e, kDef, 1000 + kStaleS), kLqi | kRssi);
+    expect_eq("24 h and 1 s: no signal flag", flags(e, kDef, 1000 + kStaleS + 1), 0);
+    Entry a = direct_entry();
+    note_rx(a, -100, 10);
+    note_rx(a, -60, 10 + kStaleS);
+    expect("a reading exactly 24 h after the last still averages with it", a.rssi_avg == -90);
+    Entry b = direct_entry();
+    note_rx(b, -100, 10);
+    note_rx(b, -60, 10 + kStaleS + 1);
+    expect("one second later the average restarts", b.rssi_avg == -60);
+}
+
+// A frame's RSSI is the last radio hop's: for a device behind a relay it is the relay's link, which has its own flag.
+static void signal_flags_only_for_direct_devices() {
+    Entry routed{};
+    for (int i = 0; i < 6; ++i) note_rx(routed, -95, 100 + i);
+    expect_eq("a routed device averaging -95 dBm: no lqi or rssi flag", flags(routed, kDef, 110), 0);
+    Entry direct = direct_entry();
+    for (int i = 0; i < 6; ++i) note_rx(direct, -95, 100 + i);
+    expect_eq("a direct one flags both", flags(direct, kDef, 110), kLqi | kRssi);
+    // The same device once a record puts it behind a relay.
+    const uint16_t relays[] = {0x1234};
+    note_record(direct, 2, relays, 1);
+    end_round(direct, 2, 100);
+    expect_eq("... and none after it is seen behind a relay", flags(direct, kDef, 120), 0);
+    // The other flags do not care how the device is reached.
+    for (int i = 0; i < 3; ++i) note_rejoin(routed, 130);
+    for (int i = 0; i < 20; ++i) note_delivery(routed, false, 130);
+    expect_eq("rejoins and failures still flag a routed device", flags(routed, kDef, 130), kFailures | kRejoins);
 }
 
 static void no_frame_no_signal_flag() {
@@ -182,7 +224,7 @@ static void no_frame_no_signal_flag() {
 }
 
 static void zero_turns_a_flag_off() {
-    Entry e{};
+    Entry e = direct_entry();
     note_rx(e, -100, 100);
     for (int i = 0; i < 20; ++i) note_delivery(e, false, 100);
     for (int i = 0; i < 20; ++i) note_route_change(e, 100);
@@ -207,27 +249,83 @@ static void flag_names() {
 
 // The signals the glue counts -----------------------------------------------------------------------------------------
 
+// A path change is counted when the poll round ends (end_round), once per device per round.
 static void route_changes_from_path_signatures() {
     Entry e{};
-    note_path(e, 0, 0x1234, 100);
+    uint8_t r = 0;
+    note_route(e, 0x1234, 0x9999);
+    end_round(e, ++r, 100);
     expect_eq("first sight is not a change", sum24(e, 100).route, 0);
-    note_path(e, 0, 0x1234, 130);
+    note_route(e, 0x1234, 0x9999);
+    end_round(e, ++r, 130);
     expect_eq("the same next hop is not a change", sum24(e, 130).route, 0);
-    note_path(e, 0, 0x2345, 160);
+    note_route(e, 0x2345, 0x9999);
+    expect_eq("a change is not counted before the round ends", sum24(e, 160).route, 0);
+    end_round(e, ++r, 160);
     expect_eq("a different next hop is one change", sum24(e, 160).route, 1);
-    note_path(e, 0, 0x2345, 190);
+    note_route(e, 0x2345, 0x9999);
+    end_round(e, ++r, 190);
     expect_eq("... counted once", sum24(e, 190).route, 1);
-    note_path(e, 1, 0x7777, 200);
-    expect_eq("the record signature is its own: first sight", sum24(e, 200).route, 1);
-    note_path(e, 1, 0x7778, 230);
-    expect_eq("a changed record is a change", sum24(e, 230).route, 2);
-    note_path(e, 0, 0, 260);
-    expect_eq("a direct route (signature 0) is a value like another", sum24(e, 260).route, 3);
-    note_path(e, 0, 0, 290);
-    expect_eq("... and stays one", sum24(e, 290).route, 3);
-    note_path(e, 5, 1, 300);
-    note_path(e, 5, 2, 300);
-    expect_eq("an unknown kind is ignored", sum24(e, 300).route, 3);
+    note_route(e, 0x9999, 0x9999);   // straight to the device: signature 0, a value like another
+    end_round(e, ++r, 220);
+    expect_eq("a direct route is a change from a relayed one", sum24(e, 220).route, 2);
+    note_route(e, 0x9999, 0x9999);
+    end_round(e, ++r, 250);
+    expect_eq("... and stays one", sum24(e, 250).route, 2);
+    note_path(e, 5, 1);
+    note_path(e, 5, 2);
+    end_round(e, ++r, 280);
+    expect_eq("an unknown kind is ignored", sum24(e, 280).route, 2);
+    end_round(e, ++r, 310);
+    expect_eq("a round that names no path is no change", sum24(e, 310).route, 2);
+}
+
+// The routing table and the route record both move when a route does: that is still one change for the round, and the
+// record is the one that counts when the device has one.
+static void one_route_change_per_device_per_round() {
+    Entry e{};
+    const uint16_t a[] = {0x1111, 0x2222}, b[] = {0x1111, 0x3333};
+    note_route(e, 0x1111, 0x4444);
+    note_record(e, 1, a, 2);
+    end_round(e, 1, 100);
+    expect_eq("round 1: first sight of both", sum24(e, 100).route, 0);
+    note_route(e, 0x5555, 0x4444);
+    note_record(e, 2, b, 2);
+    end_round(e, 2, 130);
+    expect_eq("round 2: the next hop and the record both changed: one change", sum24(e, 130).route, 1);
+    note_route(e, 0x6666, 0x4444);
+    note_record(e, 3, b, 2);
+    end_round(e, 3, 160);
+    expect_eq("round 3: only the next hop moved while a record says otherwise: the record decides, no change",
+              sum24(e, 160).route, 1);
+    note_route(e, 0x7777, 0x4444);
+    end_round(e, 4, 190);
+    expect_eq("round 4: no record this round, the next hop changed: one change", sum24(e, 190).route, 2);
+    note_record(e, 5, a, 2);
+    end_round(e, 5, 220);
+    expect_eq("round 5: the record is back with other relays than the last one seen: one change", sum24(e, 220).route, 3);
+    note_route(e, 0x7777, 0x4444);
+    note_record(e, 6, a, 2);
+    end_round(e, 6, 250);
+    expect_eq("round 6: nothing moved", sum24(e, 250).route, 3);
+}
+
+// An entry no poll has ended a round on says nothing about how the hub reaches the device; one that has says "not direct"
+// when no table names it.
+static void polled_means_direct_is_a_fact() {
+    Entry e{};
+    expect("a new entry: not polled yet", !e.polled && !e.direct && !e.hop_known);
+    end_round(e, 1, 100);
+    expect("a round ended and no table named it: polled, not direct, hop unknown", e.polled && !e.direct && !e.hop_known);
+    const uint16_t relays[] = {0x1234};
+    note_record(e, 2, relays, 1);
+    end_round(e, 2, 130);
+    expect("behind a relay: polled, not direct, hop known", e.polled && !e.direct && e.hop_known && e.last_hop == 0x1234);
+    note_neighbor(e, 3);
+    end_round(e, 3, 160);
+    expect("a neighbour: polled, direct", e.polled && e.direct && e.hop_known && e.last_hop == 0);
+    end_round(e, 4, 190);
+    expect("and unnamed again: still polled, no longer direct", e.polled && !e.direct && !e.hop_known);
 }
 
 static void path_signature() {
@@ -239,18 +337,6 @@ static void path_signature() {
     expect("a shorter path differs", path_sig(a, 3) != path_sig(c, 2));
     expect("no relay (direct to the concentrator) has a signature too", path_sig(a, 0) == path_sig(b, 0));
     expect("... not the one of a relay", path_sig(a, 0) != path_sig(a, 1));
-}
-
-static void route_error_codes() {
-    expect("0x0b source route failure", is_route_error(0x0b));
-    expect("0x00 no route", is_route_error(0x00));
-    expect("0x01 tree link failure", is_route_error(0x01));
-    expect("0x02 link failure", is_route_error(0x02));
-    expect("0x09 parent link failure", is_route_error(0x09));
-    expect("0x0c many-to-one failure", is_route_error(0x0c));
-    expect("0x03 low battery is not one", !is_route_error(0x03));
-    expect("0x0a validate route is not one", !is_route_error(0x0a));
-    expect("0x0d address conflict is not one", !is_route_error(0x0d));
 }
 
 static void rejoin_counts() {
@@ -267,38 +353,38 @@ static void rejoin_counts() {
 static void round_neighbour_then_record() {
     Entry e{};
     note_neighbor(e, 1);
-    end_round(e, 1);
+    end_round(e, 1, 100);
     expect("round 1: a neighbour of the hub", e.direct && e.hop_known && e.last_hop == 0);
     const uint16_t relays[] = {0x1111, 0x1234};
-    note_record(e, 2, relays, 2, 100);   // round 2: only a route record names it now
-    end_round(e, 2);
+    note_record(e, 2, relays, 2);   // round 2: only a route record names it now
+    end_round(e, 2, 100);
     expect("round 2: no longer direct (a record says it sits behind a relay)", !e.direct);
     expect("... its last hop is the record's last relay", e.hop_known && e.last_hop == 0x1234);
-    end_round(e, 2);
+    end_round(e, 2, 100);
     expect("... and the end of the round keeps what this round saw", !e.direct && e.hop_known && e.last_hop == 0x1234);
 }
 
 static void round_neighbour_then_nothing() {
     Entry e{};
     note_neighbor(e, 1);
-    end_round(e, 1);
-    end_round(e, 2);   // round 2: no table names it
+    end_round(e, 1, 100);
+    end_round(e, 2, 100);   // round 2: no table names it
     expect("a device no table names is cleared: not direct, hop unknown", !e.direct && !e.hop_known && e.last_hop == 0);
     const uint16_t relays[] = {0x2222};
-    note_record(e, 3, relays, 1, 100);
-    end_round(e, 3);
-    end_round(e, 4);
+    note_record(e, 3, relays, 1);
+    end_round(e, 3, 100);
+    end_round(e, 4, 100);
     expect("a record's hop is cleared the same way", !e.direct && !e.hop_known && e.last_hop == 0);
 }
 
 static void round_record_then_neighbour() {
     Entry e{};
     const uint16_t relays[] = {0x1234};
-    note_record(e, 1, relays, 1, 100);
-    end_round(e, 1);
+    note_record(e, 1, relays, 1);
+    end_round(e, 1, 100);
     expect("round 1: behind a relay", !e.direct && e.hop_known && e.last_hop == 0x1234);
     note_neighbor(e, 2);
-    end_round(e, 2);
+    end_round(e, 2, 100);
     expect("round 2: it came into the hub's neighbour table", e.direct && e.hop_known && e.last_hop == 0);
 }
 
@@ -306,13 +392,13 @@ static void round_neighbour_wins_inside_a_round() {
     const uint16_t relays[] = {0x1234};
     Entry a{};
     note_neighbor(a, 5);
-    note_record(a, 5, relays, 1, 100);   // the record comes second
-    end_round(a, 5);
+    note_record(a, 5, relays, 1);   // the record comes second
+    end_round(a, 5, 100);
     expect("neighbour then record in one round: direct stays", a.direct && a.hop_known && a.last_hop == 0);
     Entry b{};
-    note_record(b, 5, relays, 1, 100);   // the record comes first
+    note_record(b, 5, relays, 1);   // the record comes first
     note_neighbor(b, 5);
-    end_round(b, 5);
+    end_round(b, 5, 100);
     expect("record then neighbour in one round: direct", b.direct && b.hop_known && b.last_hop == 0);
 }
 
@@ -326,47 +412,57 @@ static void round_counter_wraps() {
     const uint8_t r255 = t.begin_round();
     expect("rounds count up", r254 == 254 && r255 == 255);
     note_neighbor(*e, r255);
-    for (Entry& x : t.e) end_round(x, r255);
+    for (Entry& x : t.e) end_round(x, r255, 100);
     expect("seen in round 255", e->direct);
     const uint8_t r1 = t.begin_round();
     expect("after 255 the counter skips 0 (a fresh entry's mark) and goes on at 1", r1 == 1);
-    for (Entry& x : t.e) end_round(x, r1);
+    for (Entry& x : t.e) end_round(x, r1, 100);
     expect("absent in the first round after the wrap: cleared", !e->direct && !e->hop_known);
     note_neighbor(*e, r1);
     const uint8_t r2 = t.begin_round();
     expect("... and 2 follows 1", r2 == 2);
-    for (Entry& x : t.e) end_round(x, r2);
+    for (Entry& x : t.e) end_round(x, r2, 100);
     expect("one round later it is cleared again", !e->direct);
 }
 
 static void record_without_relays() {
     Entry e{};
-    note_record(e, 1, nullptr, 0, 100);
-    end_round(e, 1);
+    note_record(e, 1, nullptr, 0);
+    end_round(e, 1, 100);
     expect("a record with no relay: straight to the hub, hop 0, not a neighbour", !e.direct && e.hop_known && e.last_hop == 0);
     const uint16_t many[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-    note_record(e, 2, many, 16, 100);
+    note_record(e, 2, many, 16);
     expect("more relays than the stack holds: the first 12 count", e.last_hop == 12);
 }
 
 static void record_and_route_count_changes() {
     Entry e{};
     const uint16_t a[] = {0x1111, 0x2222}, b[] = {0x1111, 0x3333};
-    note_record(e, 1, a, 2, 100);
-    note_record(e, 2, a, 2, 130);
+    note_record(e, 1, a, 2);
+    end_round(e, 1, 100);
+    note_record(e, 2, a, 2);
+    end_round(e, 2, 130);
     expect_eq("the same relays again: no change", sum24(e, 130).route, 0);
-    note_record(e, 3, b, 2, 160);
+    note_record(e, 3, b, 2);
+    end_round(e, 3, 160);
     expect_eq("other relays: one change", sum24(e, 160).route, 1);
-    note_route(e, 0x1111, 0x4444, 170);
-    note_route(e, 0x1111, 0x4444, 200);
-    expect_eq("a route's first next hop and the same again: no change", sum24(e, 200).route, 1);
-    note_route(e, 0x5555, 0x4444, 230);
-    expect_eq("another next hop: a change", sum24(e, 230).route, 2);
+    Entry f{};
+    note_route(f, 0x1111, 0x4444);
+    end_round(f, 1, 170);
+    note_route(f, 0x1111, 0x4444);
+    end_round(f, 2, 200);
+    expect_eq("a route's first next hop and the same again: no change", sum24(f, 200).route, 0);
+    note_route(f, 0x5555, 0x4444);
+    end_round(f, 3, 230);
+    expect_eq("another next hop: a change", sum24(f, 230).route, 1);
     Entry d{};
-    note_route(d, 0x4444, 0x4444, 100);   // a route straight to the device
-    note_route(d, 0x7777, 0x7777, 130);   // the device rejoined under a new short address
+    note_route(d, 0x4444, 0x4444);   // a route straight to the device
+    end_round(d, 1, 100);
+    note_route(d, 0x7777, 0x7777);   // the device rejoined under a new short address
+    end_round(d, 2, 130);
     expect_eq("a straight route is the same route whatever the device's address", sum24(d, 130).route, 0);
-    note_route(d, 0x1111, 0x7777, 160);
+    note_route(d, 0x1111, 0x7777);
+    end_round(d, 3, 160);
     expect_eq("... and a relay in between is a change", sum24(d, 160).route, 1);
 }
 
@@ -382,6 +478,18 @@ static void join_grace_ignores_announces() {
     Entry known{};
     note_rejoin(known, 5);
     expect_eq("a device that was not just paired counts from the start", sum24(known, 5).rejoin, 1);
+    // A re-pair (after a Leave, or a delete): the old membership's counters are not the new device's.
+    Entry old{};
+    for (int i = 0; i < 3; ++i) note_rejoin(old, 100);
+    for (int i = 0; i < 12; ++i) note_delivery(old, false, 100);
+    for (int i = 0; i < 12; ++i) note_route_change(old, 100);
+    expect_eq("before the re-pair: rejoins, failures and routes flag", flags(old, kDef, 200), kRoutes | kFailures | kRejoins);
+    note_joined(old, 300);
+    const Sum z = sum24(old, 300);
+    expect("a re-pair clears the 24 h counters", z.ok == 0 && z.fail == 0 && z.route == 0 && z.rejoin == 0);
+    expect_eq("... and the flags", flags(old, kDef, 300), 0);
+    note_rejoin(old, 310);
+    expect_eq("... and its own announces are still the pairing", sum24(old, 310).rejoin, 0);
     static_assert(sizeof(Entry) == 224, "the 200-device table stays ~45 KB");
 }
 
@@ -475,12 +583,13 @@ int main() {
     failures_need_ten_sends();
     routes_and_rejoins_flag_at_the_limit();
     stale_signal_not_flagged();
+    stale_boundary_is_exact();
+    signal_flags_only_for_direct_devices();
     no_frame_no_signal_flag();
     zero_turns_a_flag_off();
     flag_names();
     route_changes_from_path_signatures();
     path_signature();
-    route_error_codes();
     rejoin_counts();
     round_neighbour_then_record();
     round_neighbour_then_nothing();
@@ -488,6 +597,8 @@ int main() {
     round_neighbour_wins_inside_a_round();
     round_counter_wraps();
     record_without_relays();
+    one_route_change_per_device_per_round();
+    polled_means_direct_is_a_fact();
     record_and_route_count_changes();
     join_grace_ignores_announces();
     table_evicts_quietest_when_full();

@@ -148,6 +148,13 @@ static void pool_set_nwk(std::uint64_t ieee, std::uint16_t nwk) {
         if (x.ieee == ieee) x.nwk = nwk;
     }
 }
+static std::vector<std::uint64_t> g_offline;   // devices the adapter shows as offline
+static bool zhac_adapter_device_offline(std::uint64_t ieee) {
+    for (std::uint64_t x : g_offline) {
+        if (x == ieee) return true;
+    }
+    return false;
+}
 static std::vector<std::uint64_t> g_unreachable;
 static void zhac_adapter_unreachable(std::uint64_t ieee) { g_unreachable.push_back(ieee); }
 
@@ -518,6 +525,18 @@ int main() {
         Bytes bad3 = send_on(0x9999);
         confirm(0x9999, bad3, kNoAck);
         expect("  an address the pool does not know is not counted either", g_deliveries.empty());
+        // An offline device: failures are not counted (the offline mark says it); an ok confirm still is.
+        g_offline = {kPlug};
+        g_deliveries.clear();
+        Bytes bad4 = send_on(0x1234);
+        confirm(0x1234, bad4, kNoAck);
+        expect("  an offline device's failed send is not counted", g_deliveries.empty());
+        last_lookup_ends(kPlug, 0x1234);
+        Bytes ok3 = send_on(0x1234);
+        confirm(0x1234, ok3, 0);
+        expect("  its ok confirm is (the device is alive)", g_deliveries.size() == 1 && g_deliveries[0].second);
+        g_offline.clear();
+        g_deliveries.clear();
         std::uint8_t mc[3] = {0x01, 0x70, 0x01};
         confirm(0x1234, Bytes(mc, mc + 3), 0);   // a confirm of a frame the hub does not track: still a delivery
         expect("  a confirm of an untracked frame counts too", g_deliveries.size() == 1 && g_deliveries[0].second);

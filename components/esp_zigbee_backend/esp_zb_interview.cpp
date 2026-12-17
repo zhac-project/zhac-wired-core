@@ -893,7 +893,10 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
         // device back at once (a light switched back on at the wall), as
         // zigbee2mqtt counts it. The pool lock is released by now.
         zhac_adapter_heard(ieee);
-        esp_zb_linkstat_rejoin(ieee);   // R8: rejoins in the last 24 hours, for the weak-link flags
+        // R8: rejoins in the last 24 hours, for the weak-link flags. After a Leave the entry is only soft-removed, so a
+        // re-pair arrives here: it is a new pairing (its first announces are not rejoins, its old counters are gone).
+        if (c.was_removed) esp_zb_linkstat_joined(ieee);
+        esp_zb_linkstat_rejoin(ieee);
         // Known device. A full re-interview is only warranted when we never
         // got its identity -- routers announce on every power cycle, and
         // re-running four ZDO round-trips per device across a mains outage

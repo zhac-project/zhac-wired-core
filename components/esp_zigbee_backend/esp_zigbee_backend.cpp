@@ -720,9 +720,11 @@ static void on_apsde_confirm(const ezb_apsde_data_confirm_t* c) {
     ZapDevice d{};
     const uint64_t ieee = zigbee_pool_snapshot_by_nwk(nwk, &d) ? d.ieee_addr : 0;
     // R8 link statistics: every confirm of a send is one delivery, kept or lost. A device that sleeps between polls is
-    // not counted when a send fails (it is not listening by design); an ok confirm never asks.
+    // not counted when a send fails (it is not listening by design), nor is one the hub already shows as offline (the
+    // offline mark says it, a failure rate on top says nothing new); an ok confirm never asks.
     const bool sleepy = ieee && c->status != 0 && esp_zb_is_sleepy(ieee);
-    if (ieee && !sleepy) esp_zb_linkstat_delivery(ieee, c->status == 0);
+    const bool uncounted = sleepy || (ieee && c->status != 0 && zhac_adapter_device_offline(ieee));
+    if (ieee && !uncounted) esp_zb_linkstat_delivery(ieee, c->status == 0);
     uint32_t token = 0;
     taskENTER_CRITICAL(&s_tx_mux);
     const tx_track::Verdict v = s_tx.confirm(nwk, c->cluster_id, c->asdu, c->asdu_length, c->status, &token);
@@ -1545,15 +1547,6 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
             zb_interview_on_leave(p->device_addr.u64);
         }
         return true;
-    }
-
-    case EZB_NWK_SIGNAL_NETWORK_STATUS: {
-        // A router told the hub a route or link failed (source route failure, no route, ...). Counted per device for
-        // the link statistics (R8); the INFO line is what the default branch logged before.
-        const auto* p = static_cast<const ezb_nwk_signal_network_status_params_t*>(ezb_app_signal_get_params(app_signal));
-        ESP_LOGI(TAG, "signal %s (0x%04x)", ezb_app_signal_to_string(sig), (unsigned)sig);
-        if (p) esp_zb_linkstat_route_error(p->network_addr, p->status);
-        return false;
     }
 
     default:
