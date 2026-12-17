@@ -5,10 +5,12 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 import api_contract as ac  # noqa: E402
@@ -488,6 +490,234 @@ class Output(Base):
         self.assertIn("nowhere", err.getvalue())
         self.assertIn("main/a.cpp:1:", err.getvalue())
         self.assertFalse((root / "api").exists())
+
+
+def run(*argv):
+    """ac.main(argv) -> (exit code, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = ac.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+class Check(Base):
+    PING_SCHEMAS = json.dumps({"commands": {"ping": {"params": {"type": "object"}}}, "pushes": {}})
+
+    def written(self, schemas=PING_SCHEMAS):
+        """A tree with its api/api.json written and a matching api/schemas.json; the argv that names it."""
+        root, comps = self.tree()
+        self.assertEqual(run("--root", str(root), "--components", str(comps), "--write")[0], 0)
+        if schemas is not None:
+            (root / "api" / "schemas.json").write_text(schemas, encoding="utf-8")
+        patch = mock.patch.multiple(ac, SCOPE_COMMANDS=frozenset({"ping"}), SCOPE_PUSHES=frozenset())
+        patch.start()
+        self.addCleanup(patch.stop)
+        return root, ["--root", str(root), "--components", str(comps)]
+
+    def test_check_fresh_and_stale(self):
+        root, argv = self.written()
+        rc, out, err = run(*argv, "--check")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, "api/api.json is current: REST routes 1 (URI handlers 1 of 64), WS commands 1, pushes 0\n"
+                              "api/schemas.json: 1 commands, 0 pushes\n")
+        path = root / "api" / "api.json"
+        lines = path.read_text(encoding="utf-8").split("\n")
+        path.write_text("\n".join(lines[:5] + lines[6:]), encoding="utf-8")        # one line gone
+        rc, out, err = run(*argv, "--check")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("api/api.json (committed)", err)
+        self.assertIn("api/api.json (from the code)", err)
+        self.assertIn("api/api.json is out of date: run python3 tools/api_contract.py --write and commit it", err)
+        path.unlink()
+        rc, out, err = run(*argv, "--check")
+        self.assertEqual(rc, 1)
+        self.assertIn("run python3 tools/api_contract.py --write", err)
+
+    def test_check_schemas_file(self):
+        root, argv = self.written(schemas=None)
+        rc, out, err = run(*argv, "--check")                                       # missing: an error
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("api/schemas.json", err)
+        for text, needle in (("{", "not valid JSON"), (json.dumps({"commands": {}, "pushes": {}}), "ping")):
+            with self.subTest(text):
+                (root / "api" / "schemas.json").write_text(text, encoding="utf-8")
+                rc, out, err = run(*argv, "--check")
+                self.assertEqual((rc, out), (1, ""))
+                self.assertIn(needle, err)
+
+    def test_schema_integrity(self):
+        doc = {"ws_commands": [{"name": "ping"}], "pushes": [{"name": "p", "reach": "both"}]}
+        ping = {"params": {"type": "object"}}
+
+        def check(text):
+            return ac.check_schemas(doc, text if isinstance(text, str) else json.dumps(text), commands={"ping"}, pushes={"p"})
+        good = {"commands": {"ping": ping}, "pushes": {"p": {"data": {}}}}
+        self.assertEqual(check(good), [])
+        self.assertEqual(check({**good, "commands": {"ping": {**ping, "data": {}, "$comment": "x"}}}), [])
+        errs = check("{")
+        self.assertEqual(len(errs), 1)
+        self.assertTrue(errs[0].startswith("api/schemas.json is not valid JSON"), errs)
+        errs = check({"commands": {"ping": ping, "gone": {}}, "pushes": good["pushes"]})
+        self.assertEqual(len(errs), 1)
+        self.assertIn("gone", errs[0])
+        errs = check({"commands": good["commands"], "pushes": {}})
+        self.assertEqual(len(errs), 1)
+        self.assertIn('"p"', errs[0])
+        errs = check({"commands": {"ping": {"args": {}}}, "pushes": good["pushes"]})
+        self.assertEqual(len(errs), 1)
+        self.assertIn("args", errs[0])
+        errs = check({"commands": good["commands"], "pushes": {"p": {"params": {}, "data": {}}}})    # a push takes no params
+        self.assertEqual(len(errs), 1)
+        self.assertIn("params", errs[0])
+        for bad in ({"pushes": good["pushes"]}, {"commands": [], "pushes": good["pushes"]}, {"commands": good["commands"]},
+                    {"commands": good["commands"], "pushes": "x"}, [], 7):
+            with self.subTest(bad):
+                self.assertTrue(check(bad))
+        self.assertEqual(check({**good, "commands": {"ping": ping, "x": ping}}), [f'api/schemas.json: "commands" names "x", '
+                                                                                  "which is not a WS command in api/api.json"])
+        # the scope the real file has to cover is read at call time, so a test can patch it
+        with mock.patch.object(ac, "SCOPE_COMMANDS", frozenset({"ping"})), mock.patch.object(ac, "SCOPE_PUSHES", frozenset({"p"})):
+            self.assertEqual(ac.check_schemas(doc, json.dumps(good)), [])
+            self.assertTrue(ac.check_schemas(doc, json.dumps({"commands": good["commands"], "pushes": {}})))
+
+    def test_the_real_scope_is_the_rulings(self):
+        self.assertEqual((len(ac.SCOPE_COMMANDS), len(ac.SCOPE_PUSHES)), (26, 4))
+
+
+def api(version="1.0", rest=(("GET", "/a", "public"), ("GET", "/b", "token")), cmds=("x",), pushes=(("p", "both"),)):
+    return {"api_version": version, "rest": [{"method": m, "path": p, "auth": a} for m, p, a in rest],
+            "ws_commands": [{"name": n} for n in cmds], "pushes": [{"name": n, "reach": r} for n, r in pushes]}
+
+
+class Compat(Base):
+    def test_compat_rules(self):
+        base = api()
+        cases = [
+            ("no change", api(), []),
+            ("GET /b gone at 1.1", api("1.1", rest=(("GET", "/a", "public"),)), ["removed without a major bump: REST GET /b"]),
+            ("GET /b gone at 2.0", api("2.0", rest=(("GET", "/a", "public"),)), []),
+            ("GET /a replaced by POST /a at 1.1", api("1.1", rest=(("POST", "/a", "public"), ("GET", "/b", "token"))),
+             ["removed without a major bump: REST GET /a"]),
+            ("GET /a token at 1.1", api("1.1", rest=(("GET", "/a", "token"), ("GET", "/b", "token"))),
+             ["public to token without a major bump: REST GET /a"]),
+            ("GET /a token at 2.0", api("2.0", rest=(("GET", "/a", "token"), ("GET", "/b", "token"))), []),
+            ("x gone at 1.1", api("1.1", cmds=()), ["removed without a major bump: WS command x"]),
+            ("x gone at 2.0", api("2.0", cmds=()), []),
+            ("p gone at 1.1", api("1.1", pushes=()), ["removed without a major bump: push p"]),
+            ("p local at 1.1", api("1.1", pushes=(("p", "local"),)),
+             ["reach narrowed without a major bump: push p (both -> local)"]),
+            ("p cloud at 1.1", api("1.1", pushes=(("p", "cloud"),)),
+             ["reach narrowed without a major bump: push p (both -> cloud)"]),
+            ("p local at 2.0", api("2.0", pushes=(("p", "local"),)), []),
+            ("POST /c added at 1.0", api(rest=(("GET", "/a", "public"), ("GET", "/b", "token"), ("POST", "/c", "token"))),
+             ["added without a version bump: REST POST /c"]),
+            ("POST /c added at 1.1", api("1.1", rest=(("GET", "/a", "public"), ("GET", "/b", "token"), ("POST", "/c", "token"))), []),
+            ("y added at 1.0", api(cmds=("x", "y")), ["added without a version bump: WS command y"]),
+            ("q added at 1.0", api(pushes=(("p", "both"), ("q", "local"))), ["added without a version bump: push q"]),
+            ("q added at 1.1", api("1.1", pushes=(("p", "both"), ("q", "local"))), []),
+            ("GET /b public at 1.0", api(rest=(("GET", "/a", "public"), ("GET", "/b", "public"))), []),
+            ("p widened", api(pushes=(("p", "both"),)), []),
+            ("an if added", {**api(), "rest": [{"method": "GET", "path": "/a", "auth": "public", "if": "CONFIG_X"},
+                                              {"method": "GET", "path": "/b", "auth": "token"}]}, []),
+            ("a lower major than the baseline's", api("0.9", cmds=()), ["removed without a major bump: WS command x"]),
+            ("everything at once, in a stable order", api(rest=(("GET", "/a", "token"),), cmds=(), pushes=()),
+             ["public to token without a major bump: REST GET /a", "removed without a major bump: REST GET /b",
+              "removed without a major bump: WS command x", "removed without a major bump: push p"]),
+        ]
+        for name, cur, want in cases:
+            with self.subTest(name):
+                got = ac.compat_errors(base, cur)
+                self.assertEqual(got, want)
+        with self.subTest("a push narrowed from cloud to local"):
+            self.assertEqual(ac.compat_errors(api(pushes=(("p", "cloud"),)), api("1.1", pushes=(("p", "local"),))),
+                             ["reach narrowed without a major bump: push p (cloud -> local)"])
+        with self.subTest("minor numbers compare as integers"):
+            self.assertEqual(ac.compat_errors(api("1.9"), api("1.10", cmds=("x", "y"))), [])
+            self.assertEqual(ac.compat_errors(api("1.10"), api("1.9", cmds=("x", "y"))), ["added without a version bump: WS command y"])
+
+    def test_a_malformed_document_is_an_error_not_a_pass(self):
+        for bad in ({}, {"api_version": "x", "rest": [], "ws_commands": [], "pushes": []}, {**api(), "rest": [1]}):
+            with self.subTest(bad), self.assertRaises(ac.ContractError):
+                ac.compat_errors(bad, api())
+
+
+class Baseline(Base):
+    def test_baseline_from_git(self):
+        root, comps = self.tree()
+        argv = ["--root", str(root), "--components", str(comps)]
+        git(root, "init", "-q")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "one")
+        self.assertEqual(ac.baseline(root), (None, None))
+        rc, out, err = run(*argv, "--compat")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("api contract: no release tag; compatibility not checked", out)
+
+        git(root, "tag", "v2026121601")                                             # a release from before api.json
+        self.assertEqual(ac.baseline(root), ("v2026121601", None))
+        rc, out, err = run(*argv, "--compat")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("api contract: v2026121601 has no api/api.json; compatibility not checked", out)
+
+        # the next release has an api.json: this tree's own, with one more route
+        cur = ac.scan(root, comps)
+        old = {**cur, "rest": cur["rest"] + [{"method": "GET", "path": "/old", "auth": "token"}]}
+        (root / "api").mkdir()
+        (root / "api" / "api.json").write_text(ac.render(old), encoding="utf-8")
+        git(root, "add", "api/api.json")
+        git(root, "commit", "-q", "-m", "two")
+        git(root, "tag", "v2026121701")
+        (root / "main" / "note.txt").write_text("x", encoding="utf-8")
+        git(root, "add", "main/note.txt")
+        git(root, "commit", "-q", "-m", "three")
+        git(root, "tag", "v2026121801-rc1")                                         # newer, but a pre-release
+        tag, doc = ac.baseline(root)
+        self.assertEqual((tag, doc), ("v2026121701", old))
+        rc, out, err = run(*argv, "--compat")
+        self.assertEqual(rc, 1)
+        self.assertIn("removed without a major bump: REST GET /old", err)
+        self.assertIn("api contract: not compatible with v2026121701 (API 1.0 -> 1.0); see docs/API_CONTRACT.md", err)
+        self.assertEqual(out, "")
+
+        (root / "main" / "api_version.h").write_text("#define ZHAC_API_VERSION_MAJOR 2\n#define ZHAC_API_VERSION_MINOR 0\n",
+                                                     encoding="utf-8")
+        rc, out, err = run(*argv, "--compat")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, "api contract: compatible with v2026121701 (API 1.0 -> 2.0)\n")
+
+    def test_check_comes_first_and_stops_compat(self):
+        root, comps = self.tree()
+        git(root, "init", "-q")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "one")
+        git(root, "tag", "v2026121601")
+        rc, out, err = run("--root", str(root), "--components", str(comps), "--check", "--compat")   # no api.json
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("out of date", err)
+        self.assertNotIn("api contract", err)
+
+    def test_a_baseline_that_is_not_json_is_an_error(self):
+        root, comps = self.tree()
+        git(root, "init", "-q")
+        (root / "api").mkdir()
+        (root / "api" / "api.json").write_text("{", encoding="utf-8")
+        git(root, "add", ".")
+        git(root, "commit", "-q", "-m", "one")
+        git(root, "tag", "v2026121601")
+        with self.assertRaises(ac.ContractError):
+            ac.baseline(root)
+        rc, out, err = run("--root", str(root), "--components", str(comps), "--compat")
+        self.assertEqual(rc, 1)
+        self.assertIn("v2026121601", err)
+
+    def test_no_git_repo_means_no_tag(self):
+        root, comps = self.tree()
+        self.assertEqual(ac.baseline(root), (None, None))
 
 
 if __name__ == "__main__":

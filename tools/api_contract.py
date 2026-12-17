@@ -4,6 +4,9 @@
 """The hub's API contract (R5, ruling D2): read the firmware sources as they are and write api/api.json.
 
     python3 tools/api_contract.py --write       regenerate api/api.json (prints one summary line)
+    python3 tools/api_contract.py --check       CI: api/api.json is current and api/schemas.json covers its scope
+    python3 tools/api_contract.py --compat      CI: nothing the newest release tag offered is gone without a major bump
+                                                (with --check: freshness first, and compatibility only when it passes)
 
 The file lists the REST routes (method, path, auth), the WS commands and the pushes (name, reach), each with the
 build condition it depends on. Python standard library only. The scanner FAILS CLOSED: every registration call,
@@ -21,8 +24,10 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import difflib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -45,6 +50,16 @@ ROW_URI, ROW_METHOD = {"uri"}, {"m", "method"}           # the fields of a route
 COMPONENTS_NAME = "zhac-components/components/"           # how a file under --components is named
 LIMIT_HEADER = "ws_server/include/ws_server.h"            # under --components: WS_SERVER_MAX_URI_HANDLERS = <n>
 VERSION_HEADER = "main/api_version.h"                     # under --root
+
+# What api/schemas.json must cover (D5): the commands and pushes zhac-ha uses, and the commands the remote link sends that this
+# hub implements. Commands some clients send that it does not (sync.manifest, *.get_many, deploy.apply, deploy.etag) are not here.
+SCOPE_COMMANDS = frozenset({"auth", "ping", "status", "net.status", "device.list", "device.get", "device.attr.set",
+                            "zigbee.permit_join", "group.list", "rule.list", "rule.create", "rule.update", "rule.enable",
+                            "rule.delete", "rule.run", "rule.check", "rules.status", "script.list", "script.read",
+                            "script.part", "script.write", "script.check", "script.delete", "script.run", "script.reload",
+                            "system.restart"})
+SCOPE_PUSHES = frozenset({"attr.changed", "attr.bulk", "device.added", "device.removed"})
+SCHEMA_KEYS = {"commands": ("params", "data", "$comment"), "pushes": ("data", "$comment")}   # a push takes no params
 
 HTTP = r"HTTP_(GET|POST|PUT|DELETE|PATCH)"
 LIT = re.compile(r'"([^"\\]*)"')
@@ -559,7 +574,7 @@ def _scan(root: Path, components: Path) -> tuple[dict, int]:
     pn: dict[str, tuple[set, list]] = {}
     for p in pushes:
         aud, conds = pn.setdefault(p["name"], (set(), []))
-        aud |= {"local", "cloud"} if p["reach"] == "both" else {p["reach"]}
+        aud |= _audience(p["reach"])
         conds.append(p["cond"])
     out_pushes = [{"name": n, "reach": "both" if len(pn[n][0]) == 2 else next(iter(pn[n][0])), **_if(_merge_cond(pn[n][1]))}
                   for n in sorted(pn)]
@@ -567,6 +582,10 @@ def _scan(root: Path, components: Path) -> tuple[dict, int]:
     if bad:
         raise ContractError("\n".join(f"{f}:{ln}: {w}" if ln else f"{f}: {w}" for f, ln, w in sorted(set(bad))))
     return {"api_version": version, "rest": out_rest, "ws_commands": out_cmds, "pushes": out_pushes}, limit
+
+
+def _audience(reach: str) -> set[str]:
+    return {"local", "cloud"} if reach == "both" else {reach}
 
 
 def _if(cond: str | None) -> dict:
@@ -587,14 +606,159 @@ def render(doc: dict) -> str:
     return "{\n" + ",\n".join(parts) + "\n}\n"
 
 
+# ---- api/schemas.json -----------------------------------------------------------------------------------------------
+def check_schemas(doc: dict, text: str, commands: frozenset[str] | None = None,
+                  pushes: frozenset[str] | None = None) -> list[str]:
+    """What is wrong with the text of api/schemas.json, one string each; [] when it is sound. `doc` is api.json's content.
+    commands / pushes: the scope to cover (None: SCOPE_COMMANDS / SCOPE_PUSHES, read now, so a test can patch them)."""
+    # ponytail: the schemas are checked for coverage, not against real payloads: no validator in the standard library and
+    # no new dependency (D5); add one when a client needs it.
+    try:
+        sch = json.loads(text)
+    except ValueError as e:
+        return [f"api/schemas.json is not valid JSON: {e}"]
+    if not isinstance(sch, dict):
+        sch = {}
+    errors: list[str] = []
+    for section, known, scope, what in (
+            ("commands", {c["name"] for c in doc["ws_commands"]}, SCOPE_COMMANDS if commands is None else commands, "WS command"),
+            ("pushes", {p["name"] for p in doc["pushes"]}, SCOPE_PUSHES if pushes is None else pushes, "push")):
+        entries = sch.get(section)
+        if not isinstance(entries, dict):
+            errors.append(f'api/schemas.json: "{section}" is missing or not an object')
+            continue
+        for name in sorted(entries):
+            if name not in known:
+                errors.append(f'api/schemas.json: "{section}" names "{name}", which is not a {what} in api/api.json')
+            if not isinstance(entries[name], dict):
+                errors.append(f'api/schemas.json: "{section}"."{name}" is not an object')
+                continue
+            for key in sorted(set(entries[name]) - set(SCHEMA_KEYS[section])):
+                errors.append(f'api/schemas.json: "{section}"."{name}" has "{key}"; the keys are {", ".join(SCHEMA_KEYS[section])}')
+        errors += [f'api/schemas.json: no schema for {what} "{name}"' for name in sorted(set(scope) - set(entries))]
+    return errors
+
+
+# ---- Compatibility with the last release (D4) ----------------------------------------------------------------------
+def _git(root: Path, *args: str) -> str | None:
+    """The stdout of `git -C root args`, or None when git fails (no tag, no such file, not a repository)."""
+    try:
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8")
+    except OSError as e:
+        raise ContractError(f"cannot run git: {e}") from e
+    return r.stdout if r.returncode == 0 else None
+
+
+def baseline(root: Path) -> tuple[str | None, dict | None]:
+    """(the newest tag without a "-", its api/api.json). (None, None): no tag. (tag, None): that tag has no api.json."""
+    tag = (_git(root, "describe", "--tags", "--abbrev=0", "--exclude", "*-*") or "").strip()
+    if not tag:
+        return None, None
+    text = _git(root, "show", f"{tag}:./api/api.json")      # ./: relative to root, not to the top of a bigger repository
+    if text is None:
+        return tag, None
+    try:
+        return tag, json.loads(text)
+    except ValueError as e:
+        raise ContractError(f"{tag}:api/api.json is not valid JSON: {e}") from e
+
+
+def _major_minor(doc: dict) -> tuple[int, int]:
+    m = re.fullmatch(r"(\d+)\.(\d+)", doc["api_version"])
+    return int(m[1]), int(m[2])                              # no match: TypeError, a ContractError in compat_errors
+
+
+def compat_errors(base: dict, cur: dict) -> list[str]:
+    """What `cur` took away from `base` (the last release's api.json) or added without the version moving, one string each."""
+    try:
+        b, c = _major_minor(base), _major_minor(cur)
+        old_rest = {(r["path"], r["method"]): r["auth"] for r in base["rest"]}
+        new_rest = {(r["path"], r["method"]): r["auth"] for r in cur["rest"]}
+        old_cmds, new_cmds = {x["name"] for x in base["ws_commands"]}, {x["name"] for x in cur["ws_commands"]}
+        old_push = {x["name"]: x["reach"] for x in base["pushes"]}
+        new_push = {x["name"]: x["reach"] for x in cur["pushes"]}
+        errs: list[str] = []
+        if c[0] <= b[0]:                                     # the major did not move: nothing may be taken away
+            for k in sorted(old_rest):
+                item = f"REST {k[1]} {k[0]}"
+                if k not in new_rest:
+                    errs.append(f"removed without a major bump: {item}")
+                elif old_rest[k] == "public" and new_rest[k] != "public":
+                    errs.append(f"public to token without a major bump: {item}")
+            errs += [f"removed without a major bump: WS command {n}" for n in sorted(old_cmds - new_cmds)]
+            for n in sorted(old_push):
+                if n not in new_push:
+                    errs.append(f"removed without a major bump: push {n}")
+                elif not _audience(old_push[n]) <= _audience(new_push[n]):
+                    errs.append(f"reach narrowed without a major bump: push {n} ({old_push[n]} -> {new_push[n]})")
+        if c <= b:                                           # the version did not move: nothing may be added
+            added = [f"REST {m} {p}" for p, m in sorted(set(new_rest) - set(old_rest))]
+            added += [f"WS command {n}" for n in sorted(new_cmds - old_cmds)] + [f"push {n}" for n in sorted(set(new_push) - set(old_push))]
+            errs += [f"added without a version bump: {item}" for item in added]
+        return errs
+    except (KeyError, TypeError, AttributeError, ValueError) as e:
+        raise ContractError(f"an api.json has an unexpected shape ({type(e).__name__}: {e})") from e
+
+
+# ---- The command line -----------------------------------------------------------------------------------------------
+def _check(root: Path, doc: dict, limit: int) -> int:
+    """--check: api/api.json is what the code says, and api/schemas.json covers its scope."""
+    path, want = root / "api" / "api.json", render(doc)
+    have = path.read_bytes().decode("utf-8", errors="replace") if path.is_file() else ""
+    if have != want:
+        for line in difflib.unified_diff(have.splitlines(True), want.splitlines(True), "api/api.json (committed)",
+                                         "api/api.json (from the code)", lineterm=""):
+            print(line.rstrip("\n"), file=sys.stderr)
+        print("api/api.json is out of date: run python3 tools/api_contract.py --write and commit it", file=sys.stderr)
+        return 1
+    try:
+        text = (root / "api" / "schemas.json").read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        print(f"api/schemas.json: cannot read it ({e.strerror})", file=sys.stderr)
+        return 1
+    errors = check_schemas(doc, text)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    schemas = json.loads(text)
+    print(f"api/api.json is current: REST routes {len(doc['rest'])} (URI handlers {len(doc['rest'])} of {limit}), "
+          f"WS commands {len(doc['ws_commands'])}, pushes {len(doc['pushes'])}")
+    print(f"api/schemas.json: {len(schemas['commands'])} commands, {len(schemas['pushes'])} pushes")
+    return 0
+
+
+def _compat(root: Path, doc: dict) -> int:
+    """--compat: the scan (not the committed file) against the newest release tag's api/api.json."""
+    try:
+        tag, base = baseline(root)
+        errors = compat_errors(base, doc) if base is not None else []
+    except ContractError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if tag is None:
+        print("api contract: no release tag; compatibility not checked")
+    elif base is None:
+        print(f"api contract: {tag} has no api/api.json; compatibility not checked")
+    elif not errors:
+        print(f"api contract: compatible with {tag} (API {base['api_version']} -> {doc['api_version']})")
+    else:
+        print("\n".join(errors), file=sys.stderr)
+        print(f"api contract: not compatible with {tag} (API {base['api_version']} -> {doc['api_version']}); "
+              "see docs/API_CONTRACT.md", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     here = Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser(prog="api_contract.py", description="The hub's API contract: api/api.json from the sources.")
     ap.add_argument("--root", type=Path, default=here, help="the zhac-wired-core checkout (default: this script's repo)")
     ap.add_argument("--components", type=Path, help="the zhac-components/components directory (default: <root>/../zhac-components/components)")
     ap.add_argument("--write", action="store_true", help="write <root>/api/api.json")
+    ap.add_argument("--check", action="store_true", help="api/api.json is current and api/schemas.json covers its scope")
+    ap.add_argument("--compat", action="store_true", help="nothing the newest release tag offered is gone without a major bump")
     args = ap.parse_args(argv)
-    if not args.write:
+    if not (args.write or args.check or args.compat):
         ap.print_usage(sys.stderr)
         return 2
     components = args.components or args.root.parent / "zhac-components" / "components"
@@ -603,11 +767,14 @@ def main(argv: list[str] | None = None) -> int:
     except ContractError as e:
         print(e, file=sys.stderr)
         return 1
-    (args.root / "api").mkdir(exist_ok=True)
-    (args.root / "api" / "api.json").write_bytes(render(doc).encode("utf-8"))
-    print(f"api/api.json: REST routes {len(doc['rest'])} (URI handlers {len(doc['rest'])} of {limit}), "
-          f"WS commands {len(doc['ws_commands'])}, pushes {len(doc['pushes'])}")
-    return 0
+    if args.write:
+        (args.root / "api").mkdir(exist_ok=True)
+        (args.root / "api" / "api.json").write_bytes(render(doc).encode("utf-8"))
+        print(f"api/api.json: REST routes {len(doc['rest'])} (URI handlers {len(doc['rest'])} of {limit}), "
+              f"WS commands {len(doc['ws_commands'])}, pushes {len(doc['pushes'])}")
+    if args.check and _check(args.root, doc, limit):
+        return 1
+    return _compat(args.root, doc) if args.compat else 0
 
 
 if __name__ == "__main__":
