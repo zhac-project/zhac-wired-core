@@ -101,6 +101,51 @@ class Rest(Base):
             self.scan({"main/a.cpp": reg('    u.uri = "/a"; u.method = HTTP_GET;\n    auth_register_uri(hd, &u);') + reg(
                 "    auth_register_uri(hd, &u);")})
 
+    def test_carry_over_across_if_branches_fails(self):
+        cases = {
+            "uri in both branches of an #if": (
+                '    u.method = HTTP_GET;\n#ifdef X\n    u.uri = "/a";\n#else\n    u.uri = "/b";\n#endif\n'
+                '    auth_register_uri(hd, &u);'),
+            "method changed under an #if": (
+                '    u.uri = "/a"; u.method = HTTP_GET;\n#if CONFIG_Z\n    u.method = HTTP_PUT;\n#endif\n'
+                '    auth_register_uri(hd, &u);'),
+            "set under an #if that only the call also holds, nested differently": (
+                '    u.method = HTTP_GET;\n#if B\n    u.uri = "/x";\n#endif\n#if A\n#if B\n    auth_register_uri(hd, &u);\n#endif\n#endif'),
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.fails({"main/a.cpp": reg(body)}, "main/a.cpp", "auth_register_uri(hd, &u)")
+
+    def test_assignments_under_the_calls_own_condition_are_fine(self):
+        body = ('    u.method = HTTP_GET;\n#ifdef X\n    u.uri = "/a"; auth_register_uri(hd, &u);\n#else\n'
+                '    u.uri = "/b"; auth_register_uri(hd, &u);\n#endif\n#if CONFIG_Z\n    u.method = HTTP_PUT;\n#endif\n'
+                '    u.method = HTTP_DELETE; u.uri = "/c"; auth_register_uri(hd, &u);\n'
+                '#if A\n    u.method = HTTP_GET; u.uri = "/d";\n#if B\n    auth_register_uri(hd, &u);\n#endif\n#endif')
+        self.assertEqual(self.scan({"main/a.cpp": reg(body)})["rest"], [
+            route("GET", "/a", cond="X"), route("GET", "/b", cond="!X"), route("DELETE", "/c"),
+            route("GET", "/d", cond="A && B"), WS_ROUTE])
+
+    def test_helper_with_uri_parameter_fails(self):
+        files = {"main/a.cpp": reg('    u.uri = "/a"; u.method = HTTP_GET;\n    auth_register_uri(hd, &u);') + """\
+static esp_err_t add(httpd_handle_t hd, httpd_uri_t& u) { return auth_register_uri(hd, &u); }
+bool reg2(httpd_handle_t hd) {
+    httpd_uri_t q{};
+    q.uri = "/real"; q.method = HTTP_POST;
+    add(hd, q);
+    return true;
+}
+"""}
+        self.fails(files, "main/a.cpp", "return auth_register_uri(hd, &u)")
+
+    def test_a_declaration_ends_with_its_block(self):
+        files = {"main/a.cpp": 'bool f(httpd_handle_t hd) {\n    {\n        httpd_uri_t u{};\n'
+                               '        u.uri = "/a"; u.method = HTTP_GET;\n    }\n    auth_register_uri(hd, &u);\n}\n'}
+        self.fails(files, "main/a.cpp", "auth_register_uri(hd, &u)")
+        inner = reg('    u.uri = "/o"; u.method = HTTP_GET;\n    {\n        httpd_uri_t u{};\n'
+                    '        u.uri = "/i"; u.method = HTTP_PUT;\n        auth_register_uri(hd, &u);\n    }\n'
+                    '    auth_register_uri(hd, &u);')
+        self.assertEqual(self.scan({"main/a.cpp": inner})["rest"], [route("PUT", "/i"), route("GET", "/o"), WS_ROUTE])
+
     def test_one_line_statements_and_the_wrapper(self):
         doc = self.scan({"main/auth.cpp": WRAPPER + "\nvoid auth_register(httpd_handle_t hd) {\n    httpd_uri_t u{};\n"
                          "    u.method = HTTP_POST;\n"

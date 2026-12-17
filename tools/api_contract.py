@@ -9,6 +9,13 @@ The file lists the REST routes (method, path, auth), the WS commands and the pus
 build condition it depends on. Python standard library only. The scanner FAILS CLOSED: every registration call,
 emitter call and strcmp(cmd, ...) it meets is either attributed or a ContractError that names file:line. When a new
 registration style makes it fail, teach it that style here (and in test/host/api_contract/), never loosen a rule.
+
+How a route's uri and method are read: an `httpd_uri_t` variable keeps the last value assigned in the text before the
+registration call (carried over), and lives to the end of the block it is declared in. Two accepted limits: the text
+order is flow-insensitive, so a runtime `if (cfg) { u.method = HTTP_PUT; }` counts as always executed; and a variable
+or parameter that comes from another function is not in scope here (the call is an error). A preprocessor #if is not
+flow-insensitive: if the last assignment of the uri or the method sits under an #if that the call is not under, which
+value the call gets depends on the build, and that is an error.
 """
 from __future__ import annotations
 
@@ -140,17 +147,17 @@ def neg(c: str) -> str:
     return "!(" + c + ")"
 
 
-def conditions(code: str) -> list[str | None]:
-    """cond[line] (1-based) = the preprocessor condition the line sits under, outer to inner, or None."""
+def conditions(code: str) -> list[tuple[str, ...]]:
+    """parts[line] (1-based) = the preprocessor conditions the line sits under, outer to inner: its conjuncts."""
     stack: list[tuple[list[str], str | None]] = []   # per open #if: (conditions of its earlier branches, this branch's)
-    out: list[str | None] = [None]
+    out: list[tuple[str, ...]] = [()]
     for no, text in enumerate(code.split("\n"), 1):
         m = DIRECTIVE.fullmatch(text)
         if not m:
             parts = [x for earlier, cur in stack for x in [neg(e) for e in earlier] + ([cur] if cur is not None else [])]
-            out.append(" && ".join(parts) or None)
+            out.append(tuple(parts))
             continue
-        out.append(None)
+        out.append(())
         kind, arg = m.group(1), " ".join(m.group(2).split())
         if kind in ("if", "ifdef", "ifndef", "elif") and (not arg or arg.endswith("\\")):
             raise _Bad(no, f"#{kind} with no condition, or one continued on the next line")
@@ -178,7 +185,8 @@ class Src:
     def __init__(self, name: str, text: str):
         self.name = name
         self.code, self.bare = strip(text)
-        self.cond = conditions(self.code)
+        self.parts = conditions(self.code)
+        self.cond = [" && ".join(p) or None for p in self.parts]   # cond[line]: the text api.json shows, or None
         self.nl = [m.start() for m in re.finditer("\n", self.code)]
 
     def line(self, off: int) -> int:
@@ -302,52 +310,79 @@ def scan_rest(src: Src, calls: list[Occ], wrappers: list[tuple[int, int]], bad: 
         if c.name in REGISTER and not c.is_def and not c.inside(wrappers):
             events.append((c.off, "call", c))
     events.sort(key=lambda e: e[0])
-    declared: dict[str, dict] = {}
+    declared: dict[str, list[dict]] = {}          # name -> its declarations, the innermost last
     loop = None
     routes: list[dict] = []
+
+    def live(name: str, at: int) -> dict | None:
+        """The declaration of `name` whose block still holds offset `at` (file-scope ones live to the end)."""
+        return next((d for d in reversed(declared.get(name, [])) if d["end"] > at), None)
+
     for off, kind, x in events:
         if kind == "for":
             after = re.compile(r"\s*").match(src.bare, x.end()).end()
             end = src.walk(after)[0] if src.bare.startswith("{", after) else src.stmt_end(after)
             loop = (x.group(2), x.group(3), end)
         elif kind == "decl":
-            v = declared[x.group(1)] = {"uri": None, "method": None}
+            line = src.line(off)
+            unknown = (None, src.parts[line], line)
+            v = {"uri": unknown, "method": unknown, "end": _block_end(src, x.end())}
+            declared.setdefault(x.group(1), []).append(v)
             init = re.compile(r"\s*=\s*\{").match(src.bare, x.end())
             if init:                                    # {.uri = "/ws", .method = HTTP_GET, ...}
                 for text in src.args(init.end() - 1)[0]:
                     d = re.fullmatch(r"\.(uri|method)\s*=\s*([\s\S]+)", text)
                     if d:
-                        v[d.group(1)] = _value(d.group(1), d.group(2).strip(), None)
+                        v[d.group(1)] = (_value(d.group(1), d.group(2).strip(), None), src.parts[line], line)
         elif kind == "set":
-            if x.group(1) in declared:
+            v = live(x.group(1), off)
+            if v:
+                line = src.line(off)
                 text = src.code[x.end():src.stmt_end(x.end())].strip()
-                declared[x.group(1)][x.group(2)] = _value(x.group(2), text, loop)
+                v[x.group(2)] = (_value(x.group(2), text, loop), src.parts[line], line)
         else:
-            routes += _register(src, x, declared, bad)
+            arg = re.fullmatch(r"&\s*(\w+)", x.args[1]) if len(x.args) == 2 else None
+            routes += _register(src, x, arg and arg.group(1), arg and live(arg.group(1), off), bad)
     return routes
 
 
-def _register(src: Src, call: Occ, declared: dict, bad: list) -> list[dict]:
+def _block_end(src: Src, i: int) -> int:
+    """Where the block holding bare[i] ends: its closing "}", or the end of the text for a file-scope declaration."""
+    depth = 0
+    for m in re.finditer(r"[{}]", src.bare[i:]):
+        depth += 1 if m.group() == "{" else -1
+        if depth < 0:
+            return i + m.start()
+    return len(src.bare)
+
+
+def _register(src: Src, call: Occ, name: str | None, v: dict | None, bad: list) -> list[dict]:
+    """The routes of one registration call of &name, whose declaration is v (None: no such variable in scope)."""
     line = src.line(call.off)
-    arg = re.fullmatch(r"&\s*(\w+)", call.args[1]) if len(call.args) == 2 else None
-    if not arg:
+    if not name:
         bad.append((line, f"{call.name}: the second argument is not &<an httpd_uri_t variable>"))
         return []
-    if arg.group(1) not in declared:
-        bad.append((line, f"{call.name}: {arg.group(1)} is not an httpd_uri_t declared in this file"))
+    if not v:
+        bad.append((line, f"{call.name}: {name} is not an httpd_uri_t declared in the block of this call"))
         return []
-    v, auth, cond = declared[arg.group(1)], REGISTER[call.name], src.cond[line]
+    auth, cond = REGISTER[call.name], src.cond[line]
     for field in ("uri", "method"):
-        if v[field] is None:
-            bad.append((line, f"{call.name}: the {field} of {arg.group(1)} is not a literal, an HTTP_ constant or a table row"))
+        value, parts, at = v[field]
+        if value is None:
+            bad.append((line, f"{call.name}: the {field} of {name} is not a literal, an HTTP_ constant or a table row"))
             return []
-    if v["uri"][0] == "lit" and v["method"][0] == "lit":
-        return [dict(method=v["method"][1], path=v["uri"][1], auth=auth, cond=cond, file=src.name, line=line)]
-    if v["uri"][0] == "row" and v["method"][0] == "row" and v["uri"][1:] == v["method"][1:] and call.off < v["uri"][2]:
-        rows = _table(src, v["uri"][1], call, bad)
+        if src.parts[line][:len(parts)] != parts:       # the last assignment sits under an #if this call is not under
+            bad.append((line, f"{call.name}: the {field} of {name} is set under `{' && '.join(parts)}` at line {at}, which "
+                              "does not hold for every path to this call"))
+            return []
+    got = {field: v[field][0] for field in ("uri", "method")}
+    if got["uri"][0] == "lit" and got["method"][0] == "lit":
+        return [dict(method=got["method"][1], path=got["uri"][1], auth=auth, cond=cond, file=src.name, line=line)]
+    if got["uri"][0] == "row" and got["method"][0] == "row" and got["uri"][1:] == got["method"][1:] and call.off < got["uri"][2]:
+        rows = _table(src, got["uri"][1], call, bad)
         return [dict(method=m, path=p, auth=auth, cond=_cond_and(cond, src.cond[ln]), file=src.name, line=line)
                 for m, p, ln in rows or []]
-    bad.append((line, f"{call.name}: the uri and method of {arg.group(1)} are not both literals or both from one table loop"))
+    bad.append((line, f"{call.name}: the uri and method of {name} are not both literals or both from one table loop"))
     return []
 
 
