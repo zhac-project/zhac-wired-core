@@ -59,7 +59,7 @@ SCOPE_COMMANDS = frozenset({"auth", "ping", "status", "net.status", "device.list
                             "zigbee.permit_join", "group.list", "rule.list", "rule.create", "rule.update", "rule.enable",
                             "rule.delete", "rule.run", "rule.check", "rules.status", "script.list", "script.read",
                             "script.part", "script.write", "script.check", "script.delete", "script.run", "script.reload",
-                            "system.restart"})
+                            "system.restart", "hub.identify"})
 SCOPE_PUSHES = frozenset({"attr.changed", "attr.bulk", "device.added", "device.removed"})
 SCHEMA_KEYS = {"commands": ("params", "data", "$comment"), "pushes": ("data", "$comment")}   # a push takes no params
 

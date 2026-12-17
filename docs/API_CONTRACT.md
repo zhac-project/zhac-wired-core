@@ -131,11 +131,11 @@ slots), so a new route that does not fit shows up here and not at run time.
 
 ## 7. `api/schemas.json`, v1
 
-It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 26 commands, and for the
+It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 27 commands, and for the
 `data` of 4 pushes. It is written by hand. The scope is in `tools/api_contract.py` (`SCOPE_COMMANDS`, `SCOPE_PUSHES`):
 
 - the commands and pushes that Home Assistant uses: `auth`, `ping`, `status`, `net.status`, `device.list`,
-  `device.get`, `device.attr.set`, `zigbee.permit_join`; `attr.changed`, `attr.bulk`, `device.added`, `device.removed`;
+  `device.get`, `device.attr.set`, `zigbee.permit_join`, `hub.identify`; `attr.changed`, `attr.bulk`, `device.added`, `device.removed`;
 - the commands the remote link sends that this hub implements: `group.list`, `rule.*`, `rules.status`, `script.*` and
   `system.restart`.
 

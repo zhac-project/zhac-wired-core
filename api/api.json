@@ -97,6 +97,7 @@
     {"name": "group.list"},
     {"name": "group.update"},
     {"name": "groups.all"},
+    {"name": "hub.identify"},
     {"name": "logs.get"},
     {"name": "net.map.get"},
     {"name": "net.map.scan"},

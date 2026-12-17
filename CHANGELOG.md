@@ -124,6 +124,11 @@ contents become the release-tag annotation at `just release`.
     or foreign id and a wrong address count as failures. The token goes only to the address that asked, once, and the
     token and the request id are never logged. A button already down when the request arrives, a hold under 3 or over
     10 seconds, or one that ends after the minute approves nothing. `GET /api/status` says `pair_button`.
+- **Find my hub**: the new command `hub.identify` plays a short beep sequence on the hub's speaker and blinks the status
+  LED white for eight seconds. The S31 board has both, the P4 boards only the speaker; a muted speaker is respected, and a
+  board with neither answers with an error. `GET /api/status` (signed in) reports `identify`. Not tested on hardware yet.
+  - The reply says what happened: `{"sound":true,"led":false}`. A second call restarts the eight seconds. The command is
+    WebSocket only and is not relayed from the cloud link. Host test `main/test/host` (`hub_identify_core`).
 
 ### Fixed
 

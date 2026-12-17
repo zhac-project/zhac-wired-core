@@ -704,7 +704,7 @@ class Check(Base):
             self.assertTrue(ac.check_schemas(doc, json.dumps({"commands": good["commands"], "pushes": {}})))
 
     def test_the_real_scope_is_the_rulings(self):
-        self.assertEqual((len(ac.SCOPE_COMMANDS), len(ac.SCOPE_PUSHES)), (26, 4))
+        self.assertEqual((len(ac.SCOPE_COMMANDS), len(ac.SCOPE_PUSHES)), (27, 4))
 
 
 def api(version="1.0", rest=(("GET", "/a", "public"), ("GET", "/b", "token")), cmds=("x",), pushes=(("p", "both"),)):

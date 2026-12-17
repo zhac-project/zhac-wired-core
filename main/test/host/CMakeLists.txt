@@ -116,3 +116,8 @@ endif()
 add_executable(pair_core_tests test_pair_core.cpp)
 target_include_directories(pair_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 add_test(NAME pair_core COMMAND pair_core_tests)
+
+# Find my hub: when hub.identify answers ok and when it gives a reason (R7).
+add_executable(hub_identify_core_tests test_hub_identify_core.cpp)
+target_include_directories(hub_identify_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME hub_identify_core COMMAND hub_identify_core_tests)

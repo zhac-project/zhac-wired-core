@@ -32,6 +32,7 @@
 #include "radio_state.h"
 #include "sdkconfig.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_last_error
+#include "hub_identify.h"
 #include "sys_state.h"
 #include "ws_server.h"
 #include "zigbee_pool.h"
@@ -86,6 +87,7 @@ void api_status_fill(JsonObject doc) {
     doc["api_version"] = ZHAC_API_VERSION;   // signed-in callers only: the public reply names no version (HS-08)
     doc["ota"]      = true;       // ota.update: the web UI shows its update field
     doc["restart"]  = true;       // system.restart: the web UI shows the Restart hub button
+    doc["identify"] = hub_identify_available();   // hub.identify: the web UI shows its Identify button
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
     doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
 #endif

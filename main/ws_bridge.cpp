@@ -20,6 +20,7 @@
 #include "alarm.h"
 #include "api_version.h"
 #include "device_timer.h"
+#include "hub_identify.h"
 #include "local_dev.h"
 #include "ws_bridge.h"
 #include "edit_lock.h"
@@ -164,6 +165,20 @@ static void cmd_ping(int fd, uint32_t id) {
                      "{\"id\":%" PRIu32 ",\"ok\":true,\"pong\":true,"
                      "\"uptime_s\":%" PRIu32 "}",
                      id, (uint32_t)(esp_timer_get_time() / 1000000));
+    ws_server_reply(fd, buf, n);
+}
+
+// ── hub.identify (R7) ────────────────────────────
+// "Find my hub": the speaker beeps for 8 s and the status LED blinks white for 10 s, on a board that has either. The
+// reply says which. A board with neither, or a muted speaker and no LED, answers with the reason. Not inlined: its two
+// buffers would otherwise grow every command's frame in dispatch_envelope (see cmd_device_list_page).
+__attribute__((noinline)) static void cmd_hub_identify(int fd, uint32_t id) {
+    bool sound = false, led = false;
+    char why[96];
+    if (hub_identify(&sound, &led, why, sizeof(why))) { send_err(fd, id, why); return; }
+    char buf[96];
+    const int n = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"sound\":%s,\"led\":%s}}",
+                           id, sound ? "true" : "false", led ? "true" : "false");
     ws_server_reply(fd, buf, n);
 }
 
@@ -2215,6 +2230,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "zigbee.permit_join")  == 0) { cmd_zigbee_permit_join(fd, id, doc);  return; }
     if (std::strcmp(cmd, "zigbee.permit_join.status") == 0) { cmd_zigbee_permit_join_status(fd, id); return; }
     if (std::strcmp(cmd, "zigbee.install_code.add") == 0) { cmd_zigbee_install_code_add(fd, id, doc); return; }
+    if (std::strcmp(cmd, "hub.identify")        == 0) { cmd_hub_identify(fd, id); return; }
     if (std::strcmp(cmd, "uplink.get")          == 0) { cmd_uplink_get(fd, id);              return; }
     if (std::strcmp(cmd, "ota.update")          == 0) { cmd_ota_update(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.groups.list")  == 0) { cmd_device_groups_list(fd, id, doc);  return; }
