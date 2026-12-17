@@ -79,6 +79,8 @@ void build_json(JsonDocument& doc, const Walk& w, uint32_t ts, uint32_t duration
         else          o["lqi"] = l.lqi;
         o["rel"]   = rel_name(l.rel);
         o["depth"] = l.depth;
+        if (l.has_rssi) o["rssi"]  = l.rssi;     // the passive map only
+        if (l.has_age)  o["age_s"] = l.age_s;
     }
 
     JsonArray not_seen = doc["not_seen"].to<JsonArray>();

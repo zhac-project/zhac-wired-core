@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// The link statistics core (zb_link_stats.h, R8): the 24 hour window, the flag rules at their edges, the threshold
+// validation and the bounded table. Pure C++, an injected clock (seconds), no ESP.
+
+#include "../../include/zb_link_stats.h"
+
+#include <cstdio>
+#include <cstring>
+
+using namespace zblink;
+
+static int g_fail = 0;
+
+static void expect(const char* what, bool ok) {
+    if (!ok) { g_fail++; std::printf("FAIL %s\n", what); }
+    else     { std::printf("ok   %s\n", what); }
+}
+
+static void expect_eq(const char* what, long got, long want) {
+    if (got != want) { g_fail++; std::printf("FAIL %s: got %ld want %ld\n", what, got, want); }
+    else             { std::printf("ok   %s == %ld\n", what, want); }
+}
+
+constexpr uint32_t H = 3600;
+const Thresholds kDef{};
+
+// Review Focus 1 -----------------------------------------------------------------------------------------------------
+
+static void window_expires_after_24h() {
+    Entry e{};
+    const uint32_t t = 5 * H + 3599;   // the last second of an hour: the worst case for the bucket edge
+    note_delivery(e, true, t);
+    expect_eq("seen at once", sum24(e, t).ok, 1);
+    expect_eq("seen 23 h 59 min later", sum24(e, t + 23 * H + 59 * 60).ok, 1);
+    expect_eq("gone after 25 h", sum24(e, t + 25 * H).ok, 0);
+    expect_eq("gone after 30 h", sum24(e, t + 30 * H).ok, 0);
+}
+
+static void bucket_reused_after_wrap() {
+    Entry e{};
+    const uint32_t t = 7 * H + 10;
+    for (int i = 0; i < 3; ++i) note_delivery(e, true, t);
+    note_delivery(e, false, t);
+    note_route_change(e, t);
+    note_rejoin(e, t);
+    note_delivery(e, true, t + 24 * H);   // the same slot, a day later
+    const Sum s = sum24(e, t + 24 * H);
+    expect_eq("the new hour holds only the new count: ok", s.ok, 1);
+    expect_eq("... fail", s.fail, 0);
+    expect_eq("... route", s.route, 0);
+    expect_eq("... rejoin", s.rejoin, 0);
+}
+
+static void sums_span_the_day() {
+    Entry e{};
+    for (uint32_t h = 0; h < 30; ++h) note_delivery(e, true, h * H + 5);
+    // hours 6..29 are inside (the 24 h before hour 29, and the current one)
+    const unsigned ok = sum24(e, 29 * H + 100).ok;
+    expect("24 or 25 hourly buckets are summed", ok == 24 || ok == 25);
+}
+
+static void counters_saturate() {
+    Entry e{};
+    for (int i = 0; i < 70000; ++i) note_delivery(e, true, 100);
+    expect_eq("70000 ok in one hour stop at 65535", sum24(e, 100).ok, 65535);
+    for (int i = 0; i < 300; ++i) note_rejoin(e, 100);
+    expect_eq("300 rejoins in one hour stop at 255", sum24(e, 100).rejoin, 255);
+    for (int i = 0; i < 300; ++i) note_route_change(e, 100);
+    expect_eq("300 route changes in one hour stop at 255", sum24(e, 100).route, 255);
+    for (int i = 0; i < 70000; ++i) note_delivery(e, false, 100);
+    expect_eq("70000 fail in one hour stop at 65535", sum24(e, 100).fail, 65535);
+}
+
+// Review Focus 2 -----------------------------------------------------------------------------------------------------
+
+static void lqi_flag_boundary() {
+    Entry a{};
+    note_rx(a, -80, 100);
+    expect_eq("-80 dBm reads LQI 79", zhc_zb::lqi_from_rssi(a.rssi_avg), 79);
+    expect("LQI 79 < 80 flags lqi", (flags(a, kDef, 100) & kLqi) != 0);
+    Entry b{};
+    note_rx(b, -79, 100);
+    expect_eq("-79 dBm reads LQI 83", zhc_zb::lqi_from_rssi(b.rssi_avg), 83);
+    expect("LQI 83 does not flag", (flags(b, kDef, 100) & kLqi) == 0);
+    // The edge itself: a threshold equal to the LQI does not flag (strictly below).
+    Thresholds t;
+    t.lqi = 79;
+    expect("LQI equal to the limit does not flag", (flags(a, t, 100) & kLqi) == 0);
+}
+
+static void rssi_flag_boundary() {
+    Entry a{};
+    note_rx(a, -85, 100);
+    expect("-85 dBm is not below -85", (flags(a, kDef, 100) & kRssi) == 0);
+    Entry b{};
+    note_rx(b, -86, 100);
+    expect("-86 dBm is below -85", (flags(b, kDef, 100) & kRssi) != 0);
+}
+
+static void rssi_flag_uses_average() {
+    Entry e{};
+    for (int i = 0; i < 5; ++i) note_rx(e, -70, 100 + i);
+    note_rx(e, -95, 110);
+    expect("one -95 after five -70 does not flag rssi", (flags(e, kDef, 110) & kRssi) == 0);
+    expect("... nor lqi", (flags(e, kDef, 110) & kLqi) == 0);
+    expect("... the last frame is still -95", e.rssi == -95);
+    Entry w{};
+    for (int i = 0; i < 5; ++i) note_rx(w, -95, 100 + i);
+    expect("five -95 flag rssi", (flags(w, kDef, 105) & kRssi) != 0);
+    expect("... and lqi", (flags(w, kDef, 105) & kLqi) != 0);
+}
+
+static void average_follows_the_signal() {
+    Entry e{};
+    note_rx(e, -100, 10);
+    for (int i = 0; i < 40; ++i) note_rx(e, -60, 20 + i);
+    expect("the average gets to a steady -60 (no rounding stall)", e.rssi_avg == -60);
+    for (int i = 0; i < 40; ++i) note_rx(e, -61, 100 + i);
+    expect("... and to -61", e.rssi_avg == -61);
+}
+
+static void rx_of_zero_or_positive_ignored() {
+    Entry e{};
+    note_rx(e, 0, 5);
+    note_rx(e, 127, 5);
+    expect("no reading: nothing stored", !e.have_rx && e.rssi == 0 && e.rx_s == 0);
+}
+
+static void old_average_restarts() {
+    Entry e{};
+    note_rx(e, -100, 10);
+    note_rx(e, -60, 10 + 26 * H);
+    expect("a frame after a day restarts the average", e.rssi_avg == -60);
+}
+
+static void failures_need_ten_sends() {
+    Entry a{};
+    for (int i = 0; i < 3; ++i) note_delivery(a, false, 50);
+    expect("3 of 3 failed: too few sends, no flag", (flags(a, kDef, 50) & kFailures) == 0);
+    Entry b{};
+    for (int i = 0; i < 8; ++i) note_delivery(b, true, 50);
+    for (int i = 0; i < 2; ++i) note_delivery(b, false, 50);
+    expect("2 failed of 10 flags at 20 %", (flags(b, kDef, 50) & kFailures) != 0);
+    Entry c{};
+    for (int i = 0; i < 9; ++i) note_delivery(c, true, 50);
+    note_delivery(c, false, 50);
+    expect("1 failed of 10 does not", (flags(c, kDef, 50) & kFailures) == 0);
+    Entry d{};
+    for (int i = 0; i < 9; ++i) note_delivery(d, false, 50);
+    expect("9 sends are always too few", (flags(d, kDef, 50) & kFailures) == 0);
+    note_delivery(d, false, 50);
+    expect("10 of 10 failed flags", (flags(d, kDef, 50) & kFailures) != 0);
+}
+
+static void routes_and_rejoins_flag_at_the_limit() {
+    Entry e{};
+    for (int i = 0; i < 11; ++i) note_route_change(e, 60);
+    expect("11 route changes: below 12", (flags(e, kDef, 60) & kRoutes) == 0);
+    note_route_change(e, 60);
+    expect("12 route changes flag", (flags(e, kDef, 60) & kRoutes) != 0);
+    Entry r{};
+    note_rejoin(r, 60);
+    note_rejoin(r, 60);
+    expect("2 rejoins: below 3", (flags(r, kDef, 60) & kRejoins) == 0);
+    note_rejoin(r, 60);
+    expect("3 rejoins flag", (flags(r, kDef, 60) & kRejoins) != 0);
+}
+
+static void stale_signal_not_flagged() {
+    Entry e{};
+    note_rx(e, -100, 1000);
+    expect("fresh -100 dBm flags", flags(e, kDef, 1000 + H) == (kLqi | kRssi));
+    expect_eq("the same signal 25 h later flags nothing", flags(e, kDef, 1000 + 25 * H), 0);
+}
+
+static void no_frame_no_signal_flag() {
+    Entry e{};
+    note_delivery(e, true, 5);
+    expect_eq("no frame heard yet: no signal flags", flags(e, kDef, 5), 0);
+}
+
+static void zero_turns_a_flag_off() {
+    Entry e{};
+    note_rx(e, -100, 100);
+    for (int i = 0; i < 20; ++i) note_delivery(e, false, 100);
+    for (int i = 0; i < 20; ++i) note_route_change(e, 100);
+    for (int i = 0; i < 20; ++i) note_rejoin(e, 100);
+    expect_eq("all five flags with the defaults", flags(e, kDef, 100), kLqi | kRssi | kRoutes | kFailures | kRejoins);
+    Thresholds off;
+    off.lqi = 0; off.rssi = 0; off.route_changes = 0; off.fail_pct = 0; off.rejoins = 0;
+    expect_eq("all five at 0: nothing flags", flags(e, off, 100), 0);
+    Thresholds only_lqi = off;
+    only_lqi.lqi = 80;
+    expect_eq("each one on its own", flags(e, only_lqi, 100), kLqi);
+}
+
+static void flag_names() {
+    expect("lqi", std::strcmp(flag_name(kLqi), "lqi") == 0);
+    expect("rssi", std::strcmp(flag_name(kRssi), "rssi") == 0);
+    expect("routes", std::strcmp(flag_name(kRoutes), "routes") == 0);
+    expect("failures", std::strcmp(flag_name(kFailures), "failures") == 0);
+    expect("rejoins", std::strcmp(flag_name(kRejoins), "rejoins") == 0);
+    expect("no such bit", flag_name(32) == nullptr && flag_name(0) == nullptr);
+}
+
+// The signals the glue counts -----------------------------------------------------------------------------------------
+
+static void route_changes_from_path_signatures() {
+    Entry e{};
+    note_path(e, 0, 0x1234, 100);
+    expect_eq("first sight is not a change", sum24(e, 100).route, 0);
+    note_path(e, 0, 0x1234, 130);
+    expect_eq("the same next hop is not a change", sum24(e, 130).route, 0);
+    note_path(e, 0, 0x2345, 160);
+    expect_eq("a different next hop is one change", sum24(e, 160).route, 1);
+    note_path(e, 0, 0x2345, 190);
+    expect_eq("... counted once", sum24(e, 190).route, 1);
+    note_path(e, 1, 0x7777, 200);
+    expect_eq("the record signature is its own: first sight", sum24(e, 200).route, 1);
+    note_path(e, 1, 0x7778, 230);
+    expect_eq("a changed record is a change", sum24(e, 230).route, 2);
+    note_path(e, 0, 0, 260);
+    expect_eq("a direct route (signature 0) is a value like another", sum24(e, 260).route, 3);
+    note_path(e, 0, 0, 290);
+    expect_eq("... and stays one", sum24(e, 290).route, 3);
+    note_path(e, 5, 1, 300);
+    note_path(e, 5, 2, 300);
+    expect_eq("an unknown kind is ignored", sum24(e, 300).route, 3);
+}
+
+static void path_signature() {
+    const uint16_t a[] = {0x1111, 0x2222, 0x3333};
+    const uint16_t b[] = {0x3333, 0x2222, 0x1111};
+    const uint16_t c[] = {0x1111, 0x2222};
+    expect("the same relays, the same signature", path_sig(a, 3) == path_sig(a, 3));
+    expect("the order matters", path_sig(a, 3) != path_sig(b, 3));
+    expect("a shorter path differs", path_sig(a, 3) != path_sig(c, 2));
+    expect("no relay (direct to the concentrator) has a signature too", path_sig(a, 0) == path_sig(b, 0));
+    expect("... not the one of a relay", path_sig(a, 0) != path_sig(a, 1));
+}
+
+static void route_error_codes() {
+    expect("0x0b source route failure", is_route_error(0x0b));
+    expect("0x00 no route", is_route_error(0x00));
+    expect("0x01 tree link failure", is_route_error(0x01));
+    expect("0x02 link failure", is_route_error(0x02));
+    expect("0x09 parent link failure", is_route_error(0x09));
+    expect("0x0c many-to-one failure", is_route_error(0x0c));
+    expect("0x03 low battery is not one", !is_route_error(0x03));
+    expect("0x0a validate route is not one", !is_route_error(0x0a));
+    expect("0x0d address conflict is not one", !is_route_error(0x0d));
+}
+
+static void rejoin_counts() {
+    Entry e{};
+    note_rejoin(e, 100);
+    note_rejoin(e, 200);
+    expect_eq("two rejoins", sum24(e, 300).rejoin, 2);
+    expect_eq("... a day and a bit later none", sum24(e, 300 + 26 * H).rejoin, 0);
+}
+
+// Review Focus 3 -----------------------------------------------------------------------------------------------------
+
+static void table_evicts_quietest_when_full() {
+    Table<3> t{};
+    Entry* a = t.get(0xA1, 100);
+    Entry* b = t.get(0xB2, 200);
+    Entry* c = t.get(0xC3, 300);
+    expect("three distinct entries", a && b && c && a != b && b != c && a != c);
+    expect("get finds the same entry", t.get(0xB2, 400) == b);
+    note_rx(*a, -70, 500);   // A heard last; B is the quietest
+    note_delivery(*b, true, 500);
+    Entry* d = t.get(0xD4, 600);
+    expect("a fourth device gets a slot", d != nullptr);
+    expect("the quietest (B) was evicted", t.find(0xB2) == nullptr);
+    expect("the others stay", t.find(0xA1) == a && t.find(0xC3) == c && t.find(0xD4) == d);
+    expect("the new slot is clean", d->ieee == 0xD4 && !d->have_rx && sum24(*d, 600).ok == 0);
+    note_rx(*d, -70, 700);
+    t.get(0xE5, 800);
+    expect("the next quietest (C) goes then", t.find(0xC3) == nullptr && t.find(0xA1) == a);
+}
+
+static void ieee_zero_ignored() {
+    Table<3> t{};
+    expect("get(0) gives nothing", t.get(0, 10) == nullptr);
+    expect("find(0) gives nothing", t.find(0) == nullptr);
+    expect("nothing was stored", t.n == 0);
+    t.get(0x77, 10);
+    expect("find of an unknown ieee gives nothing", t.find(0x78) == nullptr);
+}
+
+// Review Focus 4 -----------------------------------------------------------------------------------------------------
+
+static void set_field_ranges() {
+    Thresholds t;
+    expect("rssi 0 (off) is fine", set_field(t, "rssi", 0) && t.rssi == 0);
+    expect("rssi -111 is out", !set_field(t, "rssi", -111) && t.rssi == 0);
+    expect("rssi -110 is in", set_field(t, "rssi", -110) && t.rssi == -110);
+    expect("rssi -30 is in", set_field(t, "rssi", -30) && t.rssi == -30);
+    expect("rssi -29 is out", !set_field(t, "rssi", -29) && t.rssi == -30);
+    expect("rssi 1 is out", !set_field(t, "rssi", 1) && t.rssi == -30);
+    expect("lqi 255 is in", set_field(t, "lqi", 255) && t.lqi == 255);
+    expect("lqi 256 is out", !set_field(t, "lqi", 256) && t.lqi == 255);
+    expect("lqi -1 is out", !set_field(t, "lqi", -1) && t.lqi == 255);
+    expect("lqi 0 is in", set_field(t, "lqi", 0) && t.lqi == 0);
+    expect("fail_pct 100 is in", set_field(t, "fail_pct", 100) && t.fail_pct == 100);
+    expect("fail_pct 101 is out", !set_field(t, "fail_pct", 101) && t.fail_pct == 100);
+    expect("route_changes 99 is in", set_field(t, "route_changes", 99) && t.route_changes == 99);
+    expect("route_changes 100 is out", !set_field(t, "route_changes", 100) && t.route_changes == 99);
+    expect("rejoins 99 is in", set_field(t, "rejoins", 99) && t.rejoins == 99);
+    expect("rejoins 100 is out", !set_field(t, "rejoins", 100) && t.rejoins == 99);
+    expect("a huge number does not wrap into range", !set_field(t, "lqi", 0x100000050L) && t.lqi == 0);
+}
+
+static void unknown_key_refused() {
+    Thresholds t;
+    const Thresholds before = t;
+    expect("unknown key", !set_field(t, "lqi_min", 10));
+    expect("empty key", !set_field(t, "", 10));
+    expect("null key", !set_field(t, nullptr, 10));
+    expect("a prefix is not the key", !set_field(t, "rssi_avg", -90));
+    expect("nothing changed", t == before);
+}
+
+static void pack_roundtrip() {
+    Thresholds t;
+    t.lqi = 250; t.rssi = -110; t.route_changes = 99; t.fail_pct = 100; t.rejoins = 7;
+    expect("a set of limits survives pack/unpack", unpack(pack(t)) == t);
+    expect("the defaults too", unpack(pack(Thresholds{})) == Thresholds{});
+    Thresholds z;
+    z.lqi = 0; z.rssi = 0; z.route_changes = 0; z.fail_pct = 0; z.rejoins = 0;
+    expect("all off too", unpack(pack(z)) == z);
+    expect("the defaults are the spec's", kDef.lqi == 80 && kDef.rssi == -85 && kDef.route_changes == 12 &&
+                                          kDef.fail_pct == 20 && kDef.rejoins == 3);
+    static_assert(unpack(pack(Thresholds{})) == Thresholds{}, "usable at compile time (a static atomic's initialiser)");
+}
+
+int main() {
+    window_expires_after_24h();
+    bucket_reused_after_wrap();
+    sums_span_the_day();
+    counters_saturate();
+    lqi_flag_boundary();
+    rssi_flag_boundary();
+    rssi_flag_uses_average();
+    average_follows_the_signal();
+    rx_of_zero_or_positive_ignored();
+    old_average_restarts();
+    failures_need_ten_sends();
+    routes_and_rejoins_flag_at_the_limit();
+    stale_signal_not_flagged();
+    no_frame_no_signal_flag();
+    zero_turns_a_flag_off();
+    flag_names();
+    route_changes_from_path_signatures();
+    path_signature();
+    route_error_codes();
+    rejoin_counts();
+    table_evicts_quietest_when_full();
+    ieee_zero_ignored();
+    set_field_ranges();
+    unknown_key_refused();
+    pack_roundtrip();
+    if (g_fail) { std::printf("\n%d FAILURE(S)\n", g_fail); return 1; }
+    std::printf("\nlink stats OK\n");
+    return 0;
+}

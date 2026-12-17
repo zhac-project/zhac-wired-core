@@ -38,6 +38,7 @@
 
 #include "esp_zb_interview.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
+#include "esp_zb_linkstat.h"
 #include "esp_zb_lock.h"
 #include "esp_zb_admit.h"
 #include "esp_zb_forget_log.h"
@@ -888,6 +889,7 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
         // device back at once (a light switched back on at the wall), as
         // zigbee2mqtt counts it. The pool lock is released by now.
         zhac_adapter_heard(ieee);
+        esp_zb_linkstat_rejoin(ieee);   // R8: rejoins in the last 24 hours, for the weak-link flags
         // Known device. A full re-interview is only warranted when we never
         // got its identity -- routers announce on every power cycle, and
         // re-running four ZDO round-trips per device across a mains outage

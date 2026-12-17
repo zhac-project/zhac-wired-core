@@ -59,6 +59,16 @@ add_test(NAME bcast_budget COMMAND bcast_budget_tests)
 add_executable(install_code_tests test_install_code.cpp)
 add_test(NAME install_code COMMAND install_code_tests)
 
+# R8: the link statistics core -- 24 hourly buckets per device, the flag rules, the threshold limits, the bounded table.
+add_executable(link_stats_tests test_link_stats.cpp)
+add_test(NAME link_stats COMMAND link_stats_tests)
+
+# R8: the glue reads the stack's tables and nothing else: no radio traffic of its own (Zigbee requests, an APS send, a
+# concentrator). A failing grep is the pass.
+add_test(NAME linkstat_no_radio_calls
+         COMMAND sh -c "test -f ../../esp_zb_linkstat.cpp && ! grep -E 'ezb_zdo_|ezb_apsde_data_request|concentrator' ../../esp_zb_linkstat.cpp"
+         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
 add_executable(nvs_raw_tests test_nvs_raw.cpp)
 target_compile_definitions(nvs_raw_tests PRIVATE NVS_PIN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/nvs_pin.bin")
 add_test(NAME nvs_raw COMMAND nvs_raw_tests)

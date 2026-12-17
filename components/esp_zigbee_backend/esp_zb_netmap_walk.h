@@ -46,6 +46,12 @@ struct Neighbor {
     uint8_t  depth;
     uint8_t  lqi;
     bool     no_lqi = false;   // the radio gave no reading (local table, rssi 0): lqi is meaningless
+    // The passive map only (R8): what the hub's own table says about this device. Both stay out of the JSON when unset,
+    // so the active scan's map is unchanged.
+    bool     has_rssi = false;
+    int8_t   rssi = 0;         // dBm, from the neighbour table
+    bool     has_age = false;
+    uint32_t age_s = 0;        // seconds since the device was last heard (monotonic clock)
 };
 
 struct Node {
@@ -62,6 +68,10 @@ struct Link {
     Rel      rel;
     uint8_t  depth;
     bool     no_lqi = false;
+    bool     has_rssi = false;   // see Neighbor
+    int8_t   rssi = 0;
+    bool     has_age = false;
+    uint32_t age_s = 0;
 };
 
 struct Ask {

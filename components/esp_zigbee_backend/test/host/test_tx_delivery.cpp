@@ -133,7 +133,9 @@ static ezb_err_t ezb_address_extended_by_short(std::uint16_t nwk, ezb_extaddr_t*
     }
     return 1;
 }
+static int g_sleepy_asked = 0;   // how often the slice asked: an ok confirm never does
 static bool esp_zb_is_sleepy(std::uint64_t ieee) {
+    ++g_sleepy_asked;
     for (const Dev& x : g_pool) {
         if (x.ieee == ieee) return x.sleepy;
     }
@@ -148,6 +150,10 @@ static void pool_set_nwk(std::uint64_t ieee, std::uint16_t nwk) {
 }
 static std::vector<std::uint64_t> g_unreachable;
 static void zhac_adapter_unreachable(std::uint64_t ieee) { g_unreachable.push_back(ieee); }
+
+// R8: what the slice counts for the link statistics (esp_zb_linkstat_delivery).
+static std::vector<std::pair<std::uint64_t, bool>> g_deliveries;
+static void esp_zb_linkstat_delivery(std::uint64_t ieee, bool ok) { g_deliveries.push_back({ieee, ok}); }
 
 #include "tx_delivery.inc"
 
@@ -480,6 +486,48 @@ int main() {
                esp_zb_af_send_profile(0x1234, 11, 0x0006, led, sizeof(led), 0, 11) && g_sent.back().src_ep == 11);
     }
 
+    // R8: every confirm of a send counts as one delivery for the link statistics.
+    {
+        later();
+        g_aps_err = 0;
+        g_zdo_err = 0;
+        g_pool = {{kPlug, 0x1234, false}, {kSensor, 0x2222, true}};
+        g_map = {{0x1234, kPlug}, {0x2222, kSensor}};
+        g_deliveries.clear();
+        g_sleepy_asked = 0;
+        Bytes ok = send_on(0x1234);
+        confirm(0x1234, ok, 0);
+        expect("confirm_ok_counts_delivery: one ok delivery for the device",
+               g_deliveries.size() == 1 && g_deliveries[0].first == kPlug && g_deliveries[0].second);
+        expect("  an ok confirm does not ask whether the device sleeps", g_sleepy_asked == 0);
+        Bytes ok2 = send_on(0x2222);
+        confirm(0x2222, ok2, 0);
+        expect("  a sleepy device's ok confirm counts too", g_deliveries.size() == 2 && g_deliveries[1].first == kSensor &&
+                                                           g_deliveries[1].second && g_sleepy_asked == 0);
+
+        g_deliveries.clear();
+        Bytes bad = send_on(0x1234);
+        confirm(0x1234, bad, kNoAck);
+        expect("confirm_failure_counts_unless_sleepy: a mains device's failed send counts as one failure",
+               g_deliveries.size() == 1 && g_deliveries[0].first == kPlug && !g_deliveries[0].second);
+        last_lookup_ends(kPlug, 0x1234);   // the resend, below, is a send of its own
+        g_deliveries.clear();
+        Bytes bad2 = send_on(0x2222);
+        confirm(0x2222, bad2, kNoAck);
+        expect("  a sleepy device's failed send is not counted", g_deliveries.empty());
+        Bytes bad3 = send_on(0x9999);
+        confirm(0x9999, bad3, kNoAck);
+        expect("  an address the pool does not know is not counted either", g_deliveries.empty());
+        std::uint8_t mc[3] = {0x01, 0x70, 0x01};
+        confirm(0x1234, Bytes(mc, mc + 3), 0);   // a confirm of a frame the hub does not track: still a delivery
+        expect("  a confirm of an untracked frame counts too", g_deliveries.size() == 1 && g_deliveries[0].second);
+        // A groupcast's confirm names no device.
+        ezb_apsde_data_confirm_t gc{};
+        gc.dst_address.addr_mode = EZB_ADDR_MODE_GROUP;
+        const std::size_t before = g_deliveries.size();
+        on_apsde_confirm(&gc);
+        expect("  a groupcast's confirm is not counted", g_deliveries.size() == before);
+    }
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

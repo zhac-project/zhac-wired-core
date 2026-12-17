@@ -48,6 +48,7 @@
 #include "esp_timer.h"
 #include "event_bus.h"
 #include "esp_zb_lock.h"
+#include "esp_zb_linkstat.h"
 #include "esp_zb_lqi.h"
 #include "esp_zb_zcl_frame.h"
 #include "esp_zigbee.h"
@@ -532,6 +533,8 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
             if (x->now) d->last_seen = x->now;
         }, &lc);
     }
+    // The link statistics keep the reading whatever the raw LQI byte says (R8).
+    if (ieee && ind->rssi < 0) esp_zb_linkstat_rx(ieee, ind->rssi);
 
     // Give the interview engine first sight of the frame. It only consumes
     // Basic-cluster replies it is actively waiting for; everything continues
@@ -712,21 +715,24 @@ static void on_nwk_addr(const ezb_zdo_nwk_addr_req_result_t* r, void* ctx) {
 static void on_apsde_confirm(const ezb_apsde_data_confirm_t* c) {
     if (!c || c->dst_address.addr_mode != EZB_ADDR_MODE_SHORT) return;   // groupcasts are not tracked
     const uint16_t nwk = c->dst_address.u.short_addr;
+    // The device the hub addressed: the pool's, also when the stack's own
+    // address map no longer has that address.
+    ZapDevice d{};
+    const uint64_t ieee = zigbee_pool_snapshot_by_nwk(nwk, &d) ? d.ieee_addr : 0;
+    // R8 link statistics: every confirm of a send is one delivery, kept or lost. A device that sleeps between polls is
+    // not counted when a send fails (it is not listening by design); an ok confirm never asks.
+    const bool sleepy = ieee && c->status != 0 && esp_zb_is_sleepy(ieee);
+    if (ieee && !sleepy) esp_zb_linkstat_delivery(ieee, c->status == 0);
     uint32_t token = 0;
     taskENTER_CRITICAL(&s_tx_mux);
     const tx_track::Verdict v = s_tx.confirm(nwk, c->cluster_id, c->asdu, c->asdu_length, c->status, &token);
     taskEXIT_CRITICAL(&s_tx_mux);
     if (v == tx_track::Verdict::kNone) return;
-    // The device the hub addressed: the pool's, also when the stack's own
-    // address map no longer has that address.
-    ZapDevice d{};
-    const uint64_t ieee = zigbee_pool_snapshot_by_nwk(nwk, &d) ? d.ieee_addr : 0;
     if (v == tx_track::Verdict::kFailed) {
         ESP_LOGW(TAG, "%016llx (0x%04x) did not take cluster 0x%04x, also after its address was looked up "
                       "again (status 0x%02x)", (unsigned long long)ieee, nwk, c->cluster_id, c->status);
         return;
     }
-    const bool sleepy = ieee && esp_zb_is_sleepy(ieee);
     bool asked = false;
     if (ieee && !sleepy) {
         taskENTER_CRITICAL(&s_tx_mux);
@@ -1541,6 +1547,15 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
         return true;
     }
 
+    case EZB_NWK_SIGNAL_NETWORK_STATUS: {
+        // A router told the hub a route or link failed (source route failure, no route, ...). Counted per device for
+        // the link statistics (R8); the INFO line is what the default branch logged before.
+        const auto* p = static_cast<const ezb_nwk_signal_network_status_params_t*>(ezb_app_signal_get_params(app_signal));
+        ESP_LOGI(TAG, "signal %s (0x%04x)", ezb_app_signal_to_string(sig), (unsigned)sig);
+        if (p) esp_zb_linkstat_route_error(p->network_addr, p->status);
+        return false;
+    }
+
     default:
         // INFO, not DEBUG: this is the only evidence that signals are being
         // delivered at all, and ESP_LOGD is compiled out at the default
@@ -1588,6 +1603,7 @@ static void hb_stamp(void*) {
     s_hb_us.store(now);
     s_hb_pending.store(false);
     stack_note(now);
+    if (s_formed) esp_zb_linkstat_poll(now);   // every 30 s: the stack's neighbour, routing and route-record tables (R8); not before a PAN exists
 }
 
 static void hb_tick(void*) {
