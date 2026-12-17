@@ -52,6 +52,10 @@ contents become the release-tag annotation at `just release`.
     that uses it (or at the next boot when its mark was never written).
   - Host test `test/host/zb_import` (parsing, preview, export, apply order, boot steps, byte order of the addresses,
     refusals); the interview a frame queues: `components/esp_zigbee_backend/test/host` (`iv_requeue`).
+- **The hub names the version of its API**, `"1.0"`. It is `api_version` in `GET /api/status` and WS `status` for a
+  signed-in caller, and in the WS `auth` reply, which now carries `data`
+  (`{"id":…,"ok":true,"data":{"api_version":"1.0"}}`) instead of a bare ok. A client that gets no version is talking to
+  an older hub and can assume 1.0. Not tested on hardware yet.
 
 ## [v2026121601] - 2026-12-16
 

@@ -18,6 +18,7 @@
 // so SPA code that targets net-core sees identical wire formats.
 
 #include "alarm.h"
+#include "api_version.h"
 #include "device_timer.h"
 #include "local_dev.h"
 #include "ws_bridge.h"
@@ -489,6 +490,14 @@ static void reply_ok_or_err(int fd, uint32_t id, bool ok, const char* err) {
 static void reply_queued(int fd, uint32_t id) {
     char buf[80];
     const int n = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"status\":\"queued\"}}", id);
+    ws_server_reply(fd, buf, n);
+}
+
+// The reply to `auth`, at both auth sites: the API version in `data` (R5). A hub from before this reply sends a bare
+// ok; a client that gets no version assumes 1.0.
+static void reply_auth_ok(int fd, uint32_t id) {
+    char buf[96];
+    const int n = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"api_version\":\"" ZHAC_API_VERSION "\"}}", id);
     ws_server_reply(fd, buf, n);
 }
 
@@ -2006,13 +2015,13 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
         const bool is_auth = std::strcmp(cmd, "auth") == 0;
         if (is_auth && auth_check_token(doc["args"]["token"] | "", fd)) {
             ws_server_fd_set_authed(fd);
-            reply_ok_or_err(fd, id, true, nullptr);
+            reply_auth_ok(fd, id);
         } else {
             send_err(fd, id, is_auth ? "auth failed" : "auth required");
         }
         return;
     }
-    if (std::strcmp(cmd, "auth")               == 0) { reply_ok_or_err(fd, id, true, nullptr); return; }
+    if (std::strcmp(cmd, "auth")               == 0) { reply_auth_ok(fd, id); return; }
     // The hub's own devices (Hub I/O, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
     static constexpr const char* kZigbeeOnly[] = {"device.bind", "device.reinterview", "device.configure",
                                                   "device.groups.add", "device.groups.remove", "device.groups.refresh"};

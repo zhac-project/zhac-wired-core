@@ -7,6 +7,7 @@
 // heartbeat cache is read directly here (same chip). No HAP roundtrip.
 #include "auth.h"
 #include "api_status.h"
+#include "api_version.h"
 
 #include <cinttypes>
 #include <cstdio>
@@ -80,6 +81,7 @@ static void fill_auth(JsonObject doc) {
 
 void api_status_fill(JsonObject doc) {
     doc["sku"]      = "wired";
+    doc["api_version"] = ZHAC_API_VERSION;   // signed-in callers only: the public reply names no version (HS-08)
     doc["ota"]      = true;       // ota.update: the web UI shows its update field
     doc["restart"]  = true;       // system.restart: the web UI shows the Restart hub button
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
