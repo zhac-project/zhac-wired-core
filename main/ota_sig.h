@@ -14,9 +14,10 @@
 
 // The signature takes two steps, one TLS session at a time (the S31's internal RAM has room for one):
 //   1. ota_sig_fetch(), BEFORE the image download starts: the detached signature at `image_url` + ".sig", over TLS
-//      (zap_tls), redirects followed as the image's are (ota_redirect.h), at most relsig::kSigMax bytes, 10 s. Its
-//      connection is closed again when it returns. A missing or unreadable signature refuses the update here,
-//      before any image byte is fetched.
+//      (zap_tls), redirects followed as the image's are (ota_redirect.h), at most relsig::kSigMax bytes, about 10 s
+//      (the clock is read between reads: a slow server is refused, but may take longer). Its connection is closed
+//      again when it returns. A missing or unreadable signature refuses the update here, before any image byte is
+//      fetched.
 //   2. ota_sig_verify(), after the download and before esp_https_ota_finish(): SHA-256 of the first `len` bytes of
 //      `part` (the whole image as written to flash), checked against the signature and the release keys.
 // Anything but Ok refuses the update (relsig::ota_decide). Both block: run them from the update task.

@@ -249,6 +249,26 @@ void sig_refused(relsig::SigOutcome o, int total) {
 }
 #endif
 
+// For the hardware check, once per update (house pattern, alarm.cpp): the update task's deepest path is the .sig
+// fetch's TLS handshake; a static estimate (R3 task 4) puts it near 6 KB of the 8 KB stack, so about 2 KB stay free.
+void log_stack() {
+    ESP_LOGI(TAG, "task: %u B of stack never used", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+}
+
+// An update that stopped after image bytes were written must leave nothing bootable in the slot: when the selected
+// image fails to load, the bootloader's fallback scan boots ANY valid image in an app slot, a complete one the
+// signature check refused included. Erasing the first block spoils its header. One log line; a failing erase changes
+// nothing for the caller (the original error stays).
+void scrap_written_image(const esp_partition_t* part) {
+    if (!part) return;
+    const esp_err_t e = esp_partition_erase_range(part, 0, part->erase_size);
+    if (e == ESP_OK)
+        ESP_LOGI(TAG, "the image's first block is erased: the bootloader cannot boot it");
+    else
+        ESP_LOGW(TAG, "could not erase the image's first block (%s): it may still boot after a failed load",
+                 esp_err_to_name(e));
+}
+
 void run(const char* url) {
     event("ota.start", false, false, 0, 0, nullptr);
 #if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
@@ -365,6 +385,7 @@ void run(const char* url) {
             last_pct = pct;
         }
     }
+    const int written = esp_https_ota_get_image_len_read(h);   // flash bytes: before finish or abort frees the handle
     if (ret == ESP_OK && esp_https_ota_is_complete_data_received(h)) {
 #if CONFIG_ZHAC_OTA_REQUIRE_SIGNATURE
         // R3, step 2: with every byte written and before esp_https_ota_finish() switches the boot slot, hash what is
@@ -375,6 +396,7 @@ void run(const char* url) {
         if (relsig::ota_decide(checked) == relsig::OtaStep::Abort) {
             esp_https_ota_abort(h);
             sig_refused(checked, total);
+            scrap_written_image(next);
             return;
         }
 #endif
@@ -386,6 +408,7 @@ void run(const char* url) {
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "update failed: %s", esp_err_to_name(ret));
         event("ota.complete", true, false, 0, total, esp_err_to_name(ret));
+        if (written > 0) scrap_written_image(next);
         return;
     }
     ESP_LOGI(TAG, "update written -- rebooting in 2 s");
@@ -398,6 +421,7 @@ void run(const char* url) {
     rule_store_flush_now();
     zap_store_flush_now();
     vTaskDelay(pdMS_TO_TICKS(2000));
+    log_stack();   // after the flushes: the last deep calls of this task
     log_cloud_planned_restart(logcloud::Planned::Update);
     esp_restart();
 }
@@ -407,6 +431,7 @@ void run(const char* url) {
 // update runs.
 void task(void*) {
     run(s_url);          // reboots on success
+    log_stack();
     s_busy = false;
     vTaskDelete(nullptr);
 }

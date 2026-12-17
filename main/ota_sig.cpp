@@ -25,7 +25,9 @@ namespace {
 
 const char* TAG = "ota_sig";
 
-constexpr int64_t kFetchUs = 10 * 1000 * 1000;   // the .sig, whole: a server that drips bytes does not hold the update
+// The .sig, whole: a server that drips bytes does not hold the update. The clock is read only between reads, and one
+// read can wait up to the socket timeout (also this long): a slow server is always refused, but not at 10 s sharp.
+constexpr int64_t kFetchUs = 10 * 1000 * 1000;
 
 struct Hop { char* loc; size_t cap; bool cut; };   // the Location a hop answered with
 
