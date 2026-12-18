@@ -13,7 +13,7 @@
 #                              harness can fail: ram_on_unsaved | ret_true | no_400 | no_heal | no_error_log |
 #                              level_raise_unsaved | level_migrate_always | level_token_ignored | level_no_repair |
 #                              level_hook_full | alarm_hook_on | auth_unsaved_ok | mqtt_unchecked | tz_late |
-#                              mqtt_unsaved_ok | link_unchecked
+#                              mqtt_unsaved_ok | link_unchecked | extra_unsaved_ok
 # The code under test is copied verbatim from main/ (sys_state.cpp, sys_state.h, ws_bridge.h) or cut out of it
 # (system_apply_settings and the relay hooks, by sed); remote_allow.cpp is zhac-components' own. Only the
 # neighbours are stubs (stubs.h, harness.cpp). Needs the sibling zhac-components checkout (ArduinoJson,
@@ -58,6 +58,7 @@ case "${MUTANT:-}" in
     mqtt_unchecked)       mutate system_apply_settings.inc 's/if (!mqtt_glue_check_settings(doc)) return false;/(void)0;/' ;;   # a refused MQTT field (R19)
     tz_late)              mutate system_apply_settings.inc 's/if (doc\["timezone"\].is<const char\*>() \&\& !sys_timezone_ok(doc\["timezone"\].as<const char\*>())) return false;/(void)0;/' ;;   # timezone checked after MQTT applied (R19)
     link_unchecked)       mutate system_apply_settings.inc 's/if (set_link \&\& !apply_link_thresholds(doc\["link_thresholds"\], link)) return false;/(void)0;/' ;;   # a bad weak-link limit applies the rest (R8)
+    extra_unsaved_ok)     mutate system_apply_settings.inc 's/if (doc\["ota_extra_feeds"\].is<bool>() \&\& !ota_feed_set_extra_sources(doc\["ota_extra_feeds"\].as<bool>())) return false;/if (doc["ota_extra_feeds"].is<bool>()) ota_feed_set_extra_sources(doc["ota_extra_feeds"].as<bool>());/' ;;   # a failed save of the update lists answers OK (R10)
     mqtt_unsaved_ok)      mutate system_apply_settings.inc 's/if (!mqtt_glue_apply_settings(doc)) return false;/mqtt_glue_apply_settings(doc);/' ;;   # MQTT not saved answers OK (R19)
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac

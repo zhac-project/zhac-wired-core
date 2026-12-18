@@ -186,7 +186,7 @@ contents become the release-tag annotation at `just release`.
   - The hub contacts a list only when asked to check a device (LEDVANCE: one question about that device's model), and
     downloads an image only when its transfer starts. Requests carry the fixed User-Agent `ZHAC-hub` and nothing about
     the hub. SONOFF, Third Reality and Inovelli (production releases) are on; IKEA (documented as plain http only)
-    and LEDVANCE (download address not confirmed) stay off until the setting `sys_cfg/ota_extra` is on.
+    and LEDVANCE (download address not confirmed) stay off until the setting `ota_extra_feeds` is on.
   - What a list says is not trusted: an index is read up to 64 KiB, an image up to 1 MiB, an entry whose address is
     not https on that maker's own host (IKEA's http is read as https on its host) or whose image type, size or version
     does not fit is skipped, and a redirect is not followed. A download ends at its time budget (30 s for a list, 180 s
@@ -195,8 +195,8 @@ contents become the release-tag annotation at `just release`.
     when it gives one; a LEDVANCE entry without a checksum is refused. A device only moves to a newer version; one on
     the listed version or above is left alone.
   - The version a device runs comes from its own Query Next Image, which the hub now records for every device. The
-    update itself is the same as an uploaded file (one at a time); the REST upload is unchanged. Nothing in the web
-    UI or the WebSocket API yet. Host tests: `main/test/host` (`ota_feed_core`), `test/host/device_ota`.
+    update itself is the same as an uploaded file (one at a time); the REST upload is unchanged. Host tests:
+    `main/test/host` (`ota_feed_core`), `test/host/device_ota`.
 - **Update policy per device**: a device can be set to update by itself inside a time window (default: manual). Not
   tested on hardware yet.
   - The policy is three device options, saved with the device's others and restored at boot: `ota_policy` (`manual` or
@@ -218,6 +218,25 @@ contents become the release-tag annotation at `just release`.
     answers `too_many`). A device that reports a finished update is not offered the same image again, even if it
     does not ask for hours. Host tests: `main/test/host` (`ota_policy_core`), `test/host/device_ota`,
     `test/host/options_transition`.
+- **Update check and policy in the web UI's API** (WebSocket only; web UI: the device page's Firmware update card). Not
+  tested on hardware yet.
+  - `device.get` of a Zigbee device carries `ota`: what the device runs (`current`, from its own request for an update;
+    `null` until it has asked), an update its maker's list offered (`available`, with the list's name), the last check
+    (`check`: `state`, and why it failed) and the policy (`manual`, or `auto` with `start` and `end` as `HH:MM`).
+  - `device.ota.get {ieee}` answers that object and the hub's one update (`session`: downloading, waiting, sending, done,
+    failed). `device.ota.check {ieee}` and `device.ota.start {ieee}` answer ok when the job is queued, or why not:
+    `no_source`, `busy`, `clock_not_set`, `hub_busy`, `radio_down`, and for start `no_update` and `too_many` (one update
+    at a time). A check can end `failed` with `no_identity`, `index_too_large`, `index_bad` or `unreachable`.
+    `device.ota.policy.set {ieee, policy, start?, end?}` takes the window as `HH:MM` text and answers `bad_policy` or
+    `bad_window`.
+  - Only the hub's own page can use them. The cloud link relays none of the four commands, and `device.options.set` and
+    `settings.set` from the cloud link are answered `local_only` when they carry the update policy (`ota_policy`,
+    `ota_start`, `ota_end`) or `ota_extra_feeds`.
+  - New setting `ota_extra_feeds` (`settings.set`, and in the signed-in `status`): off by default; on, IKEA's (plain
+    http) and LEDVANCE's update lists can be asked too.
+  - `api/api.json` lists the four commands (81 WebSocket commands); there is no new REST route (still 64 of 64).
+    Host tests: `main/test/host` (`ota_json`, `ota_policy_core`), `test/host/device_ota_ws`, `test/host/device_get`,
+    `test/host/switch`.
 
 ### Fixed
 

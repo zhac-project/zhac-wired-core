@@ -156,3 +156,11 @@ target_include_directories(ota_policy_core_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../..
     "${ZHAC_COMPONENTS}/components/arduinojson/src")
 add_test(NAME ota_policy_core COMMAND ota_policy_core_tests)
+
+# The `ota` object of device.get and the answer of device.ota.get: what the hub knows of a device's firmware, the
+# update a list offered, the last check, the policy and the engine's session (R10).
+add_executable(ota_json_tests test_ota_json.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../ota_feed_core.cpp)
+target_include_directories(ota_json_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME ota_json COMMAND ota_json_tests)

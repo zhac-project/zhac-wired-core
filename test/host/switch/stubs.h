@@ -50,6 +50,7 @@ bool auth_rotate_token(char* out, size_t cap);
 bool mqtt_glue_check_settings(JsonDocument& doc);   // R19: every MQTT field the request carries is acceptable
 bool mqtt_glue_apply_settings(JsonDocument& doc);   // false: a value was not saved
 bool ntp_cfg_set_server(const char* host);
+bool ota_feed_set_extra_sources(bool on);   // R10: IKEA's and LEDVANCE's update lists; false: not saved
 bool ntp_cfg_server_ok(const char* host);
 extern "C" void metrics_mqtt_publisher_start();
 void log_sinks_set_mqtt(bool enabled, char min_level);

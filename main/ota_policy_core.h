@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "ArduinoJson.h"
@@ -51,11 +52,23 @@ inline bool parse_hhmm(const char* s, uint16_t* out) {
     return true;
 }
 
+// Minutes after midnight as "HH:MM" (out: at least 6 bytes), "00:00" to "24:00". False past 24:00.
+inline bool fmt_hhmm(uint16_t minutes, char* out) {
+    if (minutes > kDay) return false;
+    out[0] = static_cast<char>('0' + minutes / 600);
+    out[1] = static_cast<char>('0' + minutes / 60 % 10);
+    out[2] = ':';
+    out[3] = static_cast<char>('0' + minutes % 60 / 10);
+    out[4] = static_cast<char>('0' + minutes % 10);
+    out[5] = '\0';
+    return true;
+}
+
 // ── The device options: ota_policy "manual" | "auto", ota_start, ota_end (minutes, whole numbers) ──
 
 // One of the three keys is part of this call (null counts as absent, as for the other options). They travel together:
-// a call that has any of them must pass policy_from_json().
-inline bool policy_keys_present(const JsonDocument& d) {
+// a call that has any of them must pass policy_from_json(). Takes the object itself or a variant of it (a frame's args).
+inline bool policy_keys_present(JsonVariantConst d) {
     return !d["ota_policy"].isNull() || !d["ota_start"].isNull() || !d["ota_end"].isNull();
 }
 
@@ -73,6 +86,30 @@ inline bool policy_from_json(const JsonDocument& d, Policy* out) {
     if (a < 0 || b < 0 || a > kDay || b > kDay || !window_ok(static_cast<uint16_t>(a), static_cast<uint16_t>(b))) return false;
     *out = Policy{true, static_cast<uint16_t>(a), static_cast<uint16_t>(b)};
     return true;
+}
+
+// device.ota.policy.set's args {policy, start?, end?} ("HH:MM" strings: the hub converts) as the options JSON that
+// device_options_set takes: {"ota_policy":"manual"} (a window sent with it is ignored) or
+// {"ota_policy":"auto","ota_start":<min>,"ota_end":<min>}. `out` is only written on Ok; a buffer too small is BadWindow.
+enum class PolicyReq : uint8_t { Ok, BadPolicy, BadWindow };
+
+inline PolicyReq policy_request(JsonVariantConst a, char* out, size_t cap) {
+    const JsonVariantConst v = a["policy"];
+    if (!v.is<const char*>()) return PolicyReq::BadPolicy;
+    const char* p = v.as<const char*>();
+    int n;
+    if (strcmp(p, "manual") == 0) {
+        n = snprintf(out, cap, "{\"ota_policy\":\"manual\"}");
+    } else if (strcmp(p, "auto") == 0) {
+        uint16_t s = 0, e = 0;
+        if (!a["start"].is<const char*>() || !a["end"].is<const char*>() || !parse_hhmm(a["start"].as<const char*>(), &s) ||
+            !parse_hhmm(a["end"].as<const char*>(), &e) || !window_ok(s, e))
+            return PolicyReq::BadWindow;
+        n = snprintf(out, cap, "{\"ota_policy\":\"auto\",\"ota_start\":%u,\"ota_end\":%u}", s, e);
+    } else {
+        return PolicyReq::BadPolicy;
+    }
+    return n > 0 && static_cast<size_t>(n) < cap ? PolicyReq::Ok : PolicyReq::BadWindow;
 }
 
 // ── Retries: after a failed automatic start the same device and version waits 6 h; three failures for one version stop

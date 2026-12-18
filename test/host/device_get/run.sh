@@ -6,7 +6,8 @@
 # characters and 95-byte texts gets its whole document; out of memory gets an error, never JSON cut at a fixed
 # buffer. The REAL cmd_device_get is cut out of main/ws_bridge.cpp by sed (with send_err and parse_ieee); its
 # neighbours are fakes (harness.cpp). Under ASan/UBSan. R8: also the `link` object (link_fields: statistics the hub holds
-# for a Zigbee device, keys left out until a frame / a poll supplies them, none for a hub-local device).
+# for a Zigbee device, keys left out until a frame / a poll supplies them, none for a hub-local device). R10: also `ota`
+# (ota_fields over ota_json.h: what the update table and the engine hold for a Zigbee device, none for a hub-local one).
 #   sh run.sh                  build and run; exit code 0 = every check passed
 #   MUTANT=fixed_buffer sh run.sh   the reply serialised into a fixed 16 KB buffer, as before: must fail
 #   MUTANT=label32 sh run.sh        the model / vendor label buffers 32 bytes, as before Task 66: must fail
@@ -22,7 +23,7 @@ cp "$H/esp_heap_caps.h" "$H/slice_tu.cpp" "$H/harness.cpp" "$W/"
 
 WSB=${WS_SRC:-$R/ws_bridge.cpp}
 : > "$W/ws_slice.inc"
-for f in send_err parse_ieee support_fields link_fields cmd_device_get on_zcl_attr; do
+for f in send_err parse_ieee support_fields link_fields ota_fields cmd_device_get on_zcl_attr; do
     sed -n "/^static [a-z_0-9]* $f(.*{\$/,/^}/p" "$WSB" > "$W/$f.part"
     test "$(wc -l < "$W/$f.part")" -gt 4          # the slice found the whole function
     test "$(grep -c '^}' "$W/$f.part")" -eq 1     # and only that function
@@ -52,6 +53,7 @@ for c in device_shadow zap_common zhc_adapter zigbee_mgr event_bus; do INC="$INC
 FLAGS="-DCONFIG_ZHAC_ESP_ZIGBEE=1 -std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Wno-maybe-uninitialized $INC"
 g++ $FLAGS -c slice_tu.cpp -o slice_tu.o
 g++ $FLAGS -c harness.cpp -o harness.o
-g++ $FLAGS slice_tu.o harness.o -o harness
+g++ $FLAGS -c "$R/ota_feed_core.cpp" -o ota_feed_core.o   # R10: feed_for, the table's helpers
+g++ $FLAGS slice_tu.o harness.o ota_feed_core.o -o harness
 set +e
 ./harness

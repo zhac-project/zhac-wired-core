@@ -63,6 +63,9 @@
 #include "api_status.h"
 #include "auth.h"
 #include "ota_update.h"
+#include "device_ota.h"      // R10: device_ota_session
+#include "ota_feed.h"        // R10: the update check, the table of what each device runs
+#include "ota_json.h"        // R10: the `ota` object
 #include "eth.h"
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
@@ -303,6 +306,8 @@ static void cmd_status(int fd, uint32_t id) {
 // ── settings.set / token.rotate / diagnostics.unhandled ───────────────
 // Thin WS wrappers over the shared api_system logic (same as the REST path).
 static void cmd_settings_set(int fd, uint32_t id, JsonDocument& doc) {
+    // Switching on the lists that are not confirmed yet (IKEA, LEDVANCE; R10) is for the hub's own page: the cloud link is told local_only.
+    if (fd == REMOTE_VIRTUAL_FD && !doc["args"]["ota_extra_feeds"].isNull()) { send_err(fd, id, "local_only"); return; }
     char args[512];
     size_t n = serializeJson(doc["args"], args, sizeof(args));
     bool ok = (n > 0 && n < sizeof(args)) && system_apply_settings(args, n);
@@ -813,11 +818,24 @@ static void link_fields(JsonObject D, uint64_t ieee) {
     link_add_weak(L, v.flags);
 }
 
+// What the hub knows of a device's firmware (R10, ota_json.h): device.get's `ota`, and device.ota.get's answer (the same,
+// with the engine's session). LAN only: remote_allow.cpp lists none of the device.ota.* commands. Not inlined: the table
+// entry (about 330 B) and the session would otherwise grow every command's frame in dispatch_envelope (see
+// cmd_device_list_page).
+__attribute__((noinline))
+static void ota_fields(JsonObject D, uint64_t ieee, bool with_session) {
+    OtaInfo info;
+    const bool known = ota_info_get(ieee, &info);
+    const devota::Session ses = device_ota_session();
+    otajson::fill(D, known ? &info : nullptr, ses, static_cast<uint32_t>(esp_timer_get_time() / 1000000), with_session);
+}
+
 // Full per-device snapshot for the DeviceDetail page. Includes
 // endpoints, clusters, shadow attrs, and (when a def matches) exposes
 // — same shape the SPA expects from net-core's `device.get` so the
 // existing UI components render unchanged. R4 adds `clusters_out`, `secret_keys` and, for a Zigbee device,
-// the support fields (support_fields above), and `link` when the hub holds statistics for it (link_fields).
+// the support fields (support_fields above), `link` when the hub holds statistics for it (link_fields) and, for a Zigbee
+// device, `ota` (ota_fields).
 static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s) { send_err(fd, id, "missing ieee"); return; }
@@ -912,6 +930,7 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     if (snap.protocol != PROTO_LOCAL) {   // outside the lock: the synth may refill from the pool
         support_fields(D, snap, dps);
         link_fields(D, snap.ieee_addr);   // R8
+        ota_fields(D["ota"].to<JsonObject>(), snap.ieee_addr, false);   // R10
     }
 
     // "No motion" interval (z2m option occupancy_timeout), only for sensors
@@ -1066,10 +1085,13 @@ static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
 // ── device.options.set ────────────────────────────────────────────────
 //
 // args {ieee, occupancy_timeout?, debounce_ms?, flood_protection?,
-// throttle_ms?, no_occupancy_since?, transition?}. Applied directly to device_shadow +
+// throttle_ms?, no_occupancy_since?, transition?, ota_policy? + ota_start? + ota_end? (LAN only)}. Applied directly to device_shadow +
 // merged into the device's stored options (NVS).
 // Mirrors net-core's `api_device_options_set` minus the HAP hop.
 static void cmd_device_options_set(int fd, uint32_t id, JsonDocument& doc) {
+    // The update policy (ota_policy, ota_start, ota_end) lets the hub change a device's firmware by itself, so only the
+    // hub's own page sets it: the cloud link, which may set the other options, is told local_only (R10).
+    if (fd == REMOTE_VIRTUAL_FD && otapol::policy_keys_present(doc["args"])) { send_err(fd, id, "local_only"); return; }
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s) { send_err(fd, id, "missing ieee"); return; }
     uint64_t ieee = parse_ieee(ieee_s);
@@ -1080,6 +1102,49 @@ static void cmd_device_options_set(int fd, uint32_t id, JsonDocument& doc) {
     bool ok = (n > 0 && n < sizeof(args)) &&
               device_options_set(ieee, args, n);
     reply_ok_or_err(fd, id, ok, "options apply failed");
+}
+
+// ── device.ota.* (R10): update check and policy ──────────────────────
+//
+// device.ota.get {ieee}: what the hub knows of the device's firmware, the last check, the policy and the engine's
+// session (ota_json.h). device.ota.check / device.ota.start {ieee} queue a job for the update worker (ota_feed.cpp) and
+// answer ok when it is queued: the page then polls device.ota.get. Errors: no_source, busy, clock_not_set, hub_busy,
+// radio_down; for start also no_update and too_many (one transfer at a time). device.ota.policy.set {ieee, policy,
+// start?, end?} ("manual" | "auto" with "HH:MM" strings; the hub converts) answers bad_policy or bad_window.
+// LAN only: remote_allow.cpp does not list them. Not inlined, like ota_fields: the engine's request has a 522 B device
+// record in its frame and these must not add to dispatch_envelope's.
+__attribute__((noinline)) static void cmd_device_ota_get(int fd, uint32_t id, JsonDocument& doc) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    JsonDocument data(psram_json());
+    ota_fields(data.to<JsonObject>(), ieee, true);
+    if (data.overflowed()) { send_err(fd, id, "oom"); return; }   // a cut object is not the answer
+    reply_data(fd, id, data);
+}
+
+__attribute__((noinline)) static void ota_job(int fd, uint32_t id, JsonDocument& doc, Job job) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    const char* why = ota_feed_request(job, ieee);
+    reply_ok_or_err(fd, id, why == nullptr, why);
+}
+__attribute__((noinline)) static void cmd_device_ota_check(int fd, uint32_t id, JsonDocument& doc) {
+    ota_job(fd, id, doc, Job::Check);
+}
+__attribute__((noinline)) static void cmd_device_ota_start(int fd, uint32_t id, JsonDocument& doc) {
+    ota_job(fd, id, doc, Job::Start);
+}
+
+__attribute__((noinline)) static void cmd_device_ota_policy_set(int fd, uint32_t id, JsonDocument& doc) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    char opts[96];
+    switch (otapol::policy_request(doc["args"], opts, sizeof(opts))) {
+    case otapol::PolicyReq::Ok: break;
+    case otapol::PolicyReq::BadPolicy: send_err(fd, id, "bad_policy"); return;
+    default: send_err(fd, id, "bad_window"); return;
+    }
+    reply_ok_or_err(fd, id, device_options_set(ieee, opts, strlen(opts)), "options apply failed");
 }
 
 // ── Radio jobs: the commands that wait for a device (research 2026-11-18 B2) ──
@@ -2235,7 +2300,9 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "auth")               == 0) { reply_auth_ok(fd, id); return; }
     // The hub's own devices (Hub I/O, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
     static constexpr const char* kZigbeeOnly[] = {"device.bind", "device.reinterview", "device.configure",
-                                                  "device.groups.add", "device.groups.remove", "device.groups.refresh"};
+                                                  "device.groups.add", "device.groups.remove", "device.groups.refresh",
+                                                  "device.ota.get", "device.ota.check", "device.ota.start",
+                                                  "device.ota.policy.set"};
     for (const char* z : kZigbeeOnly) {
         if (std::strcmp(cmd, z) == 0 && local_dev_is(parse_ieee(doc["args"]["ieee"] | ""))) {
             send_err(fd, id, "a device on the hub itself: not a Zigbee device");
@@ -2257,6 +2324,10 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "device.attr.set")    == 0) { cmd_device_attr_set(fd, id, doc);     return; }
     if (std::strcmp(cmd, "device.bind")        == 0) { cmd_device_bind(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.options.set") == 0) { cmd_device_options_set(fd, id, doc);  return; }
+    if (std::strcmp(cmd, "device.ota.get")     == 0) { cmd_device_ota_get(fd, id, doc);         return; }
+    if (std::strcmp(cmd, "device.ota.check")   == 0) { cmd_device_ota_check(fd, id, doc);       return; }
+    if (std::strcmp(cmd, "device.ota.start")   == 0) { cmd_device_ota_start(fd, id, doc);       return; }
+    if (std::strcmp(cmd, "device.ota.policy.set") == 0) { cmd_device_ota_policy_set(fd, id, doc); return; }
     if (std::strcmp(cmd, "settings.set")          == 0) { cmd_settings_set(fd, id, doc);          return; }
     if (std::strcmp(cmd, "token.rotate")          == 0) { cmd_token_rotate(fd, id);               return; }
     if (std::strcmp(cmd, "diagnostics.unhandled")     == 0) { cmd_diagnostics_unhandled(fd, id);   return; }

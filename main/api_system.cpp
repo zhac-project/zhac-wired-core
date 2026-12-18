@@ -13,6 +13,7 @@
 #include "ArduinoJson.h"
 #include "esp_log.h"
 #include "mqtt_glue.h"
+#include "ota_feed.h"   // R10: ota_feed_set_extra_sources
 #include "ntp_cfg.h"
 #include "sys_state.h"
 #include "esp_zb_linkstat.h"   // esp_zb_linkstat_set_thresholds
@@ -80,6 +81,9 @@ bool system_apply_settings(const char* json, size_t len) {
     metrics_mqtt_publisher_start();
     if (doc["ap_disabled"].is<bool>())
         sys_set_ap_disabled(doc["ap_disabled"].as<bool>());
+    // The update lists that are not confirmed yet, IKEA's (plain http) and LEDVANCE's, are off until this says on (R10).
+    // A failed save answers false, and the setting stays as it was.
+    if (doc["ota_extra_feeds"].is<bool>() && !ota_feed_set_extra_sources(doc["ota_extra_feeds"].as<bool>())) return false;
     // Applied at once either way; a failed save answers false ("bad settings"), never OK: a restart would bring
     // the saved setting back, sign-in off included (review 2026-12-16 R06).
     if (doc["auth_enabled"].is<bool>() && !sys_set_auth_enabled(doc["auth_enabled"].as<bool>())) return false;

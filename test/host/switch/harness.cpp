@@ -124,6 +124,9 @@ static int  g_mqtt_applies = 0, g_ntp_sets = 0;
 bool mqtt_glue_check_settings(JsonDocument&) { return g_mqtt_valid; }
 bool mqtt_glue_apply_settings(JsonDocument&) { g_mqtt_applies++; return g_mqtt_saved; }
 bool ntp_cfg_set_server(const char*) { g_ntp_sets++; return true; }
+static bool g_extra_saves_ok = true, g_extra = false;   // R10: the update lists' setting and whether its save works
+static std::vector<bool> g_extra_calls;
+bool ota_feed_set_extra_sources(bool on) { g_extra_calls.push_back(on); if (!g_extra_saves_ok) return false; g_extra = on; return true; }
 bool ntp_cfg_server_ok(const char* host) { return !strchr(host, ' '); }   // the real one: zap_ntp_host_ok
 extern "C" void metrics_mqtt_publisher_start() {}
 void log_sinks_set_mqtt(bool, char) {}
@@ -682,6 +685,32 @@ int main() {
         ck("out-of-range NVS values: default for those, the rest loads",
            sys_link_thresholds().lqi == 200 && sys_link_thresholds().rssi == -85 && sys_link_thresholds().route_changes == 12 &&
            sys_link_thresholds().fail_pct == 20 && sys_link_thresholds().rejoins == 4);
+    }
+
+    // "Also look for IKEA and LEDVANCE updates" (R10): a JSON true or false is saved and reported; any other value, or none, leaves it.
+    {
+        auto ck = [&](const char* name, bool ok) {
+            printf("%-44s | %s\n", name, ok ? "ok" : "MISMATCH");
+            if (!ok) g_mismatches++;
+        };
+        printf("\nota_extra_feeds\n");
+        world(-1);
+        g_extra = false;
+        g_extra_calls.clear();
+        g_extra_saves_ok = true;
+        bool r = apply("{\"ota_extra_feeds\":true}");
+        ck("true is saved and applied", r && g_extra && g_extra_calls.size() == 1 && g_extra_calls[0]);
+        r = apply("{\"ota_extra_feeds\":false}");
+        ck("false is saved and applied", r && !g_extra && g_extra_calls.size() == 2 && !g_extra_calls[1]);
+        g_extra_calls.clear();
+        for (const char* other : {"{}", "{\"ota_extra_feeds\":null}", "{\"ota_extra_feeds\":\"true\"}", "{\"ota_extra_feeds\":1}"}) {
+            r = apply(other);
+            ck(other, r && g_extra_calls.empty());
+        }
+        g_extra_saves_ok = false;
+        r = apply("{\"ota_extra_feeds\":true}");
+        ck("a failed save answers bad settings, nothing changes", !r && !g_extra && g_extra_calls.size() == 1);
+        g_extra_saves_ok = true;
     }
 
     printf("\n%s (%d mismatch%s)\n", g_mismatches ? "FAILED" : "ALL OK", g_mismatches, g_mismatches == 1 ? "" : "es");

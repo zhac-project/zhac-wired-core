@@ -134,7 +134,7 @@ The hub is at **64 of 64** URI handlers with `GET /api/system/coredump`. The nex
 
 ## 7. `api/schemas.json`, v1
 
-It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 28 commands, and for the
+It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 32 commands, and for the
 `data` of 4 pushes. It is written by hand. The scope is in `tools/api_contract.py` (`SCOPE_COMMANDS`, `SCOPE_PUSHES`):
 
 - the commands and pushes that Home Assistant uses: `auth`, `ping`, `status`, `net.status`, `device.list`,
@@ -154,6 +154,25 @@ or with `id`, `size`, `fresh` and the summary's `task`, `pc`, `cause`, `elf`. It
 `system.crash.clear` (answers `{id, ok}`, erases the dump) and the download `GET /api/system/coredump` (REST, token; the
 dump as `application/octet-stream`, named `zhac-coredump-<id>.bin`, 404 `{"error":"no_dump"}` when none is stored).
 None of the three is relayed from the remote link.
+
+`device.get` carries an `ota` object for a Zigbee device (not a hub-local one), and four WS commands work on it. They have
+schemas although they are outside the scope; none is relayed from the remote link, and no REST route was added (still
+**64 of 64**):
+
+- `device.get`'s `ota`: `current` (what the device runs, from its own request for an update: `manuf`, `image_type`,
+  `file_version`, `seen_s`; `null` before it has asked), `available` (an update from a maker's list: `file_version`, `size`,
+  `source`; `null` when none), `check` (`state` idle, checking, ok or failed, with `reason` and `age_s`) and `policy`
+  (`manual`, or `auto` with `start` and `end` as `HH:MM` in the hub's time zone).
+- `device.ota.get {ieee}` answers that object and `session`, the hub's one running or last update (the fields of
+  `GET /api/device/ota`, whichever device it is for; `null` while idle).
+- `device.ota.check {ieee}` and `device.ota.start {ieee}` answer ok when the job is queued. Errors: `no_source`, `busy`,
+  `clock_not_set`, `hub_busy`, `radio_down`; for start also `no_update` and `too_many` (the hub runs one update at a time).
+  A check that ends badly says why in `check.reason`: `no_identity`, `no_source`, `index_too_large`, `index_bad`,
+  `unreachable`.
+- `device.ota.policy.set {ieee, policy, start?, end?}`; errors `bad_policy`, `bad_window`. The same keys reach the hub as
+  `ota_policy`, `ota_start` and `ota_end` (minutes) in `device.options.set`, which the remote link refuses with `local_only`;
+  so does `settings.set` with `ota_extra_feeds` (the setting that switches on IKEA's and LEDVANCE's lists; the signed-in
+  `status` reports it).
 
 A command whose reply never carries `data` has no `data` key and a `$comment` that says what it answers.
 

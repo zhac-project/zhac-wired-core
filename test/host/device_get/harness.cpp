@@ -18,6 +18,7 @@
 #include "zigbee_diagnostics.h"
 #include "zigbee_pool.h"
 #include "esp_zb_linkstat.h"
+#include "ota_feed.h"   // R10: OtaInfo, ota_info_get (faked below)
 
 void h_device_get(int fd, uint32_t id, JsonDocument& doc);
 
@@ -143,6 +144,20 @@ bool esp_zb_linkstat_get(uint64_t ieee, LinkView* out) {
     *out = g_link;
     return true;
 }
+
+// R10: what the update table and the engine hold for the device (ota_fields, ota_json.h): g_ota_known = a table entry exists.
+static bool     g_ota_known = false;
+static otafeed::Info g_ota;
+static int      g_ota_calls = 0;
+bool ota_info_get(uint64_t ieee, OtaInfo* out) {
+    g_ota_calls++;
+    if (!g_ota_known || ieee != g_ota.ieee) return false;
+    *out = g_ota;
+    return true;
+}
+static devota::Session g_ota_session;
+devota::Session device_ota_session() { return g_ota_session; }
+int64_t esp_timer_get_time(void) { return 5000LL * 1000000; }   // uptime 5000 s
 
 static std::string key_of(int i) {   // 47 characters, all different
     char k[ATTR_KEY_MAX];
@@ -615,6 +630,57 @@ int main() {
         g_dev.protocol = PROTO_ZIGBEE;
         g_link_known = false;
         g_attrs = keep;
+
+        // R10: the `ota` object of a Zigbee device, from the update table; the engine's session is not part of it.
+        g_ota_known = false;
+        g_ota_calls = 0;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["ota"]["policy"] == "manual" && d["data"]["ota"]["current"].isNull() &&
+                      d["data"]["ota"]["available"].isNull() && d["data"]["ota"]["check"]["state"] == "idle",
+                  "ota: a device the hub holds nothing for: manual, nothing known, no check");
+            CHECK(g_ota_calls == 1, "  (the table was asked once)");
+        }
+        g_ota.ieee = kIeee;
+        g_ota.ident = true;
+        g_ota.manuf = 0x1286;
+        g_ota.type = 1;
+        g_ota.cur_ver = 0x00010002;
+        g_ota.seen_s = 4900;
+        g_ota.has_avail = true;
+        g_ota.avail.manuf = 0x1286;
+        g_ota.avail.type = 1;
+        g_ota.avail.version = 0x00010003;
+        g_ota.avail.size = 300000;
+        g_ota.check = otafeed::Check::Ok;
+        g_ota.checked_s = 4990;
+        g_ota.has_policy = true;
+        g_ota.pol = otapol::Policy{true, 120, 300};
+        g_ota_known = true;
+        g_ota_session.state = devota::State::Sending;
+        g_ota_session.ieee = kIeee;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["ota"]["current"]["file_version"] == 0x00010002 && d["data"]["ota"]["current"]["seen_s"] == 100 &&
+                      d["data"]["ota"]["available"]["file_version"] == 0x00010003 && d["data"]["ota"]["available"]["source"] == "SONOFF" &&
+                      d["data"]["ota"]["check"]["state"] == "ok" && d["data"]["ota"]["policy"] == "auto" &&
+                      d["data"]["ota"]["start"] == "02:00" && d["data"]["ota"]["end"] == "05:00",
+                  "ota: what the device runs, the update and its list, the check, and the window");
+            CHECK(parsed && d["data"]["ota"]["session"].isUnbound(), "  no session in device.get: that is device.ota.get's");
+        }
+        g_ota_known = false;
+        g_ota_session = devota::Session{};
+        g_dev.protocol = PROTO_LOCAL;
+        g_ota_calls = 0;
+        {
+            JsonDocument d;
+            const bool parsed = !deserializeJson(d, get());
+            CHECK(parsed && d["data"]["local"] == true && d["data"]["ota"].isUnbound() && g_ota_calls == 0,
+                  "a hub-local device: no ota, the update table is not asked");
+        }
+        g_dev.protocol = PROTO_ZIGBEE;
     }
 
     // Out of memory: an error, never a cut document.

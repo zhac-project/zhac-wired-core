@@ -305,6 +305,69 @@ int main() {
               "info_on_done: a device with no entry gets none");
     }
 
+    // ── device.ota.policy.set: the page's "HH:MM" strings into the options JSON, and back ──
+    {
+        char t[8];
+        CHECK(fmt_hhmm(120, t) && std::strcmp(t, "02:00") == 0, "fmt_hhmm: 120 is 02:00");
+        CHECK(fmt_hhmm(0, t) && std::strcmp(t, "00:00") == 0 && fmt_hhmm(1439, t) && std::strcmp(t, "23:59") == 0 &&
+                  fmt_hhmm(1440, t) && std::strcmp(t, "24:00") == 0,
+              "fmt_hhmm: 00:00, 23:59 and 24:00");
+        uint16_t m = 0;
+        bool round = true;
+        for (uint16_t v = 0; v <= 1440; v++) round = round && fmt_hhmm(v, t) && parse_hhmm(t, &m) && m == v;
+        CHECK(round, "fmt_hhmm: every minute of the day and 24:00 parse back to itself");
+        CHECK(!fmt_hhmm(1441, t), "fmt_hhmm: past 24:00 refused");
+
+        auto req = [](const char* json, std::string* out) {
+            JsonDocument d;
+            deserializeJson(d, json);
+            char buf[96];
+            const PolicyReq r = policy_request(d.as<JsonVariantConst>(), buf, sizeof(buf));
+            *out = buf;
+            return r;
+        };
+        std::string o;
+        CHECK(req("{\"policy\":\"manual\"}", &o) == PolicyReq::Ok && o == "{\"ota_policy\":\"manual\"}",
+              "policy_request: manual alone");
+        CHECK(req("{\"policy\":\"manual\",\"start\":\"zz\"}", &o) == PolicyReq::Ok && o == "{\"ota_policy\":\"manual\"}",
+              "policy_request: a window sent with manual is ignored");
+        CHECK(req("{\"policy\":\"auto\",\"start\":\"02:00\",\"end\":\"05:00\"}", &o) == PolicyReq::Ok &&
+                  o == "{\"ota_policy\":\"auto\",\"ota_start\":120,\"ota_end\":300}",
+              "policy_request: auto becomes minutes");
+        CHECK(req("{\"policy\":\"auto\",\"start\":\"22:00\",\"end\":\"24:00\"}", &o) == PolicyReq::Ok &&
+                  o == "{\"ota_policy\":\"auto\",\"ota_start\":1320,\"ota_end\":1440}",
+              "policy_request: a window to 24:00");
+        CHECK(req("{\"policy\":\"auto\",\"start\":\"22:00\",\"end\":\"06:00\"}", &o) == PolicyReq::Ok,
+              "policy_request: across midnight");
+        CHECK(req("{}", &o) == PolicyReq::BadPolicy && req("{\"policy\":null}", &o) == PolicyReq::BadPolicy &&
+                  req("{\"policy\":\"always\"}", &o) == PolicyReq::BadPolicy && req("{\"policy\":1}", &o) == PolicyReq::BadPolicy &&
+                  req("{\"policy\":\"Auto\"}", &o) == PolicyReq::BadPolicy,
+              "policy_request: missing, null, unknown, not a string or another case is bad_policy");
+        CHECK(req("{\"policy\":\"auto\"}", &o) == PolicyReq::BadWindow &&
+                  req("{\"policy\":\"auto\",\"start\":\"02:00\"}", &o) == PolicyReq::BadWindow &&
+                  req("{\"policy\":\"auto\",\"start\":\"2:00\",\"end\":\"05:00\"}", &o) == PolicyReq::BadWindow &&
+                  req("{\"policy\":\"auto\",\"start\":120,\"end\":300}", &o) == PolicyReq::BadWindow,
+              "policy_request: auto without both HH:MM strings is bad_window");
+        CHECK(req("{\"policy\":\"auto\",\"start\":\"02:00\",\"end\":\"02:00\"}", &o) == PolicyReq::BadWindow &&
+                  req("{\"policy\":\"auto\",\"start\":\"24:00\",\"end\":\"05:00\"}", &o) == PolicyReq::BadWindow &&
+                  req("{\"policy\":\"auto\",\"start\":\"25:00\",\"end\":\"05:00\"}", &o) == PolicyReq::BadWindow,
+              "policy_request: an empty window, a start of 24:00 and 25:00 are bad_window");
+        char tiny[8];
+        JsonDocument d;
+        deserializeJson(d, "{\"policy\":\"auto\",\"start\":\"02:00\",\"end\":\"05:00\"}");
+        CHECK(policy_request(d.as<JsonVariantConst>(), tiny, sizeof(tiny)) == PolicyReq::BadWindow,
+              "policy_request: a buffer too small is refused, never cut");
+
+        // the remote link's check reads the args of the frame, a variant of the whole document
+        JsonDocument a;
+        deserializeJson(a, "{\"args\":{\"ieee\":\"0x1\",\"transition\":2}}");
+        CHECK(!policy_keys_present(a["args"]), "policy_keys_present: the args of an options call without the keys");
+        deserializeJson(a, "{\"args\":{\"ieee\":\"0x1\",\"ota_end\":300}}");
+        CHECK(policy_keys_present(a["args"]), "policy_keys_present: the args of a call with one of them");
+        deserializeJson(a, "{}");
+        CHECK(!policy_keys_present(a["args"]), "policy_keys_present: a frame with no args");
+    }
+
     std::printf("%s\n", g_fail ? "SOME CHECKS FAILED" : "all checks passed");
     return g_fail ? 1 : 0;
 }
