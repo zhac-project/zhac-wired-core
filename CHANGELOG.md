@@ -189,9 +189,11 @@ contents become the release-tag annotation at `just release`.
     and LEDVANCE (download address not confirmed) stay off until the setting `sys_cfg/ota_extra` is on.
   - What a list says is not trusted: an index is read up to 64 KiB, an image up to 1 MiB, an entry whose address is
     not https on that maker's own host (IKEA's http is read as https on its host) or whose image type, size or version
-    does not fit is skipped, and a redirect is not followed. Before anything is sent to the device, the image's OTA
-    header must carry the manufacturer, image type and version the list named, and the list's SHA-256 when it gives
-    one (LEDVANCE). A device only moves to a newer version; one on the listed version or above is left alone.
+    does not fit is skipped, and a redirect is not followed. A download ends at its time budget (30 s for a list, 180 s
+    for an image) even when the server keeps sending a trickle of bytes. Before anything is sent to the device, the
+    image's OTA header must carry the manufacturer, image type and version the list named, and the list's SHA-256
+    when it gives one; a LEDVANCE entry without a checksum is refused. A device only moves to a newer version; one on
+    the listed version or above is left alone.
   - The version a device runs comes from its own Query Next Image, which the hub now records for every device. The
     update itself is the same as an uploaded file (one at a time); the REST upload is unchanged. Nothing in the web
     UI or the WebSocket API yet. Host tests: `main/test/host` (`ota_feed_core`), `test/host/device_ota`.

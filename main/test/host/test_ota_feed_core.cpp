@@ -198,10 +198,20 @@ int main() {
         const std::string two =
             "{\"firmwares\":[{\"identity\":{\"company\":4489,\"product\":17,\"version\":{\"major\":300,\"minor\":0,\"build\":0,\"revision\":0}}},"
             "{\"identity\":{\"company\":4489,\"product\":17,\"version\":{\"major\":1,\"minor\":7,\"build\":0,\"revision\":0}},\"shA256\":\"zz\"},"
-            "{\"identity\":{\"company\":4489,\"product\":17,\"version\":{\"major\":1,\"minor\":8,\"build\":0,\"revision\":0}},\"length\":5}]}";
+            "{\"identity\":{\"company\":4489,\"product\":17,\"version\":{\"major\":1,\"minor\":8,\"build\":0,\"revision\":0}},\"length\":5},"
+            "{\"identity\":{\"company\":4489,\"product\":17,\"version\":{\"major\":1,\"minor\":9,\"build\":0,\"revision\":0}},"
+            "\"shA256\":\"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1\",\"length\":5}]}";
         One m = run(led, two, 4489, 17, 0);
-        CHECK(m.p == Parse::Ok && m.skipped == 2 && m.c.version == 0x01080000u && !m.c.has_sha,
-              "ledvance_parse: a version byte over 255 and a bad checksum drop their entries; the rest parses");
+        CHECK(m.p == Parse::Ok && m.skipped == 3 && m.c.version == 0x01090000u && m.c.has_sha,
+              "ledvance_parse: a version byte over 255, a bad checksum and a missing one drop their entries; the rest parses");
+        // LEDVANCE is the one list that checksums its files: an entry without a SHA-256 is refused, not sent unchecked
+        One ns = run(led, fixture("ledvance_nosum.json"), 4489, 17, 0x01050000);
+        CHECK(ns.p == Parse::Ok && ns.skipped == 1 && ns.c.version == 0x01066400u && ns.c.has_sha,
+              "ledvance_parse: the newer entry without a checksum is skipped, the older one with it is offered");
+        const std::string only =
+            "{\"firmwares\":[{\"identity\":{\"company\":4489,\"product\":17,\"version\":{\"major\":1,\"minor\":7,\"build\":0,\"revision\":0}},\"length\":5}]}";
+        One no = run(led, only, 4489, 17, 0);
+        CHECK(no.p == Parse::Ok && !has(no.c) && no.skipped == 1, "ledvance_parse: with no checksum at all there is no candidate");
     }
 
     // ── index_limits ──
@@ -373,6 +383,51 @@ int main() {
               "identity_table: an identity is used up to 24 h");
         Info none;
         CHECK(!ident_fresh(none, 5), "identity_table: no identity is never fresh");
+    }
+
+    // ── body_count: the length accounting of one response body ──
+    {
+        BodyCount b;
+        const size_t kMax = 1000, kChunk = 400;
+        CHECK(body_begin(&b, kMax, -1) == Begin::Bad && body_begin(&b, kMax, -0x7007) == Begin::Bad,
+              "body_count: a client error for the length is Bad");
+        CHECK(body_begin(&b, kMax, 1001) == Begin::TooLarge && body_begin(&b, kMax, (int64_t)1 << 40) == Begin::TooLarge,
+              "body_count: a Content-Length past max is TooLarge before any buffer");
+        CHECK(body_begin(&b, kMax, 1000) == Begin::Ok && b.known && b.room == 1000 && b.got == 0, "body_count: Content-Length = max: a buffer of max");
+        CHECK(body_begin(&b, kMax, 1) == Begin::Ok && b.room == 1, "body_count: and of 1");
+
+        // a known length: asks in pieces, never past the length, whole at the length
+        body_begin(&b, kMax, 1000);
+        size_t ask = 0;
+        size_t reads = 0;
+        while (body_step(b, kChunk, &ask) == Step::Read) {
+            if (ask > kChunk || ask == 0 || b.got + ask > b.room) { reads = 99; break; }
+            body_add(&b, ask);
+            reads++;
+        }
+        CHECK(reads == 3 && b.got == 1000 && body_step(b, kChunk, &ask) == Step::Whole, "body_count: 1000 B in 400 + 400 + 200, then whole");
+        // a short body: the client says it ended (0 bytes) before the length
+        body_begin(&b, kMax, 100);
+        body_add(&b, 40);
+        CHECK(body_step(b, kChunk, &ask) == Step::Read && ask == 60 && !body_ended_ok(b, true) && !body_ended_ok(b, false),
+              "body_count: a Content-Length that lies (body shorter) is never ok, whatever the client says");
+
+        // no length (chunked, or until the server closes): room for max + 1 to see it go past
+        CHECK(body_begin(&b, kMax, 0) == Begin::Ok && !b.known && b.room == 1001, "body_count: no length: room is max + 1");
+        body_add(&b, 1000);   // exactly max
+        CHECK(body_step(b, kChunk, &ask) == Step::Read && ask == 1 && body_ended_ok(b, true) && body_shrinks(b),
+              "body_count: no length, exactly max: one more byte is asked, a finished body is ok, the buffer shrinks");
+        CHECK(!body_ended_ok(b, false), "body_count: no length, the client not done: not ok");
+        body_add(&b, 1);      // max + 1
+        CHECK(body_step(b, kChunk, &ask) == Step::TooLarge && !body_shrinks(b), "body_count: no length, max + 1: TooLarge");
+        body_begin(&b, kMax, 0);
+        CHECK(body_ended_ok(b, true) && !body_shrinks(b), "body_count: an empty body of no length is ok and has nothing to shrink");
+        body_add(&b, 300);
+        CHECK(body_shrinks(b) && b.got == 300, "body_count: a short chunked body shrinks to what came");
+        // pieces never ask past the buffer
+        body_begin(&b, 10, 0);
+        body_add(&b, 8);
+        CHECK(body_step(b, kChunk, &ask) == Step::Read && ask == 3, "body_count: the last piece is cut to the buffer (max 10: room 11)");
     }
 
     std::printf("%s\n", g_fail ? "SOME CHECKS FAILED" : "all checks passed");

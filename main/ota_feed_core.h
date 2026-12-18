@@ -83,9 +83,34 @@ inline bool newer(const Cand& c, uint32_t current) {
 }
 
 // After the download: the OTA header must carry the manufacturer, image type and version the list named, and, when the
-// list gave a SHA-256, the digest of the whole download must equal it.
+// list gave a SHA-256 (LEDVANCE's always do: an entry without one is refused), the digest of the whole download must
+// equal it.
 enum class Img : uint8_t { Ok, Mismatch, BadSum };
 Img check_image(const Cand& c, const devota::Header& h, const uint8_t digest[32]);
+
+// ── One response body, as the HTTP client reports it ──
+// The length accounting of ota_feed.cpp's download, without the client: how big a buffer, what to ask next, and when
+// the body is whole, too big or cut short.
+struct BodyCount {
+    size_t max = 0;        // the most the caller takes
+    size_t room = 0;       // the buffer to make: the Content-Length, or max + 1 without one (to see it go past max)
+    size_t got = 0;
+    bool known = false;    // there was a Content-Length
+};
+enum class Begin : uint8_t { Ok, TooLarge, Bad };
+// `clen` as esp_http_client_fetch_headers answers after the headers: > 0 the Content-Length, 0 none (chunked, or until
+// the server closes), < 0 an error. TooLarge and Bad make no buffer.
+Begin body_begin(BodyCount* b, size_t max, int64_t clen);
+enum class Step : uint8_t { Read, Whole, TooLarge };
+// What next: Read (ask for up to *ask bytes: at most `chunk`, never past the buffer), Whole (the Content-Length is
+// there), TooLarge (no length, and more than max came).
+Step body_step(const BodyCount& b, size_t chunk, size_t* ask);
+inline void body_add(BodyCount* b, size_t n) { b->got += n; }
+// The client had nothing more to give (a read of 0): right only for a body without a length that it calls complete. A
+// body with a Content-Length that ends short, or lies, is never ok.
+inline bool body_ended_ok(const BodyCount& b, bool client_complete) { return !b.known && client_complete; }
+// A body without a length went into max + 1 bytes: cut the buffer to what came (it is kept for a whole transfer, or an hour).
+inline bool body_shrinks(const BodyCount& b) { return !b.known && b.got > 0 && b.got < b.room; }
 
 // LEDVANCE's query API: company = manufacturer code, product = image type, version printed as a.b.c.d from the 32-bit
 // OTA file version (major in the top byte). False when `out` is too small.

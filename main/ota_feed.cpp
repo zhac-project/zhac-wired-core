@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <sys/socket.h>
 
 #include "backup_crypto.h"
 #include "device_ota.h"
@@ -78,9 +79,86 @@ uint32_t uptime_s() { return (uint32_t)(esp_timer_get_time() / 1000000); }
 enum class Net : uint8_t { Ok, Failed, TooLarge, NoMem };
 struct Body { uint8_t* p = nullptr; size_t n = 0; };
 
-// The body of `url` (status 200) into a new PSRAM buffer the caller frees, at most `max` bytes, within `budget_us`.
-// Checked before the buffer is made: the Content-Length against `max`. A body of unknown length is read to max + 1 to
-// see it goes past. With `digest` the SHA-256 of what was read. No redirect is followed; http:// only when plain_ok.
+// The time budget of one request. IDF's HTTP client ends a wait after timeout_ms, but every byte that arrives starts it
+// again, and one read call loops until all it asked for came: a peer that sends a byte every few seconds would hold
+// the call, this worker, the hub's update slot, a TLS session and the PSRAM buffer for hours. So a one-shot esp_timer,
+// armed before the request and due at the budget, shuts the request's socket down, and the blocked call returns with an
+// error. (Connecting and the TLS handshake are already bounded: esp_tls_conn_new_sync checks the elapsed time.)
+//
+// Why the callback cannot touch a dead client or socket:
+//  - It never sees the client handle, only this static state (the timer is made once and never deleted).
+//  - The socket number is published by the worker itself, from the client's ON_CONNECTED event, and withdrawn by
+//    wd_disarm() before esp_http_client_cleanup() closes it, both under `mu`; the callback shuts down under `mu` too.
+//    wd_disarm() thus waits out a callback in flight, and after it no callback can reach the number, so it is never
+//    shut down closed or reused. (Left: the client closing the socket itself inside a failing call, microseconds
+//    before the worker disarms, and the deadline falling in exactly that gap.)
+//  - A callback that fired for an earlier request but ran late finds `now < deadline_us` of the new one and does nothing.
+//  - Only the worker runs requests, one at a time: one set of state is enough.
+struct Watchdog {
+    SemaphoreHandle_t mu = nullptr;
+    esp_timer_handle_t timer = nullptr;
+    int fd = -1;               // the request's socket once connected, else -1
+    bool armed = false;
+    bool fired = false;        // the deadline passed while armed
+    int64_t deadline_us = 0;
+} s_wd;
+
+void wd_fire(void*) {
+    xSemaphoreTake(s_wd.mu, portMAX_DELAY);
+    if (s_wd.armed && esp_timer_get_time() >= s_wd.deadline_us) {
+        s_wd.fired = true;
+        if (s_wd.fd >= 0) shutdown(s_wd.fd, SHUT_RDWR);
+    }
+    xSemaphoreGive(s_wd.mu);
+}
+
+bool wd_init() {
+    s_wd.mu = xSemaphoreCreateMutex();
+    esp_timer_create_args_t a{};
+    a.callback = wd_fire;
+    a.name = "ota_feed_budget";
+    return s_wd.mu && esp_timer_create(&a, &s_wd.timer) == ESP_OK;
+}
+
+bool wd_arm(int64_t budget_us) {
+    xSemaphoreTake(s_wd.mu, portMAX_DELAY);
+    s_wd.armed = true;
+    s_wd.fired = false;
+    s_wd.fd = -1;
+    s_wd.deadline_us = esp_timer_get_time() + budget_us;
+    xSemaphoreGive(s_wd.mu);
+    return esp_timer_start_once(s_wd.timer, (uint64_t)budget_us) == ESP_OK;
+}
+
+// True when the budget ended the request. Safe to call again.
+bool wd_disarm() {
+    xSemaphoreTake(s_wd.mu, portMAX_DELAY);
+    s_wd.armed = false;
+    s_wd.fd = -1;
+    const bool fired = s_wd.fired;
+    xSemaphoreGive(s_wd.mu);
+    esp_timer_stop(s_wd.timer);   // already fired or stopped: an error we do not need
+    return fired;
+}
+
+// The worker thread, inside esp_http_client_open(): the connection is up (a budget that ended on the way shuts it now).
+esp_err_t on_http_event(esp_http_client_event_t* e) {
+    if (e->event_id == HTTP_EVENT_ON_CONNECTED) {
+        const int fd = esp_http_client_get_socket(e->client);
+        xSemaphoreTake(s_wd.mu, portMAX_DELAY);
+        if (s_wd.armed) {
+            s_wd.fd = fd;
+            if (s_wd.fired && fd >= 0) shutdown(fd, SHUT_RDWR);
+        }
+        xSemaphoreGive(s_wd.mu);
+    }
+    return ESP_OK;
+}
+
+// The body of `url` (status 200) into a new PSRAM buffer the caller frees, at most `max` bytes, ending at `budget_us`
+// whatever the peer does (the timer above). Checked before the buffer is made: the Content-Length against `max`
+// (body_begin). A body of unknown length is read to max + 1 to see it goes past, then the buffer is cut to what came.
+// With `digest` the SHA-256 of what was read. No redirect is followed; http:// only when plain_ok.
 Net http_get(const char* url, bool plain_ok, size_t max, int64_t budget_us, uint8_t* digest, Body* out) {
     if (strncmp(url, "https://", 8) != 0 && !(plain_ok && strncmp(url, "http://", 7) == 0)) return Net::Failed;
     esp_http_client_config_t cfg{};
@@ -90,64 +168,74 @@ Net http_get(const char* url, bool plain_ok, size_t max, int64_t budget_us, uint
     cfg.disable_auto_redirect = true;
     cfg.timeout_ms = 10000;
     cfg.buffer_size = 1024;
+    cfg.event_handler = on_http_event;
     esp_http_client_handle_t cl = esp_http_client_init(&cfg);
     if (!cl) return Net::NoMem;
     Net r = Net::Failed;
     uint8_t* buf = nullptr;
     backup::Sha256 sha;
     const int64_t t0 = esp_timer_get_time();
-    do {
-        if (esp_http_client_open(cl, 0) != ESP_OK) break;
-        const int64_t clen = esp_http_client_fetch_headers(cl);
-        const int status = esp_http_client_get_status_code(cl);
-        if (clen < 0 || status != 200) {
-            ESP_LOGW(TAG, "HTTP status %d", status);
-            break;
-        }
-        if ((uint64_t)clen > max) {
-            r = Net::TooLarge;
-            break;
-        }
-        const size_t room_total = clen > 0 ? (size_t)clen : max + 1;
-        if (digest && !(backup::crypto_init() && sha.begin())) {
-            r = Net::NoMem;
-            break;
-        }
-        buf = static_cast<uint8_t*>(heap_caps_malloc(room_total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!buf) {
-            r = Net::NoMem;
-            break;
-        }
-        size_t got = 0;
-        bool ok = false;
-        for (;;) {
-            if (clen > 0 && got == (size_t)clen) {
-                ok = true;
+    if (wd_arm(budget_us)) {
+        do {
+            if (esp_http_client_open(cl, 0) != ESP_OK) break;
+            const int64_t clen = esp_http_client_fetch_headers(cl);
+            const int status = esp_http_client_get_status_code(cl);
+            if (clen < 0 || status != 200) {
+                ESP_LOGW(TAG, "HTTP status %d", status);
                 break;
             }
-            if (got == room_total) {   // unknown length and past max
-                r = Net::TooLarge;
+            BodyCount bc;
+            const Begin bg = body_begin(&bc, max, clen);
+            if (bg != Begin::Ok) {
+                r = bg == Begin::TooLarge ? Net::TooLarge : Net::Failed;
                 break;
             }
-            if (esp_timer_get_time() - t0 > budget_us) break;
-            const size_t ask = room_total - got < kReadChunk ? room_total - got : kReadChunk;
-            const int n = esp_http_client_read(cl, reinterpret_cast<char*>(buf) + got, (int)ask);
-            if (n == -ESP_ERR_HTTP_EAGAIN) continue;   // the budget above ends a stalled one
-            if (n < 0) break;
-            if (n == 0) {   // no more: fine only for a body of unknown length that ended
-                ok = clen == 0 && esp_http_client_is_complete_data_received(cl);
+            if (digest && !(backup::crypto_init() && sha.begin())) {
+                r = Net::NoMem;
                 break;
             }
-            if (digest && !sha.update(buf + got, (size_t)n)) break;
-            got += (size_t)n;
-        }
-        if (!ok) break;
-        if (digest && !sha.finish(digest)) break;
-        out->p = buf;
-        out->n = got;
-        buf = nullptr;
-        r = Net::Ok;
-    } while (false);
+            buf = static_cast<uint8_t*>(heap_caps_malloc(bc.room, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (!buf) {
+                r = Net::NoMem;
+                break;
+            }
+            bool ok = false;
+            for (;;) {
+                size_t ask = 0;
+                const Step st = body_step(bc, kReadChunk, &ask);
+                if (st == Step::Whole) {
+                    ok = true;
+                    break;
+                }
+                if (st == Step::TooLarge) {
+                    r = Net::TooLarge;
+                    break;
+                }
+                if (esp_timer_get_time() - t0 > budget_us) break;
+                const int n = esp_http_client_read(cl, reinterpret_cast<char*>(buf) + bc.got, (int)ask);
+                if (n == -ESP_ERR_HTTP_EAGAIN) continue;   // the budget ends a stalled one
+                if (n < 0 || (size_t)n > ask) break;
+                if (n == 0) {   // no more: right only for a body of unknown length that ended
+                    ok = body_ended_ok(bc, esp_http_client_is_complete_data_received(cl));
+                    break;
+                }
+                if (digest && !sha.update(buf + bc.got, (size_t)n)) break;
+                body_add(&bc, (size_t)n);
+            }
+            if (wd_disarm()) ok = false;   // the budget ended it; the socket is out of the timer's reach from here on
+            if (!ok) break;
+            if (digest && !sha.finish(digest)) break;
+            if (body_shrinks(bc)) {   // a failed shrink keeps the buffer as it was
+                if (void* cut = heap_caps_realloc(buf, bc.got, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+                    buf = static_cast<uint8_t*>(cut);
+            }
+            out->p = buf;
+            out->n = bc.got;
+            buf = nullptr;
+            r = Net::Ok;
+        } while (false);
+    }
+    if (wd_disarm()) ESP_LOGW(TAG, "the request ran out of its %d s budget", (int)(budget_us / 1000000));
     if (buf) heap_caps_free(buf);
     esp_http_client_cleanup(cl);
     return r;
@@ -433,7 +521,7 @@ void policy_pass() {
 // ── The worker ────────────────────────────────────────────────────────────
 
 void worker(void*) {
-    bool logged = false;
+    bool logged[2] = {false, false};   // per job type: the deepest paths differ
     for (;;) {
         // Woken by a request. The 60 s timeout is the scheduler's tick (a pass may queue a job for itself: it is next).
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60 * 1000)) == 0) {
@@ -448,15 +536,18 @@ void worker(void*) {
         if (!p.on) continue;
         if (p.job == Job::Check) run_check(p.ieee);
         else run_start(p.ieee);
+        // The hub's slot first, then the job: a request in between is told busy, not that the hub is updating itself.
+        ota_update_slot_release();
         {
             Lock l;
             if (Info* e = info_find(s_tab, kTableCap, p.ieee)) e->has_job = false;
             s_pending.on = false;
         }
-        ota_update_slot_release();
-        if (!logged) {   // for the hardware check, once (house pattern: ota_update.cpp)
-            logged = true;
-            ESP_LOGI(TAG, "task: %u B of stack never used", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+        bool& seen = logged[p.job == Job::Check ? 0 : 1];
+        if (!seen) {   // for the hardware check, once per job type (house pattern: ota_update.cpp)
+            seen = true;
+            ESP_LOGI(TAG, "%s job: %u B of stack never used", p.job == Job::Check ? "check" : "start",
+                     (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         }
     }
 }
@@ -482,6 +573,10 @@ void ota_feed_init() {
         uint8_t v = 0;
         if (nvs_get_u8(h, kNvsExtra, &v) == ESP_OK) s_extra = v != 0;
         nvs_close(h);
+    }
+    if (!wd_init()) {
+        ESP_LOGE(TAG, "no timer: update check off");
+        return;
     }
     if (xTaskCreate(worker, "TaskOtaFeed", 8192, nullptr, 2, &s_task) != pdPASS) {
         ESP_LOGE(TAG, "no memory for the task: update check off");

@@ -134,7 +134,8 @@ Raw read_ledvance(JsonObjectConst e) {
            get_u8(v["minor"], &b[1]) && get_u8(v["build"], &b[2]) && get_u8(v["revision"], &b[3]) &&
            opt_u32(e["length"], &r.size);
     r.version = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
-    if (r.ok && !e["shA256"].isNull()) {
+    // The one list that checksums its files: an entry without a valid SHA-256 is not sent unchecked, it is refused.
+    if (r.ok) {
         r.has_sha = hex_bytes(e["shA256"].as<const char*>(), r.sha, 32);
         r.ok = r.has_sha;
     }
@@ -285,6 +286,23 @@ Img check_image(const Cand& c, const devota::Header& h, const uint8_t digest[32]
     if (h.manuf != c.manuf || h.image_type != c.type || h.file_version != c.version) return Img::Mismatch;
     if (c.has_sha && memcmp(c.sha256, digest, 32) != 0) return Img::BadSum;
     return Img::Ok;
+}
+
+Begin body_begin(BodyCount* b, size_t max, int64_t clen) {
+    *b = BodyCount{};
+    b->max = max;
+    if (clen < 0) return Begin::Bad;
+    if ((uint64_t)clen > max) return Begin::TooLarge;
+    b->known = clen > 0;
+    b->room = clen > 0 ? (size_t)clen : max + 1;
+    return Begin::Ok;
+}
+
+Step body_step(const BodyCount& b, size_t chunk, size_t* ask) {
+    if (b.got >= b.room) return b.known ? Step::Whole : Step::TooLarge;
+    const size_t left = b.room - b.got;
+    *ask = left < chunk ? left : chunk;
+    return Step::Read;
 }
 
 bool ledvance_query_url(uint16_t company, uint16_t product, uint32_t version, char* out, size_t cap) {
