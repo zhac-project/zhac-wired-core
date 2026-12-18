@@ -246,6 +246,20 @@ contents become the release-tag annotation at `just release`.
     Host tests: `main/test/host` (`ota_json`, `ota_policy_core`), `test/host/device_ota_ws`, `test/host/device_get`,
     `test/host/switch`.
 
+### Changed
+
+- **ESP32-S31: the radio's frame-pending table now holds all 32 children.** The radio answers a sleepy child's data
+  request "frame pending" only for children in this table, which the Zigbee stack fills while a frame is queued for the
+  child. It held 20 entries (ESP-IDF's default) while the hub allows 32 children; with more than 20 sleepy children
+  waiting for a frame at once, the stack would give up on the table and answer every request "pending", so each sleepy
+  child stayed awake until its poll timed out (nothing was lost, but batteries drained faster). The table is now 32
+  (`CONFIG_IEEE802154_PENDING_TABLE_SIZE`, 328 bytes of RAM instead of 206), the build stops if it is ever smaller than
+  the child limit, and `tools/check_resolved_config.sh` checks it. An old local `sdkconfig` keeps 20: delete it. On the
+  ESP32-P4 board the table is part of the ESP32-C6 radio image (`ot_rcp`, ESP-IDF default 20), which this change does not
+  touch. Not tested on hardware yet.
+- **New page, `docs/FLASH_WRITES.md`:** what the hub writes to flash while Zigbee traffic runs, how often, and what keeps
+  it down. No write behaviour changed.
+
 ### Fixed
 
 - **Diagnostics, unhandled ZCL frames:** a report was listed under its command id, and a manufacturer-specific frame

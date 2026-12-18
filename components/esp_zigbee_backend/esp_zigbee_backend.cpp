@@ -40,6 +40,17 @@
 
 #if CONFIG_ZHAC_ESP_ZIGBEE
 
+// The native radio answers a sleepy child's data request with "frame pending" only for children in its pending
+// table, which esp-zigbee-lib fills while a frame is queued for the child. A table smaller than the child limit
+// overflows when enough children have a frame queued at once; the stack then answers every request "pending" and
+// each sleepy child stays awake until its poll times out. sdkconfig.defaults.esp32s31 sets it to the child limit.
+// (The P4 board's table is in the C6's ot_rcp image, not here.)
+#if CONFIG_ZB_RADIO_NATIVE && defined(CONFIG_IEEE802154_PENDING_TABLE_SIZE)
+#if CONFIG_IEEE802154_PENDING_TABLE_SIZE < CONFIG_ZHAC_ZB_MAX_CHILDREN
+#error "IEEE802154_PENDING_TABLE_SIZE is below ZHAC_ZB_MAX_CHILDREN: raise it in sdkconfig.defaults.esp32s31, delete any old local sdkconfig"
+#endif
+#endif
+
 #include "device_backend.h"
 #include "device_shadow.h"   // device_shadow_remove (network reset)
 #include "esp_attr.h"     // __NOINIT_ATTR

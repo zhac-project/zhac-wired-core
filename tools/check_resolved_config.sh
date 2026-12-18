@@ -91,6 +91,8 @@ if [ "$TARGET" = "esp32s31" ]; then
     expect CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY y \
         "Opens app.lf's extram_bss branch; without it main/psram_bss.lf silently does nothing and Ethernet dies for want of DMA descriptors."
     expect CONFIG_ZB_RADIO_NATIVE y "S31 has its own 802.15.4; the RCP path is the P4 configuration."
+    expect CONFIG_IEEE802154_PENDING_TABLE_SIZE 32 \
+        "The radio's frame-pending table must hold every child the hub can have (CONFIG_ZHAC_ZB_MAX_CHILDREN, 32); the IDF default of 20 does not. An old local sdkconfig keeps 20: delete it so sdkconfig.defaults.esp32s31 applies."
     expect CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH y \
         "Coredumps off. Usually means the espcoredump component fell out of the build graph."
 
