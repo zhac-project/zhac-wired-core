@@ -162,13 +162,15 @@ schemas although they are outside the scope; none is relayed from the remote lin
 - `device.get`'s `ota`: `current` (what the device runs, from its own request for an update: `manuf`, `image_type`,
   `file_version`, `seen_s`; `null` before it has asked), `available` (an update from a maker's list: `file_version`, `size`,
   `source`; `null` when none), `check` (`state` idle, checking, ok or failed, with `reason` and `age_s`) and `policy`
-  (`manual`, or `auto` with `start` and `end` as `HH:MM` in the hub's time zone).
+  (`manual`, or `auto` with `start` and `end` as `HH:MM` in the hub's time zone), and `update_start` (`queued`: the update
+  worker still has the start; `reason`: the code it was refused or failed with, else `null`). The remote link may read it
+  (`device.get` is relayed at view level); changing anything is LAN only.
 - `device.ota.get {ieee}` answers that object and `session`, the hub's one running or last update (the fields of
   `GET /api/device/ota`, whichever device it is for; `null` while idle).
 - `device.ota.check {ieee}` and `device.ota.start {ieee}` answer ok when the job is queued. Errors: `no_source`, `busy`,
   `clock_not_set`, `hub_busy`, `radio_down`; for start also `no_update` and `too_many` (the hub runs one update at a time).
-  A check that ends badly says why in `check.reason`: `no_identity`, `no_source`, `index_too_large`, `index_bad`,
-  `unreachable`.
+  A check that ends badly says why in `check.reason`: `no_identity`, `no_source`, `no_memory`, `index_too_large`,
+  `index_bad`, `unreachable`.
 - `device.ota.policy.set {ieee, policy, start?, end?}`; errors `bad_policy`, `bad_window`. The same keys reach the hub as
   `ota_policy`, `ota_start` and `ota_end` (minutes) in `device.options.set`, which the remote link refuses with `local_only`;
   so does `settings.set` with `ota_extra_feeds` (the setting that switches on IKEA's and LEDVANCE's lists; the signed-in

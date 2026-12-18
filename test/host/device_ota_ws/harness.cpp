@@ -211,8 +211,9 @@ int main() {
               "options.set from the hub's page: the update policy is stored");
         CHECK(opt(R"("transition":2)", kCloud) == kOk && g_opts.size() == 2 && g_opts[1].json.find("transition") != std::string::npos,
               "options.set from the cloud link: the other options still go through");
-        CHECK(opt(R"("transition":2,"ota_policy":null)", kCloud) == kOk && g_opts.size() == 3,
-              "options.set from the cloud link: a null policy counts as absent");
+        CHECK(opt(R"("transition":2,"ota_policy":null)", kCloud) == refused && opt(R"("ota_start":null)", kCloud) == refused &&
+                  opt(R"("ota_end":null)", kCloud) == refused && g_opts.size() == 2,
+              "options.set from the cloud link: a null policy key counts as present, refused local_only with the rest");
     }
 
     // ── settings.set: the lists not confirmed yet are for the hub's own page ──

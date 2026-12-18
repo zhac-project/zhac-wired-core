@@ -11,6 +11,9 @@
 //             null when none, or when it is not newer than what the device runs now.
 //   check     {state: idle|checking|ok|failed, reason?, age_s?}   the last look at the list: why it failed, how long ago.
 //   policy    "manual" | "auto", with start and end ("HH:MM", the hub's local time) for auto.
+//   update_start {queued, reason}   what became of "Update to": queued while the update worker still has the start (the
+//             page polls until it is not), reason (null when none) the code the worker refused it with, or the download
+//             failed with. It is not `start`: that is the policy window's.
 //   session   (device.ota.get only) the REST GET /api/device/ota object of the engine's session, whichever device it is
 //             for (its `ieee` says), or null while the engine is idle.
 #pragma once
@@ -82,6 +85,10 @@ inline void fill(JsonObject o, const otafeed::Info* e, const devota::Session& se
     } else {
         o["policy"] = "manual";
     }
+    JsonObject u = o["update_start"].to<JsonObject>();
+    u["queued"] = e && e->has_job && e->job_start;
+    if (e && e->start_reason[0]) u["reason"] = e->start_reason;   // a string literal
+    else u["reason"] = nullptr;
     if (!with_session) return;
     if (ses.state == devota::State::Idle) o["session"] = nullptr;
     else fill_session(o["session"].to<JsonObject>(), ses, now_s);

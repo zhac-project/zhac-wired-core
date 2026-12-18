@@ -136,11 +136,12 @@ struct Info {
     Check check = Check::Idle;           // the last or the running check of the index
     const char* reason = "";             // why it failed: a code the page puts in words (a string literal)
     uint32_t checked_s = 0;
-    const char* start_reason = "";       // why the last start did not begin or went wrong (a string literal)
+    const char* start_reason = "";       // why the last start did not begin or went wrong (a string literal); update_start.reason
     bool has_policy = false;             // an automatic policy is set (info_set_policy): this entry is not evicted
     otapol::Policy pol{};                // the device's OTA policy; manual (the default) when has_policy is false
     otapol::Tries tries{};               // failed automatic starts of one version (RAM only)
     bool has_job = false;                // a check or a start is queued or running for it
+    bool job_start = false;              // ... and it is a start (the page polls while one is queued)
 };
 
 inline bool ident_fresh(const Info& e, uint32_t now) { return e.ident && now - e.seen_s <= kIdentMaxAge; }

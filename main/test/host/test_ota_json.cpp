@@ -58,6 +58,8 @@ int main() {
               "no entry: check idle, no reason, no age");
         CHECK(d["policy"] == "manual" && !has(d, "start") && !has(d, "end"), "no entry: manual, no window");
         CHECK(!has(d, "session"), "device.get's object has no session");
+        CHECK(d["update_start"]["queued"] == false && d["update_start"]["reason"].isNull() && has(d["update_start"], "reason"),
+              "no entry: nothing queued, \"reason\":null");
         CHECK(j.size() < 200, "no entry: a short object");
 
         Info e;   // an entry made by a check request only: no identity yet
@@ -143,6 +145,27 @@ int main() {
         CHECK(d["policy"] == "manual" && !has(d, "start"), "a manual policy shows no window whatever it holds");
     }
 
+    // ── what became of "Update to": queued while the worker has the start, the reason it stopped once it has not ──
+    {
+        Info e = identified();
+        e.has_job = true;
+        e.job_start = true;
+        JsonDocument d = parsed(dump(&e, idle, false));
+        CHECK(d["update_start"]["queued"] == true && d["update_start"]["reason"].isNull(), "a start queued or running: queued, no reason yet");
+        e.has_job = false;
+        e.start_reason = "no_update";
+        d = parsed(dump(&e, idle, false));
+        CHECK(d["update_start"]["queued"] == false && d["update_start"]["reason"] == "no_update",
+              "the worker's refusal reaches the page: not queued, the reason");
+        e.has_job = true;
+        e.job_start = false;   // a check is what runs: the start's own reason stays visible, nothing is queued
+        e.start_reason = "busy";
+        d = parsed(dump(&e, idle, false));
+        CHECK(d["update_start"]["queued"] == false && d["update_start"]["reason"] == "busy", "a queued check is not a queued start");
+        e.start_reason = "";
+        CHECK(parsed(dump(&e, idle, true))["update_start"]["reason"].isNull(), "device.ota.get has it too, an empty reason is null");
+    }
+
     // ── the session, for device.ota.get ──
     {
         JsonDocument idle_doc = parsed(dump(nullptr, idle, true));
@@ -196,6 +219,8 @@ int main() {
         e.checked_s = 1;
         e.has_policy = true;
         e.pol = otapol::Policy{true, 1439, 1438};
+        e.has_job = e.job_start = true;
+        e.start_reason = "too_many";
         const std::string j = dump(&e, idle, false);
         CHECK(j.size() < 420, "device.get's object at its longest is under 420 bytes");
         std::printf("INFO: longest ota object %zu bytes\n", j.size());

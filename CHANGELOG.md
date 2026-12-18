@@ -209,9 +209,11 @@ contents become the release-tag annotation at `just release`.
     newer version is found, starts the update. Nothing starts or is looked up outside the window or before the clock
     is set. One device at a time: an update starts only when no other update is downloading, waiting or sending.
   - A transfer that is sending runs to its end, whatever the clock says. One waiting for the device when the window
-    closes is ended (`window_closed`; a download still running then ends that way when it finishes), and one the
-    device never asked for within 30 minutes is ended too (`not_asked`), so a sleeping device does not hold the hub.
-    After a failed automatic start the same version waits 6 hours; three failures stop that version until a newer one
+    closes is ended (`window_closed`), and one the device never asked for within 30 minutes is ended too
+    (`not_asked`), so a sleeping device does not hold the hub. A download still running when the window closes is
+    marked ended at once; the hub reads the file to its end, then drops it without telling the device. An automatic
+    start whose download ends after the window closed does the same (`window_closed`, no failed try counted). After a
+    failed automatic start the same version waits 6 hours; three failures stop that version until a newer one
     is found or the policy is saved again.
   - One update at a time now covers the download too: from the first byte of a download from a maker's list the
     update shows as `fetching`, and an upload, a second start or the scheduler is refused until it ends (a start
@@ -229,9 +231,15 @@ contents become the release-tag annotation at `just release`.
     at a time). A check can end `failed` with `no_identity`, `index_too_large`, `index_bad` or `unreachable`.
     `device.ota.policy.set {ieee, policy, start?, end?}` takes the window as `HH:MM` text and answers `bad_policy` or
     `bad_window`.
-  - Only the hub's own page can use them. The cloud link relays none of the four commands, and `device.options.set` and
-    `settings.set` from the cloud link are answered `local_only` when they carry the update policy (`ota_policy`,
-    `ota_start`, `ota_end`) or `ota_extra_feeds`.
+  - Only the hub's own page can use them. The remote link relays none of the four commands, and `device.options.set` and
+    `settings.set` from the remote link are answered `local_only` when they carry the update policy (`ota_policy`,
+    `ota_start`, `ota_end`, even as `null`) or `ota_extra_feeds`. `device.get` itself, with its `ota` object, can be read
+    over the remote link.
+  - `ota` also carries `update_start` (`queued`, `reason`): `device.ota.start` answers ok once the update worker has the
+    job, and the worker can still refuse it (`no_update`, `too_many`, `busy`, `unknown_device`, `radio_down`) or the
+    download can fail; that reason is now sent, so the page shows it. A policy key sent as `null` is refused
+    (`bad_policy` / `bad_window`) instead of being stored: it used to make the device's stored options unreadable at the
+    next boot.
   - New setting `ota_extra_feeds` (`settings.set`, and in the signed-in `status`): off by default; on, IKEA's (plain
     http) and LEDVANCE's update lists can be asked too.
   - `api/api.json` lists the four commands (81 WebSocket commands); there is no new REST route (still 64 of 64).

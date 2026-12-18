@@ -277,11 +277,19 @@ static void options_ota_policy() {
                             "{\"ota_policy\":\"auto\",\"ota_start\":-1,\"ota_end\":60}",
                             "{\"ota_policy\":\"auto\",\"ota_start\":\"02:00\",\"ota_end\":\"05:00\"}",
                             "{\"ota_policy\":\"auto\",\"ota_start\":1.5,\"ota_end\":60}",
-                            "{\"ota_policy\":\"sometimes\"}", "{\"ota_policy\":true}",
+                            "{\"ota_policy\":\"sometimes\"}", "{\"ota_policy\":true}", "{\"ota_policy\":null}",
+                            "{\"ota_start\":null}", "{\"ota_end\":null}", "{\"throttle_ms\":500,\"ota_policy\":null}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":null,\"ota_end\":60}",
                             "{\"throttle_ms\":500,\"ota_policy\":\"auto\"}"}) {
         expect(bad, !set(kLamp, bad) && g_policy_calls == 0 && g_policy[kLamp].start == 120 && g_policy[kLamp].end == 300 &&
                     g_shadow[kLamp].throttle == 50 && stored(kLamp) == before);
     }
+    // a refused null left nothing in the record, so the boot restores the device whole (it used to store the null and then
+    // lose every option of the device at the next boot)
+    reboot();
+    expect("after refused nulls the record still restores", g_policy[kLamp].automatic && g_policy[kLamp].start == 120 &&
+                                                              g_policy[kLamp].end == 300 && g_shadow[kLamp].throttle == 50 &&
+                                                              stored(kLamp) == before);
     expect("a device that is not paired is refused", !set(0x1122334455667788ull, kAuto) && g_policy.count(0x1122334455667788ull) == 0);
 
     // the longest record: six options at their top and the three keys, under the 255 bytes the store keeps

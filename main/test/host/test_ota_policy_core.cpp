@@ -112,7 +112,13 @@ int main() {
         JsonDocument d;
         CHECK(!policy_keys_present(d), "policy_json: no keys");
         deserializeJson(d, "{\"debounce_ms\":5,\"ota_policy\":null}");
-        CHECK(!policy_keys_present(d), "policy_json: a null is not part of the call");
+        CHECK(policy_keys_present(d), "policy_json: a null key is part of the call (and then refused)");
+        deserializeJson(d, "{\"debounce_ms\":5,\"ota_start\":null}");
+        CHECK(policy_keys_present(d), "policy_json: a null ota_start is part of the call");
+        deserializeJson(d, "{\"ota_end\":null}");
+        CHECK(policy_keys_present(d), "policy_json: a null ota_end is part of the call");
+        deserializeJson(d, "{\"debounce_ms\":5,\"transition\":null}");
+        CHECK(!policy_keys_present(d), "policy_json: other keys, null or not, are not");
         deserializeJson(d, "{\"ota_end\":5}");
         CHECK(policy_keys_present(d), "policy_json: any one of the keys is part of the call");
         deserializeJson(d, "{\"ota_start\":5}");
@@ -221,6 +227,20 @@ int main() {
                   counts_as_failure("download_failed") && counts_as_failure("mismatch") && counts_as_failure("bad_sum") &&
                   counts_as_failure("radio_down") && counts_as_failure("not_an_ota_file"),
               "tries: a start refused because the engine or the hub is busy is no failure of the device");
+        CHECK(!counts_as_failure("window_closed") && !counts_as_failure("cancelled"),
+              "tries: an image dropped because the window closed meanwhile, or a download cancelled, burns no retry");
+    }
+
+    // ── start_window_closed: the check after an automatic download, before the update begins ──
+    {
+        const Policy p{true, 120, 300};   // 02:00..05:00
+        CHECK(!start_window_closed(p, true, 120) && !start_window_closed(p, true, 299), "start_window_closed: inside the window it begins");
+        CHECK(start_window_closed(p, true, 300) && start_window_closed(p, true, 119), "  outside it is dropped");
+        CHECK(start_window_closed(p, false, 200), "  without the clock the window cannot be judged: dropped");
+        CHECK(!start_window_closed(Policy{true, 1320, 360}, true, 30) && start_window_closed(Policy{true, 1320, 360}, true, 700),
+              "  across midnight");
+        CHECK(!start_window_closed(Policy{}, true, 1000) && !start_window_closed(Policy{}, false, 0),
+              "  a device switched to manual keeps what runs (as end_waiting)");
     }
 
     // ── end_waiting ──
@@ -364,6 +384,8 @@ int main() {
         CHECK(!policy_keys_present(a["args"]), "policy_keys_present: the args of an options call without the keys");
         deserializeJson(a, "{\"args\":{\"ieee\":\"0x1\",\"ota_end\":300}}");
         CHECK(policy_keys_present(a["args"]), "policy_keys_present: the args of a call with one of them");
+        deserializeJson(a, "{\"args\":{\"ieee\":\"0x1\",\"ota_policy\":null}}");
+        CHECK(policy_keys_present(a["args"]), "policy_keys_present: a null policy in the args counts (the remote link refuses it)");
         deserializeJson(a, "{}");
         CHECK(!policy_keys_present(a["args"]), "policy_keys_present: a frame with no args");
     }

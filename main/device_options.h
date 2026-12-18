@@ -22,7 +22,7 @@
 //
 // `ota_policy` ("manual" | "auto"), `ota_start` and `ota_end` (minutes after local midnight, 0..1440) are the device's
 // update policy (ota_policy_core.h): they travel together, are applied to ota_feed's table and restored at boot; a
-// call that carries any of them with an invalid policy is refused whole.
+// call that carries any of them with an invalid policy is refused whole (a key sent as null is present, and invalid).
 //
 // `transition` is a light's default fade in seconds, 0..6553.4 (one decimal;
 // the shadow keeps tenths); null takes it back to none. The stored blob is

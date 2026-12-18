@@ -90,8 +90,8 @@ struct Body { uint8_t* p = nullptr; size_t n = 0; };
 //  - The socket number is published by the worker itself, from the client's ON_CONNECTED event, and withdrawn by
 //    wd_disarm() before esp_http_client_cleanup() closes it, both under `mu`; the callback shuts down under `mu` too.
 //    wd_disarm() thus waits out a callback in flight, and after it no callback can reach the number, so it is never
-//    shut down closed or reused. (Left: the client closing the socket itself inside a failing call, microseconds
-//    before the worker disarms, and the deadline falling in exactly that gap.)
+//    shut down closed or reused. When the client closes the socket itself (a failing call, or a redirect's next hop) it
+//    sends HTTP_EVENT_DISCONNECTED first, and the number is withdrawn then, under `mu`, before the transport closes.
 //  - A callback that fired for an earlier request but ran late finds `now < deadline_us` of the new one and does nothing.
 //  - Only the worker runs requests, one at a time: one set of state is enough.
 struct Watchdog {
@@ -141,7 +141,8 @@ bool wd_disarm() {
     return fired;
 }
 
-// The worker thread, inside esp_http_client_open(): the connection is up (a budget that ended on the way shuts it now).
+// The worker thread, inside esp_http_client_open(): the connection is up (a budget that ended on the way shuts it now);
+// and the client is about to close it (it sends DISCONNECTED before the transport closes, so the number is gone by then).
 esp_err_t on_http_event(esp_http_client_event_t* e) {
     if (e->event_id == HTTP_EVENT_ON_CONNECTED) {
         const int fd = esp_http_client_get_socket(e->client);
@@ -150,6 +151,10 @@ esp_err_t on_http_event(esp_http_client_event_t* e) {
             s_wd.fd = fd;
             if (s_wd.fired && fd >= 0) shutdown(fd, SHUT_RDWR);
         }
+        xSemaphoreGive(s_wd.mu);
+    } else if (e->event_id == HTTP_EVENT_DISCONNECTED) {
+        xSemaphoreTake(s_wd.mu, portMAX_DELAY);
+        s_wd.fd = -1;
         xSemaphoreGive(s_wd.mu);
     }
     return ESP_OK;
@@ -288,7 +293,7 @@ const char* parse_for(const Feed& f, const uint8_t* body, size_t n, const Want& 
     }
 }
 
-const char* net_reason(Net n) { return n == Net::TooLarge || n == Net::NoMem ? "index_too_large" : "unreachable"; }
+const char* net_reason(Net n) { return n == Net::TooLarge ? "index_too_large" : n == Net::NoMem ? "no_memory" : "unreachable"; }
 
 // The list for `f` (or LEDVANCE's answer for this model) read for `w`: nullptr and `found` (!has() when there is no
 // update), or the reason code.
@@ -353,9 +358,33 @@ void run_check(uint64_t ieee) {
 
 // ── Start ─────────────────────────────────────────────────────────────────
 
+// The transfer an automatic start began (worker only); `job`: its start is queued and has not run yet.
+struct Auto { bool on; uint64_t ieee; uint32_t version; bool job; } s_auto;
+
+// The hub's local minute of the day; false while the clock is not set.
+bool local_minute(uint16_t* now_min) {
+    const time_t wall = time(nullptr);
+    struct tm lt{};
+    if (!zap_clock_is_set(wall) || !localtime_r(&wall, &lt)) return false;   // the hub's time zone
+    *now_min = (uint16_t)(lt.tm_hour * 60 + lt.tm_min);
+    return true;
+}
+
+// An automatic start's window, looked at again once the image is in (otapol::start_window_closed).
+bool window_closed_now(uint64_t ieee) {
+    otapol::Policy pol;
+    {
+        Lock l;
+        if (const Info* e = info_find(s_tab, kTableCap, ieee)) pol = e->pol;
+    }
+    uint16_t now_min = 0;
+    const bool clock_set = local_minute(&now_min);
+    return otapol::start_window_closed(pol, clock_set, now_min);
+}
+
 // Downloads the image `c` named for the device and hands it to the engine (device_ota_start_image). nullptr: the
 // update began (the device was told). Else the reason code. The engine's reservation is held by the caller.
-const char* download_and_begin(uint64_t ieee, const Cand& c) {
+const char* download_and_begin(uint64_t ieee, const Cand& c, bool automatic) {
     Body b;
     uint8_t digest[32] = {};
     const Net n = http_get(c.url, false, kFeedImageMax, kImageBudgetUs, c.has_sha ? digest : nullptr, &b);
@@ -375,12 +404,16 @@ const char* download_and_begin(uint64_t ieee, const Cand& c) {
     case Img::Ok:
         break;
     }
+    if (automatic && window_closed_now(ieee)) {   // the download took minutes: the window may have closed meanwhile
+        heap_caps_free(b.p);
+        return "window_closed";
+    }
     return device_ota_start_image(ieee, b.p, b.n, &c);   // takes the image, whatever it answers
 }
 
 // One transfer at a time (the engine's single session): the download takes it before the first byte, so an upload, a
 // second start or the scheduler cannot begin meanwhile, and a failed download frees it with the reason.
-const char* start_update(uint64_t ieee) {
+const char* start_update(uint64_t ieee, bool automatic) {
     Cand c;
     {
         Lock l;
@@ -389,13 +422,15 @@ const char* start_update(uint64_t ieee) {
         c = e->avail;
     }
     if (const char* busy = device_ota_reserve(ieee, c)) return busy;   // too_many: nothing was downloaded
-    const char* why = download_and_begin(ieee, c);
+    const char* why = download_and_begin(ieee, c, automatic);
     if (why) device_ota_release(ieee, why);   // no-op when the update began, or the user cancelled meanwhile
     return why;
 }
 
 void run_start(uint64_t ieee) {
-    const char* why = start_update(ieee);
+    const bool automatic = s_auto.on && s_auto.job && s_auto.ieee == ieee;   // else the user's
+    s_auto.job = false;
+    const char* why = start_update(ieee, automatic);
     ESP_LOGI(TAG, "0x%016llX start: %s", (unsigned long long)ieee, why ? why : "began");
     Lock l;
     if (Info* e = info_find(s_tab, kTableCap, ieee)) e->start_reason = why ? why : "";
@@ -407,8 +442,6 @@ void run_start(uint64_t ieee) {
 // that is due gets a job through ota_feed_request (the same checks as a user's request), and the worker runs it next.
 // One transfer at a time, so one device at a time: while an automatic transfer runs, only checks are due for others.
 // The window gates starts (and every contact with a list); a transfer that is sending runs to its end.
-
-struct Auto { bool on; uint64_t ieee; uint32_t version; } s_auto;   // the transfer an automatic start began (worker only)
 
 // What a pass needs of one entry, copied under the lock.
 struct Row {
@@ -478,12 +511,8 @@ void watch_auto(bool clock_set, uint16_t now_min, uint32_t now_s) {
 }
 
 void policy_pass() {
-    time_t wall = time(nullptr);
-    bool clock_set = zap_clock_is_set(wall);
     uint16_t now_min = 0;
-    struct tm lt{};
-    if (clock_set && localtime_r(&wall, &lt)) now_min = (uint16_t)(lt.tm_hour * 60 + lt.tm_min);   // the hub's time zone
-    else clock_set = false;
+    const bool clock_set = local_minute(&now_min);
     const uint32_t now_s = uptime_s();
     watch_auto(clock_set, now_min, now_s);
     if (!clock_set) return;   // no start, and no list is contacted, without the hub's own time
@@ -506,7 +535,7 @@ void policy_pass() {
         const Job job = due == otapol::Due::Check ? Job::Check : Job::Start;
         const char* why = ota_feed_request(job, r.ieee);
         if (!why) {
-            if (job == Job::Start) s_auto = {true, r.ieee, r.version};
+            if (job == Job::Start) s_auto = {true, r.ieee, r.version, true};
             ESP_LOGI(TAG, "0x%016llX auto %s", (unsigned long long)r.ieee, job == Job::Start ? "start" : "check");
             return;   // one job per pass
         }
@@ -625,6 +654,7 @@ const char* ota_feed_request(Job job, uint64_t ieee) {
     if (!ota_update_slot_claim()) return "hub_busy";
     s_pending = {true, job, ieee};
     e->has_job = true;
+    e->job_start = job == Job::Start;
     if (job == Job::Check) {
         e->check = Check::Checking;
         e->reason = "";

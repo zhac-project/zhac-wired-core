@@ -66,10 +66,17 @@ inline bool fmt_hhmm(uint16_t minutes, char* out) {
 
 // ── The device options: ota_policy "manual" | "auto", ota_start, ota_end (minutes, whole numbers) ──
 
-// One of the three keys is part of this call (null counts as absent, as for the other options). They travel together:
-// a call that has any of them must pass policy_from_json(). Takes the object itself or a variant of it (a frame's args).
+// One of the three keys is part of this call, null included: a present key with no value is a malformed policy (refused
+// by policy_from_json), not an absent one, so it can neither slip past the remote link's local_only check nor reach the
+// store, where it would make the whole record invalid at the next boot. They travel together: a call that has any of
+// them must pass policy_from_json(). Takes the object itself or a variant of it (a frame's args). Found by walking the
+// keys: ArduinoJson 7 has no non-deprecated containsKey.
 inline bool policy_keys_present(JsonVariantConst d) {
-    return !d["ota_policy"].isNull() || !d["ota_start"].isNull() || !d["ota_end"].isNull();
+    for (JsonPairConst kv : d.as<JsonObjectConst>()) {
+        const char* k = kv.key().c_str();
+        if (strcmp(k, "ota_policy") == 0 || strcmp(k, "ota_start") == 0 || strcmp(k, "ota_end") == 0) return true;
+    }
+    return false;
 }
 
 // manual: alone is enough (a window sent with it is ignored). auto: needs both ints, a valid window.
@@ -132,9 +139,18 @@ inline void tries_fail(Tries& t, uint32_t now, uint32_t version) {
     t.last_s = now;
 }
 
-// An automatic start that came to nothing because the engine or the hub was busy says nothing about the device.
+// An automatic start that came to nothing because the engine or the hub was busy, because the window closed during its
+// download (dropped after it, or ended while it ran: the download then finds itself "cancelled"), or because someone
+// cancelled it, says nothing about the device.
 inline bool counts_as_failure(const char* reason) {
-    return strcmp(reason, "too_many") != 0 && strcmp(reason, "busy") != 0 && strcmp(reason, "hub_busy") != 0;
+    return strcmp(reason, "too_many") != 0 && strcmp(reason, "busy") != 0 && strcmp(reason, "hub_busy") != 0 &&
+           strcmp(reason, "window_closed") != 0 && strcmp(reason, "cancelled") != 0;
+}
+
+// An automatic download is done: the update may begin only if its window is still open (and the clock still judges it).
+// A device switched to manual meanwhile keeps what runs, as for end_waiting().
+inline bool start_window_closed(const Policy& p, bool clock_set, uint16_t now_min) {
+    return p.automatic && (!clock_set || !in_window(now_min, p));
 }
 
 // ── What the scheduler decides for one device with a policy ──
