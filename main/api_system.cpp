@@ -13,12 +13,21 @@
 #include "ArduinoJson.h"
 #include "esp_log.h"
 #include "mqtt_glue.h"
+#include "ota_feed.h"   // R10: ota_feed_set_extra_sources
 #include "ntp_cfg.h"
 #include "sys_state.h"
+#include "esp_zb_linkstat.h"   // esp_zb_linkstat_set_thresholds
+#include "link_settings.h"      // apply_link_thresholds
 #include "zigbee_diagnostics.h"
 #include "log_ring.h"
 #include "log_cloud.h"
 #include "esp_heap_caps.h"
+#include "coredump_stream.h"
+#include "sdkconfig.h"
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+#include "esp_core_dump.h"
+#include "esp_flash.h"
+#endif
 #include "ws_bridge.h"
 #include "zb_import.h"
 
@@ -44,6 +53,10 @@ bool system_apply_settings(const char* json, size_t len) {
         if (!doc["log_to_cloud"].is<const char*>() || !logcloud::parse_level(doc["log_to_cloud"].as<const char*>(), &lvl))
             return false;
     }
+    // Weak-link limits (R8): the current ones with the request's keys merged in, all or nothing; null counts as absent.
+    zblink::Thresholds link = sys_link_thresholds();
+    const bool set_link = !doc["link_thresholds"].isNull();
+    if (set_link && !apply_link_thresholds(doc["link_thresholds"], link)) return false;
 
     // MQTT + Home Assistant discovery: persisted in NVS mqtt_cfg and applied
     // by mqtt_glue. (The mqtt_gw setters alone do NOT persist -- settings used
@@ -68,6 +81,9 @@ bool system_apply_settings(const char* json, size_t len) {
     metrics_mqtt_publisher_start();
     if (doc["ap_disabled"].is<bool>())
         sys_set_ap_disabled(doc["ap_disabled"].as<bool>());
+    // The update lists that are not confirmed yet, IKEA's (plain http) and LEDVANCE's, are off until this says on (R10).
+    // A failed save answers false, and the setting stays as it was.
+    if (doc["ota_extra_feeds"].is<bool>() && !ota_feed_set_extra_sources(doc["ota_extra_feeds"].as<bool>())) return false;
     // Applied at once either way; a failed save answers false ("bad settings"), never OK: a restart would bring
     // the saved setting back, sign-in off included (review 2026-12-16 R06).
     if (doc["auth_enabled"].is<bool>() && !sys_set_auth_enabled(doc["auth_enabled"].as<bool>())) return false;
@@ -166,6 +182,14 @@ bool system_apply_settings(const char* json, size_t len) {
         const char* lvl = doc["log_ws_level"] | (const char*)nullptr;
         log_sinks_set_ws(en, (lvl && lvl[0]) ? lvl[0] : log_sinks_get_ws_level());
     }
+
+    // Weak-link limits (R8), last: the statistics take them at once, saved or not (they are not security); a failed
+    // save answers false so the page says so, and a reboot brings the saved limits back.
+    if (set_link) {
+        const bool saved = sys_set_link_thresholds(link);
+        esp_zb_linkstat_set_thresholds(link);
+        if (!saved) return false;
+    }
     return true;
 }
 
@@ -250,6 +274,46 @@ static esp_err_t handle_logs_get(httpd_req_t* req) {
     return e;
 }
 
+// GET /api/system/coredump (R9): the stored core dump as it lies in the partition (a raw image, so .bin), for a bug
+// report or esp-coredump. 4 KB at a time through one heap buffer that every path frees, so a slow or vanished client
+// holds no more than that. Nothing of the dump is logged. Clear (WS) and this download (REST) both run on the single
+// httpd task, so they cannot race.
+static esp_err_t handle_coredump(httpd_req_t* req) {
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    constexpr size_t kChunk = 4096;
+    size_t addr = 0, size = 0;
+    if (esp_core_dump_image_check() == ESP_OK && esp_core_dump_image_get(&addr, &size) == ESP_OK && size) {
+        auto* buf = static_cast<uint8_t*>(heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (!buf) {
+            httpd_resp_set_status(req, "503 Service Unavailable");
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_sendstr(req, "{\"error\":\"no_memory\"}");
+        }
+        logcloud::CrashInfo ci;
+        char disposition[72];
+        if (log_cloud_crash_info(&ci))
+            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump-%08" PRIx32 ".bin\"", ci.id);
+        else
+            snprintf(disposition, sizeof(disposition), "attachment; filename=\"zhac-coredump.bin\"");
+        httpd_resp_set_type(req, "application/octet-stream");
+        httpd_resp_set_hdr(req, "Content-Disposition", disposition);
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        const bool ok = coredump_stream(
+            size, kChunk,
+            [&](size_t off, size_t n) -> const uint8_t* {
+                return esp_flash_read(nullptr, buf, addr + off, n) == ESP_OK ? buf : nullptr;
+            },
+            [&](const uint8_t* p, size_t n) { return httpd_resp_send_chunk(req, reinterpret_cast<const char*>(p), n) == ESP_OK; });
+        heap_caps_free(buf);
+        if (!ok) ESP_LOGW(TAG, "core dump download stopped: the client went away or a flash read failed");
+        return ok ? ESP_OK : ESP_FAIL;
+    }
+#endif
+    httpd_resp_set_status(req, "404 Not Found");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"error\":\"no_dump\"}");
+}
+
 bool api_system_register(httpd_handle_t hd) {
     if (!hd) return false;
     httpd_uri_t u{};
@@ -274,7 +338,13 @@ bool api_system_register(httpd_handle_t hd) {
     u.handler = handle_logs_get;
     auth_register_uri(hd, &u);
 
-    zb_import_register(hd);   // network import / export (R2): 3 more URI handlers, 61 of WS_SERVER_MAX_URI_HANDLERS 64
+    u.uri = "/api/system/coredump"; u.method = HTTP_GET;
+    u.handler = handle_coredump;
+    auth_register_uri(hd, &u);
+
+    // Network import / export (R2): 3 more URI handlers. With the core dump download that is 64 of
+    // WS_SERVER_MAX_URI_HANDLERS 64 (tools/api_contract.py counts): the next route needs the limit raised, in zhac-components.
+    zb_import_register(hd);
 
     ESP_LOGI(TAG, "settings / token / diagnostics routes registered");
     return true;

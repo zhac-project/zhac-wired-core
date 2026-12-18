@@ -21,6 +21,8 @@
 #include "freertos/semphr.h"
 #include "net_discovery.h"
 #include "nvs.h"
+#include "pair_button.h"
+#include "pair_core.h"
 #include "psa/crypto.h"     // IDF v6 (mbedtls 4): mbedtls/sha256.h is private
 #include "req_filter.h"
 #include "sdkconfig.h"
@@ -62,6 +64,24 @@ uint8_t  s_hub_pw_head = 0;
 
 uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
+// ── Link-button pairing (R7): the one pending request, under its own mutex (the httpd task asks and polls,
+// the button's timer task feeds it samples). pair_core.h holds the rules. ──
+pair::Req         s_pair = {};
+SemaphoreHandle_t s_pair_mtx = nullptr;
+
+int64_t pair_now_ms() { return esp_timer_get_time() / 1000; }
+
+struct PairGuard {   // every critical section is a few assignments: waiting for it cannot stall anything
+    PairGuard() { if (s_pair_mtx) xSemaphoreTake(s_pair_mtx, portMAX_DELAY); }
+    ~PairGuard() { if (s_pair_mtx) xSemaphoreGive(s_pair_mtx); }
+};
+
+// An approval or a request belongs to the token and the sign-in setting it was made under.
+void pair_clear() {
+    PairGuard g;
+    s_pair = pair::Req{};
+}
+
 // The key a peer's failures count under: its IPv4 address, or for IPv6 its
 // /64 (one host owns a whole prefix), folded to 32 bits.
 uint32_t peer_ipv4_fd(int fd) {
@@ -83,6 +103,19 @@ uint32_t peer_ipv4_fd(int fd) {
 }
 
 uint32_t peer_ipv4(httpd_req_t* req) { return peer_ipv4_fd(httpd_req_to_sockfd(req)); }
+
+// The peer's address as text, for the log only ("?" when the socket is gone).
+void peer_text(httpd_req_t* req, char* out, size_t cap) {
+    snprintf(out, cap, "?");
+    const int fd = httpd_req_to_sockfd(req);
+    struct sockaddr_in6 sa;
+    socklen_t sl = sizeof(sa);
+    if (fd < 0 || getpeername(fd, reinterpret_cast<struct sockaddr*>(&sa), &sl) != 0) return;
+    if (sa.sin6_family == AF_INET)
+        inet_ntop(AF_INET, &reinterpret_cast<struct sockaddr_in*>(&sa)->sin_addr, out, cap);
+    else
+        inet_ntop(AF_INET6, &sa.sin6_addr, out, cap);
+}
 
 Bucket* bucket_find(uint32_t ip) {
     for (auto& b : s_buckets) if (b.last_use_ms != 0 && b.ip == ip) return &b;
@@ -393,10 +426,91 @@ esp_err_t handle_password(httpd_req_t* req) {
     return send_token(req, fresh);
 }
 
+// ── Link-button pairing (R7). Both routes are public (no token yet): they answer only the hub's own page,
+// go through the lockout, and never log the token or the request id. The owner's proof is the button. ──
+constexpr char kPairPrefix[] = "/api/auth/pair/";
+
+// POST /api/auth/pair {} -> {"request_id":"<32 hex>","expires_in":60}
+esp_err_t handle_pair_start(httpd_req_t* req) {
+    sec_headers(req);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");   // a request id is not for a cache
+    if (!auth_request_from_hub_page(req)) return auth_reply_cross_site(req);
+    const uint32_t peer = peer_ipv4(req);
+    if (locked(peer)) return reply_locked(req);
+    JsonDocument doc;
+    if (!read_json(req, doc, 64)) return ESP_OK;
+    if (!s_enabled) return reply(req, nullptr, "{\"ok\":true,\"auth\":false}");
+    if (!pair_button_present()) return reply(req, "501 Not Implemented", "{\"error\":\"no_button\"}");
+    char id[33];
+    new_token(id);   // 128 bits from the hardware RNG
+    pair::Start st;
+    {
+        PairGuard g;
+        st = pair::start(s_pair, peer, id, pair_now_ms());
+    }
+    if (st == pair::Start::BUSY) {
+        record_failure(peer);
+        return reply(req, "409 Conflict", "{\"error\":\"pair_busy\"}");
+    }
+    if (!pair_button_watch(true)) {   // the pin or its timer would not start: nobody could press anything
+        pair_clear();
+        return reply(req, "500 Internal Server Error", "{\"error\":\"button_failed\"}");
+    }
+    char ip[48];
+    peer_text(req, ip, sizeof(ip));
+    ESP_LOGW(TAG, "pairing requested from %s: hold the hub button 3-10 s within 60 s", ip);
+    char rsp[96];
+    snprintf(rsp, sizeof(rsp), "{\"request_id\":\"%s\",\"expires_in\":%d}", id,
+             static_cast<int>(pair::kWindowMs / 1000));
+    return reply(req, nullptr, rsp);
+}
+
+// GET /api/auth/pair/<request_id> -> pending | expired | approved with the token, once
+esp_err_t handle_pair_poll(httpd_req_t* req) {
+    sec_headers(req);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");   // the answer carries the token
+    if (!auth_request_from_hub_page(req)) return auth_reply_cross_site(req);
+    const uint32_t peer = peer_ipv4(req);
+    if (locked(peer)) return reply_locked(req);
+    const char* p = req->uri;
+    char id[33] = {};
+    bool ok = strncmp(p, kPairPrefix, sizeof(kPairPrefix) - 1) == 0;
+    if (ok) {
+        p += sizeof(kPairPrefix) - 1;
+        ok = strcspn(p, "?#") == 32;   // exactly 32 characters, then the end or a query string
+        for (int i = 0; ok && i < 32; i++) ok = (p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f');
+    }
+    pair::Poll r = pair::Poll::UNKNOWN;
+    char approved[96] = {};
+    if (ok) {
+        memcpy(id, p, 32);
+        PairGuard g;
+        r = pair::poll(s_pair, id, peer, pair_now_ms());
+        // The token is read under the lock that auth_rotate_token holds while it clears the slot and writes
+        // s_token: an approval is answered with the token it was made under, never a half-rotated one.
+        if (r == pair::Poll::APPROVED)
+            snprintf(approved, sizeof(approved), "{\"status\":\"approved\",\"token\":\"%s\"}", s_token);
+    }
+    switch (r) {
+    case pair::Poll::PENDING: return reply(req, nullptr, "{\"status\":\"pending\"}");
+    case pair::Poll::EXPIRED: return reply(req, nullptr, "{\"status\":\"expired\"}");
+    case pair::Poll::APPROVED: {
+        char ip[48];
+        peer_text(req, ip, sizeof(ip));
+        ESP_LOGW(TAG, "pairing approved: token handed to %s", ip);
+        return reply(req, nullptr, approved);
+    }
+    case pair::Poll::UNKNOWN: break;
+    }
+    record_failure(peer);
+    return reply(req, "404 Not Found", "{\"error\":\"unknown_request\"}");
+}
+
 }  // namespace
 
 void auth_init() {
     if (!s_fail_mtx) s_fail_mtx = xSemaphoreCreateMutex();
+    if (!s_pair_mtx) s_pair_mtx = xSemaphoreCreateMutex();
     if (psa_crypto_init() != PSA_SUCCESS) ESP_LOGE(TAG, "psa_crypto_init failed -- password login unavailable");
     nvs_handle_t h;
     if (nvs_open("zhac_auth", NVS_READWRITE, &h) != ESP_OK) {
@@ -471,6 +585,7 @@ bool auth_password_is_set() { return s_pw_set; }
 
 bool auth_set_enabled(bool en) {
     const bool was = s_enabled;
+    if (!en) pair_clear();   // first: nobody is let in by a button press once sign-in is off
     s_enabled = en;
     nvs_handle_t h;
     esp_err_t e = nvs_open("zhac_auth", NVS_READWRITE, &h);
@@ -503,7 +618,13 @@ bool auth_rotate_token(char* out, size_t cap) {
     char fresh[33];
     new_token(fresh);
     if (!persist_token(fresh)) return false;
-    memcpy(s_token, fresh, sizeof(fresh));
+    {
+        // One step under the pairing lock: the slot is emptied before the new token exists, so a pickup in
+        // flight cannot be handed the new one (it holds this lock while it reads s_token).
+        PairGuard g;
+        s_pair = pair::Req{};
+        memcpy(s_token, fresh, sizeof(fresh));
+    }
     if (s_enabled) {
         ws_server_set_api_token(s_token);
         ws_server_fd_deauth_all();   // sessions on the old token must re-auth
@@ -522,6 +643,18 @@ bool auth_check_token(const char* token, int fd) {
     if (locked(ip)) return false;
     if (!token || strlen(token) != 32 || !token_matches(token)) { record_failure(ip); return false; }
     return true;
+}
+
+bool auth_pair_tick(bool pressed) {
+    if (!s_pair_mtx) return false;
+    xSemaphoreTake(s_pair_mtx, portMAX_DELAY);
+    const pair::St before = s_pair.st;
+    const bool pending = pair::tick(s_pair, pressed, pair_now_ms());
+    const pair::St after = s_pair.st;
+    xSemaphoreGive(s_pair_mtx);
+    if (before == pair::St::PENDING && after == pair::St::APPROVED) ESP_LOGW(TAG, "pairing approved by the button");
+    if (before == pair::St::PENDING && after == pair::St::EXPIRED) ESP_LOGW(TAG, "pairing request expired");
+    return pending;
 }
 
 // At most one line per 10 s, and without the header values: a page that keeps
@@ -586,4 +719,8 @@ void auth_register(httpd_handle_t hd) {
     u.uri = "/api/auth/login";    u.handler = handle_login; httpd_register_uri_handler(hd, &u);
     u.uri = "/api/auth/setup";    u.handler = handle_setup; httpd_register_uri_handler(hd, &u);
     u.uri = "/api/auth/password"; u.handler = handle_password; auth_register_uri(hd, &u);
+    // Link-button pairing (R7), public like login: the proof is the hub's button, not a token.
+    u.uri = "/api/auth/pair";     u.handler = handle_pair_start; httpd_register_uri_handler(hd, &u);
+    u.method = HTTP_GET;
+    u.uri = "/api/auth/pair/*";   u.handler = handle_pair_poll; httpd_register_uri_handler(hd, &u);
 }

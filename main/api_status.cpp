@@ -28,10 +28,14 @@
 #include "net_discovery.h"
 #include "ntp_cfg.h"
 #include "ota_update.h"
+#include "pair_button.h"
 #include "radio_state.h"
 #include "sdkconfig.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_last_error
+#include "hub_identify.h"
 #include "sys_state.h"
+#include "link_settings.h"   // link_thresholds_json (R8)
+#include "ota_feed.h"   // R10: ota_feed_extra_sources
 #include "ws_server.h"
 #include "zigbee_pool.h"
 #include "log_ring.h"
@@ -77,6 +81,7 @@ static void fill_auth(JsonObject doc) {
     doc["auth_setup_required"] = sys_auth_enabled() && !auth_password_is_set();
     doc["auth_setup_secs_left"] = auth_setup_secs_left();   // 0 = closed; power-cycle the hub to reopen
     if (auth_storage_error()) doc["auth_storage_error"] = true;   // sign-in forced on, serial token only
+    doc["pair_button"] = pair_button_present();   // the setup card may offer "press the button on the hub"
 }
 
 void api_status_fill(JsonObject doc) {
@@ -84,6 +89,7 @@ void api_status_fill(JsonObject doc) {
     doc["api_version"] = ZHAC_API_VERSION;   // signed-in callers only: the public reply names no version (HS-08)
     doc["ota"]      = true;       // ota.update: the web UI shows its update field
     doc["restart"]  = true;       // system.restart: the web UI shows the Restart hub button
+    doc["identify"] = hub_identify_available();   // hub.identify: the web UI shows its Identify button
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
     doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
 #endif
@@ -182,6 +188,7 @@ void api_status_fill(JsonObject doc) {
         sys_get_timezone(tz, sizeof(tz));
         doc["timezone"] = tz;
     }
+    link_thresholds_json(doc["link_thresholds"].to<JsonObject>(), sys_link_thresholds());   // R8: weak-link limits, as settings.set takes them
     doc["log_mqtt_enabled"] = log_sinks_get_mqtt_enabled();
     doc["log_ws_enabled"]   = log_sinks_get_ws_enabled();
     doc["metrics_mqtt_enabled"]    = sys_metrics_mqtt_enabled();
@@ -190,6 +197,7 @@ void api_status_fill(JsonObject doc) {
     doc["remote_available"] = remote;
     doc["full_backup"] = true;   // Settings › Backup offers POST /api/backup/full|restore (research 2026-11-18 C1)
     doc["device_ota"] = true;    // a device page offers POST /api/device/ota (research 2026-11-18 C2)
+    doc["ota_extra_feeds"] = ota_feed_extra_sources();   // R10: IKEA's and LEDVANCE's update lists are on (settings.set)
 #ifdef CONFIG_ZHAC_REMOTE_CLIENT_ENABLE
     // The hub page shows its "Allow script changes from the cloud" switch only when this is present.
     doc["remote_scripts"] = sys_remote_scripts();

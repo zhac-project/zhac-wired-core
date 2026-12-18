@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -18,10 +19,12 @@ constexpr esp_err_t ESP_FAIL = -1;
 
 #define CONFIG_ZHAC_MDNS_HOSTNAME "zhac"
 
-#define ESP_LOGE(tag, fmt, ...) do { (void)(tag); if (0) std::printf(fmt, ##__VA_ARGS__); } while (0)
-#define ESP_LOGW(tag, fmt, ...) do { (void)(tag); if (0) std::printf(fmt, ##__VA_ARGS__); } while (0)
-#define ESP_LOGI(tag, fmt, ...) do { (void)(tag); if (0) std::printf(fmt, ##__VA_ARGS__); } while (0)
-#define ESP_LOGD(tag, fmt, ...) do { (void)(tag); if (0) std::printf(fmt, ##__VA_ARGS__); } while (0)
+// Every log line goes to the harness's capture (host_log), so a test can search it for what must never be there.
+void host_log(const char* level, const char* tag, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+#define ESP_LOGE(tag, fmt, ...) host_log("E", tag, fmt, ##__VA_ARGS__)
+#define ESP_LOGW(tag, fmt, ...) host_log("W", tag, fmt, ##__VA_ARGS__)
+#define ESP_LOGI(tag, fmt, ...) host_log("I", tag, fmt, ##__VA_ARGS__)
+#define ESP_LOGD(tag, fmt, ...) host_log("D", tag, fmt, ##__VA_ARGS__)
 
 int64_t esp_timer_get_time();
 void    esp_fill_random(void* buf, size_t len);
@@ -31,6 +34,7 @@ void    bootloader_random_disable(void);
 typedef void* SemaphoreHandle_t;
 #define pdTRUE 1
 #define pdMS_TO_TICKS(ms) (ms)
+#define portMAX_DELAY 0xffffffffu
 SemaphoreHandle_t xSemaphoreCreateMutex();
 int xSemaphoreTake(SemaphoreHandle_t, int);
 int xSemaphoreGive(SemaphoreHandle_t);
@@ -54,7 +58,7 @@ constexpr psa_status_t PSA_SUCCESS = 0;
 psa_status_t psa_crypto_init();
 psa_status_t psa_hash_compute(int alg, const uint8_t* in, size_t in_len, uint8_t* out, size_t out_cap, size_t* out_len);
 
-typedef struct httpd_req { size_t content_len; void* user_ctx; int fd; } httpd_req_t;
+typedef struct httpd_req { size_t content_len; void* user_ctx; int fd; char uri[160] = {}; } httpd_req_t;
 typedef void* httpd_handle_t;
 enum httpd_method_t { HTTP_GET, HTTP_POST };
 typedef struct httpd_uri {
@@ -73,6 +77,10 @@ esp_err_t httpd_register_uri_handler(httpd_handle_t, const httpd_uri_t*);
 void ws_server_set_api_token(const char* token);
 void ws_server_fd_deauth_all();
 void ws_server_close_unauthed();
+
+// pair_button.h: the BOOT-button reader (its timer and GPIO live in the firmware; the harness drives auth_pair_tick).
+bool pair_button_present();
+bool pair_button_watch(bool on);
 
 const char* net_discovery_hostname();
 

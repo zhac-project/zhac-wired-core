@@ -16,6 +16,16 @@ const char* esp_zb_netmap_start(void);
 // nullptr when out of memory.
 char* esp_zb_netmap_get_json(size_t* len);
 
+// The map drawn from what the hub already holds (its neighbour table, routing table and route records, R8), with no
+// request on the air: the `map` object alone, {"ts":..,"duration_ms":0,"truncated":..,"nodes":[..],"links":[..],
+// "not_seen":[..]}, links with the optional "rssi" and "age_s" (neighbour-table rows), nodes with the optional "via"
+// (the node id, an IEEE, of the hub's next hop toward a device it reaches through a relay; a routing-table row is no
+// link). Same buffer contract as esp_zb_netmap_get_json.
+// nullptr when out of memory, the stack is not ready (the caller can tell those apart with
+// esp_zigbee_backend_network_up()) or the stack's lock was not free within its timeout: then *busy is true (`busy` may
+// be nullptr). Any task; it takes the stack's lock briefly.
+char* esp_zb_netmap_passive_json(size_t* len, bool* busy);
+
 // Called from the scan task with "net.map.progress" / "net.map.done" and the
 // event's data as JSON. One listener; nullptr removes it. `data` points at a
 // buffer valid only during the call: copy it if it must outlive the call.

@@ -34,10 +34,22 @@
 #include "nvs_raw.h"
 #include "esp_zb_interview.h"
 #include "zb_import_stage.h"
+#include "zb_install_code.h"
 #include <ctime>
 #include "sdkconfig.h"
 
 #if CONFIG_ZHAC_ESP_ZIGBEE
+
+// The native radio answers a sleepy child's data request with "frame pending" only for children in its pending
+// table, which esp-zigbee-lib fills while a frame is queued for the child. A table smaller than the child limit
+// overflows when enough children have a frame queued at once; the stack then answers every request "pending" and
+// each sleepy child stays awake until its poll times out. sdkconfig.defaults.esp32s31 sets it to the child limit.
+// (The P4 board's table is in the C6's ot_rcp image, not here.)
+#if CONFIG_ZB_RADIO_NATIVE && defined(CONFIG_IEEE802154_PENDING_TABLE_SIZE)
+#if CONFIG_IEEE802154_PENDING_TABLE_SIZE < CONFIG_ZHAC_ZB_MAX_CHILDREN
+#error "IEEE802154_PENDING_TABLE_SIZE is below ZHAC_ZB_MAX_CHILDREN: raise it in sdkconfig.defaults.esp32s31, delete any old local sdkconfig"
+#endif
+#endif
 
 #include "device_backend.h"
 #include "device_shadow.h"   // device_shadow_remove (network reset)
@@ -47,6 +59,7 @@
 #include "esp_timer.h"
 #include "event_bus.h"
 #include "esp_zb_lock.h"
+#include "esp_zb_linkstat.h"
 #include "esp_zb_lqi.h"
 #include "esp_zb_zcl_frame.h"
 #include "esp_zigbee.h"
@@ -54,6 +67,7 @@
 #include "ezbee/app_signals.h"
 #include "ezbee/bdb.h"
 #include "ezbee/nwk.h"
+#include "ezbee/secur.h"
 #include "ezbee/error.h"
 #include "ezbee/af.h"
 #include "zigbee_mgr.h"
@@ -530,6 +544,8 @@ static bool on_apsde_indication_inner(const ezb_apsde_data_ind_t* ind) {
             if (x->now) d->last_seen = x->now;
         }, &lc);
     }
+    // The link statistics keep the reading whatever the raw LQI byte says (R8).
+    if (ieee && ind->rssi < 0) esp_zb_linkstat_rx(ieee, ind->rssi);
 
     // Give the interview engine first sight of the frame. It only consumes
     // Basic-cluster replies it is actively waiting for; everything continues
@@ -710,21 +726,26 @@ static void on_nwk_addr(const ezb_zdo_nwk_addr_req_result_t* r, void* ctx) {
 static void on_apsde_confirm(const ezb_apsde_data_confirm_t* c) {
     if (!c || c->dst_address.addr_mode != EZB_ADDR_MODE_SHORT) return;   // groupcasts are not tracked
     const uint16_t nwk = c->dst_address.u.short_addr;
+    // The device the hub addressed: the pool's, also when the stack's own
+    // address map no longer has that address.
+    ZapDevice d{};
+    const uint64_t ieee = zigbee_pool_snapshot_by_nwk(nwk, &d) ? d.ieee_addr : 0;
+    // R8 link statistics: every confirm of a send is one delivery, kept or lost. A device that sleeps between polls is
+    // not counted when a send fails (it is not listening by design), nor is one the hub already shows as offline (the
+    // offline mark says it, a failure rate on top says nothing new); an ok confirm never asks.
+    const bool sleepy = ieee && c->status != 0 && esp_zb_is_sleepy(ieee);
+    const bool uncounted = sleepy || (ieee && c->status != 0 && zhac_adapter_device_offline(ieee));
+    if (ieee && !uncounted) esp_zb_linkstat_delivery(ieee, c->status == 0);
     uint32_t token = 0;
     taskENTER_CRITICAL(&s_tx_mux);
     const tx_track::Verdict v = s_tx.confirm(nwk, c->cluster_id, c->asdu, c->asdu_length, c->status, &token);
     taskEXIT_CRITICAL(&s_tx_mux);
     if (v == tx_track::Verdict::kNone) return;
-    // The device the hub addressed: the pool's, also when the stack's own
-    // address map no longer has that address.
-    ZapDevice d{};
-    const uint64_t ieee = zigbee_pool_snapshot_by_nwk(nwk, &d) ? d.ieee_addr : 0;
     if (v == tx_track::Verdict::kFailed) {
         ESP_LOGW(TAG, "%016llx (0x%04x) did not take cluster 0x%04x, also after its address was looked up "
                       "again (status 0x%02x)", (unsigned long long)ieee, nwk, c->cluster_id, c->status);
         return;
     }
-    const bool sleepy = ieee && esp_zb_is_sleepy(ieee);
     bool asked = false;
     if (ieee && !sleepy) {
         taskENTER_CRITICAL(&s_tx_mux);
@@ -1021,6 +1042,30 @@ bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
     }
     zbstage::wipe(&s, sizeof s);
     return ok;
+}
+
+// Install codes (R7): the trust centre learns the code of a device that is not on the network yet, so its join is
+// protected by it (esp-zigbee-lib 2.1.0 ezb_secur_ic_add; the string variants are gone). `code` is the key and its
+// CRC as printed, 8/10/14/18 bytes (zb_install_code.h checked them). Whether the stack keeps the table across a
+// restart is not confirmed: the caller adds the code shortly before the pairing. The code is never logged.
+static_assert(zbic::kType48 == EZB_SECUR_IC_TYPE_48 && zbic::kType64 == EZB_SECUR_IC_TYPE_64 &&
+              zbic::kType96 == EZB_SECUR_IC_TYPE_96 && zbic::kType128 == EZB_SECUR_IC_TYPE_128,
+              "zbic::kType* must equal ezb_secur_ic_type_e");
+InstallCodeAdd esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_t len) {
+    if (!code || !ieee) return InstallCodeAdd::FAILED;
+    const uint8_t type = len == 8 ? zbic::kType48 : len == 10 ? zbic::kType64 : len == 14 ? zbic::kType96 :
+                         len == 18 ? zbic::kType128 : 0xFF;
+    if (type == 0xFF || !s_running) return InstallCodeAdd::FAILED;
+    zb_lock::Guard g;
+    if (!g) return InstallCodeAdd::BUSY;
+    ezb_extaddr_t a{};
+    a.u64 = ieee;
+    const ezb_err_t r = ezb_secur_ic_add(&a, type, code);
+    if (r != EZB_ERR_NONE) {
+        ESP_LOGW(TAG, "install code for 0x%016llX refused by the stack (err %d)", (unsigned long long)ieee, (int)r);
+        return InstallCodeAdd::FAILED;
+    }
+    return InstallCodeAdd::OK;
 }
 
 // ── Zigbee network reset (review 2026-10-24 PB-06) ──────────────────────
@@ -1562,6 +1607,7 @@ static void hb_stamp(void*) {
     s_hb_us.store(now);
     s_hb_pending.store(false);
     stack_note(now);
+    if (s_formed) esp_zb_linkstat_poll(now);   // every 30 s: the stack's neighbour, routing and route-record tables (R8); not before a PAN exists
 }
 
 static void hb_tick(void*) {
@@ -2113,5 +2159,6 @@ bool esp_zigbee_backend_register(void) {
     return false;
 }
 int64_t esp_zigbee_backend_heartbeat_us(void) { return 0; }   // no stack to watch
+InstallCodeAdd esp_zb_add_install_code(uint64_t, const uint8_t*, size_t) { return InstallCodeAdd::FAILED; }   // no stack
 
 #endif  // CONFIG_ZHAC_ESP_ZIGBEE

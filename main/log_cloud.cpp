@@ -76,10 +76,11 @@ uint32_t s_seq     = 0;                // the last backlog sequence number given
 uint8_t* s_prev_block = nullptr;       // PSRAM copy of its tail; nullptr when none survived
 TailHead s_prev{};                     // prev_boot, prev_sent, prev_clock_base_ms, planned
 Reset    s_reason = Reset::Other;
-char     s_crash[200] = "";            // crash_json() of the core dump, or "" (see read_crash)
-bool     s_crash_show   = false;       // this boot follows that crash: status shows it
-[[maybe_unused]] bool s_crash_report = false;       // the cloud has not had it: log.tail carries it
-[[maybe_unused]] uint32_t s_crash_id = 0;
+// The stored core dump (R9). id, size, fresh and json are written once, in read_crash() at boot; clearing only
+// drops the two flags, so a reader on another task never sees text change under it.
+CrashInfo s_ci{};
+std::atomic<bool> s_crash_present{false};                    // a dump is stored and was not cleared since boot
+[[maybe_unused]] std::atomic<bool> s_crash_report{false};    // the cloud has not had it: log.tail carries it
 [[maybe_unused]] std::atomic<bool> s_crash_handed{false};   // log.tail with the crash went to the link; log_cloud_tick saves that
 [[maybe_unused]] bool s_tail_due = true;   // log.tail not sent yet in this run
 
@@ -109,11 +110,12 @@ Reset map_reset(esp_reset_reason_t r) {
 
 #ifdef LOG_CLOUD_CRASH_SUMMARY
 // A dump exists after a panic, an interrupt watchdog or a task watchdog (all go through the panic handler). It
-// is read at every boot: status shows it on the boot right after the crash, and the cloud gets it at the first
-// log.tail that can carry it -- cloud logs off or no link in the crash's run only delay it (research 2026-11-18
-// A2). NVS sys_cfg/cd_sent holds the id of the last dump the cloud got: the first 4 bytes of its SHA-256 (the
-// image's last 32 bytes), written by log_cloud_tick() once the tail went out. An older dump that a later crash
-// failed to replace has the same id, so it is not reported twice.
+// is read at every boot and its summary kept for as long as the dump is stored (R9: the web UI shows it, offers
+// the download and clears it). Status shows it only on the boot right after the crash ("fresh"), and the cloud
+// gets it at the first log.tail that can carry it -- cloud logs off or no link in the crash's run only delay it
+// (research 2026-11-18 A2). NVS sys_cfg/cd_sent holds the id of the last dump the cloud got: the first 4 bytes of
+// its SHA-256 (the image's last 32 bytes), written by log_cloud_tick() once the tail went out. An older dump that
+// a later crash failed to replace has the same id, so it is not reported twice.
 void read_crash() {
     if (esp_core_dump_image_check() != ESP_OK) return;
     size_t addr = 0, size = 0;
@@ -128,20 +130,21 @@ void read_crash() {
         nvs_close(h);
     }
     const CrashUse use = crash_use(s_reason, id, seen);
-    if (!use.show && !use.report) return;
+    s_ci.id    = id;
+    s_ci.size  = size;
+    s_ci.fresh = use.show;
     auto* sum = static_cast<esp_core_dump_summary_t*>(
         heap_caps_malloc(sizeof(esp_core_dump_summary_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (sum && esp_core_dump_get_summary(sum) == ESP_OK) {
         char why[96] = "";
         if (esp_core_dump_get_panic_reason(why, sizeof(why)) != ESP_OK || !why[0])
             std::snprintf(why, sizeof(why), "%s", riscv_cause_name(sum->ex_info.mcause));
-        crash_json(s_crash, sizeof(s_crash), sum->exc_task, sum->exc_pc, why,
+        crash_json(s_ci.json, sizeof(s_ci.json), sum->exc_task, sum->exc_pc, why,
                    reinterpret_cast<const char*>(sum->app_elf_sha256));
-        s_crash_show   = use.show && s_crash[0];
-        s_crash_report = use.report && s_crash[0];
-        s_crash_id     = id;
     }
     heap_caps_free(sum);
+    s_crash_report = use.report && s_ci.json[0];
+    s_crash_present = crash_keep(id);   // a dump whose summary could not be read is still there to download
 }
 #endif
 
@@ -158,7 +161,7 @@ void send_tail(char* out) {
     h.up_ms      = static_cast<uint64_t>(esp_timer_get_time()) / 1000u;
     h.clock_ms   = clock_ms();
     h.reason     = reset_name(s_reason);
-    h.crash_json = s_crash_report ? s_crash : nullptr;
+    h.crash_json = s_crash_report ? s_ci.json : nullptr;
     size_t n = 0;
     if (s_prev_block) {
         const Ring prev(s_prev_block, kTailBytes);
@@ -292,7 +295,8 @@ void log_cloud_boot() {
         s_backlog = &backlog;
     }
     ESP_LOGI(TAG, "boot: reset=%s planned=%s tail=%s crash=%s backlog=%s", reset_name(s_reason),
-             s_prev.planned ? s_prev.planned : "-", s_prev_block ? "kept" : "none", s_crash[0] ? "yes" : "no",
+             s_prev.planned ? s_prev.planned : "-", s_prev_block ? "kept" : "none",
+             s_crash_present ? (s_ci.fresh ? "new" : "old") : "no",
              s_backlog ? "64 KB" : "NO MEMORY");
 }
 
@@ -336,14 +340,39 @@ void log_cloud_planned_restart(Planned p) {
 
 const char* log_cloud_reset_reason() { return reset_name(s_reason); }
 
-const char* log_cloud_last_crash() { return s_crash_show ? s_crash : nullptr; }
+const char* log_cloud_last_crash() {
+    return s_crash_present && s_ci.fresh && s_ci.json[0] ? s_ci.json : nullptr;
+}
+
+bool log_cloud_crash_info(CrashInfo* out) {
+    *out = CrashInfo{};
+    if (!s_crash_present) return false;
+    *out = s_ci;
+    out->present = true;
+    return true;
+}
+
+bool log_cloud_crash_clear() {
+#ifdef LOG_CLOUD_CRASH_SUMMARY
+    // Nothing stored (or no partition) is as good as erased; any other error leaves the dump, and the summary with it.
+    const esp_err_t e = esp_core_dump_image_erase();
+    if (e != ESP_OK && e != ESP_ERR_NOT_FOUND) {
+        ESP_LOGE(TAG, "core dump erase failed: %s", esp_err_to_name(e));
+        return false;
+    }
+#endif
+    // A pending cloud report must not send a summary of a dump that is gone.
+    s_crash_report  = false;
+    s_crash_present = false;
+    return true;
+}
 
 void log_cloud_tick() {
 #ifdef LOG_CLOUD_CRASH_SUMMARY
     if (!s_crash_handed.exchange(false)) return;
     nvs_handle_t h;
     if (nvs_open("sys_cfg", NVS_READWRITE, &h) != ESP_OK) return;   // reported again next boot: harmless
-    if (nvs_set_u32(h, "cd_sent", s_crash_id) == ESP_OK) nvs_commit(h);
+    if (nvs_set_u32(h, "cd_sent", s_ci.id) == ESP_OK) nvs_commit(h);
     nvs_close(h);
 #endif
 }

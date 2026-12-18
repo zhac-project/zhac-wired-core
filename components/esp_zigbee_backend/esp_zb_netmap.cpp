@@ -369,6 +369,8 @@ char* esp_zb_netmap_get_json(size_t* len) {
     return b;
 }
 
+char* esp_zb_netmap_passive_json(size_t*, bool*) { return nullptr; }
+
 void esp_zb_netmap_set_listener(NetmapListener) {}
 
 #endif  // CONFIG_ZHAC_ESP_ZIGBEE

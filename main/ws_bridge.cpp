@@ -20,6 +20,7 @@
 #include "alarm.h"
 #include "api_version.h"
 #include "device_timer.h"
+#include "hub_identify.h"
 #include "local_dev.h"
 #include "ws_bridge.h"
 #include "edit_lock.h"
@@ -37,7 +38,10 @@
 #include "device_backend.h"
 #include "zap_clock.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
+#include "zb_install_code.h"
 #include "esp_zb_netmap.h"
+#include "esp_zb_linkstat.h"   // R8: link statistics (device.get link, the list's weak flags)
+#include "link_settings.h"      // R8: the weak array, the settings object
 #include "sys_diag.h"
 #include "dgm_store.h"
 #include "api_devices.h"
@@ -59,6 +63,9 @@
 #include "api_status.h"
 #include "auth.h"
 #include "ota_update.h"
+#include "device_ota.h"      // R10: device_ota_session
+#include "ota_feed.h"        // R10: the update check, the table of what each device runs
+#include "ota_json.h"        // R10: the `ota` object
 #include "eth.h"
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
@@ -166,6 +173,20 @@ static void cmd_ping(int fd, uint32_t id) {
     ws_server_reply(fd, buf, n);
 }
 
+// ── hub.identify (R7) ────────────────────────────
+// "Find my hub": the speaker beeps and the status LED blinks white, both for 10 s, on a board that has either. The
+// reply says which. A board with neither, or a muted speaker and no LED, answers with the reason. Not inlined: its two
+// buffers would otherwise grow every command's frame in dispatch_envelope (see cmd_device_list_page).
+__attribute__((noinline)) static void cmd_hub_identify(int fd, uint32_t id) {
+    bool sound = false, led = false;
+    char why[96];
+    if (hub_identify(&sound, &led, why, sizeof(why))) { send_err(fd, id, why); return; }
+    char buf[96];
+    const int n = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"sound\":%s,\"led\":%s}}",
+                           id, sound ? "true" : "false", led ? "true" : "false");
+    ws_server_reply(fd, buf, n);
+}
+
 // ── diag.tasks ───────────────────────────────────
 // Every task with its CPU share since the previous call, core, priority and
 // stack headroom -- the Diag page's answer to "what is core 0 doing".
@@ -208,10 +229,8 @@ static void cmd_net_map_scan(int fd, uint32_t id) {
     ws_server_reply(fd, buf, n);
 }
 
-static void cmd_net_map_get(int fd, uint32_t id) {
-    size_t n = 0;
-    char* data = esp_zb_netmap_get_json(&n);
-    if (!data) { send_err(fd, id, "oom"); return; }
+// {"id":..,"ok":true,"data":<data>} around `data`, a PSRAM buffer of `n` bytes that this frees.
+static void reply_map(int fd, uint32_t id, char* data, size_t n) {
     const size_t cap = n + 48;
     char* env = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
     if (!env) { heap_caps_free(data); send_err(fd, id, "oom"); return; }
@@ -221,6 +240,29 @@ static void cmd_net_map_get(int fd, uint32_t id) {
     ws_server_reply(fd, env, h + n + 1);
     heap_caps_free(env);
     heap_caps_free(data);
+}
+
+static void cmd_net_map_get(int fd, uint32_t id) {
+    size_t n = 0;
+    char* data = esp_zb_netmap_get_json(&n);
+    if (!data) { send_err(fd, id, "oom"); return; }
+    reply_map(fd, id, data, n);
+}
+
+// net.map.passive (R8): the map drawn from what the hub already holds -- its neighbour and routing tables, route records
+// and the frames it heard -- with nothing sent on the air; the reply is the `map` object alone (links may carry rssi and
+// age_s). Not inlined, like cmd_device_list_page: its locals would otherwise grow every command's frame in
+// dispatch_envelope (see the note there). No stack yet answers not_ready; a stack whose lock is not free in time, busy.
+__attribute__((noinline)) static void cmd_net_map_passive(int fd, uint32_t id) {
+    size_t n = 0;
+    bool busy = false;
+    char* data = esp_zb_netmap_passive_json(&n, &busy);
+    if (!data) {
+        send_err(fd, id, busy ? "the Zigbee stack is busy; try again"
+                         : esp_zigbee_backend_network_up() ? "oom" : "not_ready");
+        return;
+    }
+    reply_map(fd, id, data, n);
 }
 
 // Map events reach local browsers only: push_event() would also feed the cloud
@@ -264,6 +306,8 @@ static void cmd_status(int fd, uint32_t id) {
 // ── settings.set / token.rotate / diagnostics.unhandled ───────────────
 // Thin WS wrappers over the shared api_system logic (same as the REST path).
 static void cmd_settings_set(int fd, uint32_t id, JsonDocument& doc) {
+    // Switching on the lists that are not confirmed yet (IKEA, LEDVANCE; R10) is for the hub's own page: the cloud link is told local_only.
+    if (fd == REMOTE_VIRTUAL_FD && !doc["args"]["ota_extra_feeds"].isNull()) { send_err(fd, id, "local_only"); return; }
     char args[512];
     size_t n = serializeJson(doc["args"], args, sizeof(args));
     bool ok = (n > 0 && n < sizeof(args)) && system_apply_settings(args, n);
@@ -670,6 +714,7 @@ static void cmd_device_list(int fd, uint32_t id, JsonDocument& doc) {
         o["battery"]      = d.battery_pct;
         o["ep_count"]     = d.endpoint_count;
         if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Alarm, Hub Sound: UIs hide the Zigbee buttons
+        else if (const uint8_t weak = esp_zb_linkstat_flags(d.ieee_addr)) link_add_weak(o, weak);   // R8: only when there is one
     }
     zigbee_pool_unlock();
 
@@ -744,11 +789,53 @@ static void support_fields(JsonObject D, const ZapDevice& snap, const uint8_t* d
     if (app_version >= 0) D["app_version"] = app_version;
 }
 
+// What the hub knows of a Zigbee device's link (R8): `link`, left out when it holds nothing for the device. The signal keys
+// (rssi, rssi_avg, lqi, heard_s) only once a frame came in since boot -- and a frame's RSSI is the last radio hop's, so for
+// a device that is not `direct` it describes its relay's link. `direct` is there once a poll of the stack's tables ran (true:
+// a neighbour of the hub; false: no table says so); last_hop (the short address of the last relay, 0 = the hub) only when a
+// table gave it: a neighbour, or a route record. The counters are the sums of the last 24 hours:
+// `deliveries` = every send the stack confirmed or gave up on, `failed` the ones it gave up on, so failed / deliveries is
+// the share the weak-link flag tests. `weak` is always there, empty when nothing is. Not inlined: its LinkView would grow
+// cmd_device_get's frame, and that function is the one whose inlining into dispatch_envelope cost every command 576 B (see
+// cmd_device_list_page).
+__attribute__((noinline))
+static void link_fields(JsonObject D, uint64_t ieee) {
+    LinkView v;
+    if (!esp_zb_linkstat_get(ieee, &v)) return;
+    JsonObject L = D["link"].to<JsonObject>();
+    if (v.have_rx) {
+        L["rssi"]     = v.rssi;
+        L["rssi_avg"] = v.rssi_avg;
+        L["lqi"]      = v.lqi;
+        L["heard_s"]  = v.heard_s;
+    }
+    if (v.polled)    L["direct"]   = v.direct;
+    if (v.hop_known) L["last_hop"] = v.last_hop;
+    L["route_changes"] = v.s.route;
+    L["deliveries"]    = v.s.ok + v.s.fail;
+    L["failed"]        = v.s.fail;
+    L["rejoins"]       = v.s.rejoin;
+    link_add_weak(L, v.flags);
+}
+
+// What the hub knows of a device's firmware (R10, ota_json.h): device.get's `ota`, and device.ota.get's answer (the same,
+// with the engine's session). LAN only: remote_allow.cpp lists none of the device.ota.* commands. Not inlined: the table
+// entry (about 330 B) and the session would otherwise grow every command's frame in dispatch_envelope (see
+// cmd_device_list_page).
+__attribute__((noinline))
+static void ota_fields(JsonObject D, uint64_t ieee, bool with_session) {
+    OtaInfo info;
+    const bool known = ota_info_get(ieee, &info);
+    const devota::Session ses = device_ota_session();
+    otajson::fill(D, known ? &info : nullptr, ses, static_cast<uint32_t>(esp_timer_get_time() / 1000000), with_session);
+}
+
 // Full per-device snapshot for the DeviceDetail page. Includes
 // endpoints, clusters, shadow attrs, and (when a def matches) exposes
 // — same shape the SPA expects from net-core's `device.get` so the
 // existing UI components render unchanged. R4 adds `clusters_out`, `secret_keys` and, for a Zigbee device,
-// the support fields (support_fields above).
+// the support fields (support_fields above), `link` when the hub holds statistics for it (link_fields) and, for a Zigbee
+// device, `ota` (ota_fields).
 static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s) { send_err(fd, id, "missing ieee"); return; }
@@ -840,7 +927,11 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     const uint64_t ieee_cp = dev->ieee_addr;
     zigbee_pool_unlock();
 
-    if (snap.protocol != PROTO_LOCAL) support_fields(D, snap, dps);   // outside the lock: the synth may refill from the pool
+    if (snap.protocol != PROTO_LOCAL) {   // outside the lock: the synth may refill from the pool
+        support_fields(D, snap, dps);
+        link_fields(D, snap.ieee_addr);   // R8
+        ota_fields(D["ota"].to<JsonObject>(), snap.ieee_addr, false);   // R10
+    }
 
     // "No motion" interval (z2m option occupancy_timeout), only for sensors
     // whose def offers one: the def's default and the interval in force (the
@@ -994,10 +1085,13 @@ static void cmd_device_attr_set(int fd, uint32_t id, JsonDocument& doc) {
 // ── device.options.set ────────────────────────────────────────────────
 //
 // args {ieee, occupancy_timeout?, debounce_ms?, flood_protection?,
-// throttle_ms?, no_occupancy_since?, transition?}. Applied directly to device_shadow +
+// throttle_ms?, no_occupancy_since?, transition?, ota_policy? + ota_start? + ota_end? (LAN only)}. Applied directly to device_shadow +
 // merged into the device's stored options (NVS).
 // Mirrors net-core's `api_device_options_set` minus the HAP hop.
 static void cmd_device_options_set(int fd, uint32_t id, JsonDocument& doc) {
+    // The update policy (ota_policy, ota_start, ota_end) lets the hub change a device's firmware by itself, so only the
+    // hub's own page sets it: the cloud link, which may set the other options, is told local_only (R10).
+    if (fd == REMOTE_VIRTUAL_FD && otapol::policy_keys_present(doc["args"])) { send_err(fd, id, "local_only"); return; }
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s) { send_err(fd, id, "missing ieee"); return; }
     uint64_t ieee = parse_ieee(ieee_s);
@@ -1008,6 +1102,49 @@ static void cmd_device_options_set(int fd, uint32_t id, JsonDocument& doc) {
     bool ok = (n > 0 && n < sizeof(args)) &&
               device_options_set(ieee, args, n);
     reply_ok_or_err(fd, id, ok, "options apply failed");
+}
+
+// ── device.ota.* (R10): update check and policy ──────────────────────
+//
+// device.ota.get {ieee}: what the hub knows of the device's firmware, the last check, the policy and the engine's
+// session (ota_json.h). device.ota.check / device.ota.start {ieee} queue a job for the update worker (ota_feed.cpp) and
+// answer ok when it is queued: the page then polls device.ota.get. Errors: no_source, busy, clock_not_set, hub_busy,
+// radio_down; for start also no_update and too_many (one transfer at a time). device.ota.policy.set {ieee, policy,
+// start?, end?} ("manual" | "auto" with "HH:MM" strings; the hub converts) answers bad_policy or bad_window.
+// LAN only: remote_allow.cpp does not list them. Not inlined, like ota_fields: the engine's request has a 522 B device
+// record in its frame and these must not add to dispatch_envelope's.
+__attribute__((noinline)) static void cmd_device_ota_get(int fd, uint32_t id, JsonDocument& doc) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    JsonDocument data(psram_json());
+    ota_fields(data.to<JsonObject>(), ieee, true);
+    if (data.overflowed()) { send_err(fd, id, "oom"); return; }   // a cut object is not the answer
+    reply_data(fd, id, data);
+}
+
+__attribute__((noinline)) static void ota_job(int fd, uint32_t id, JsonDocument& doc, Job job) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    const char* why = ota_feed_request(job, ieee);
+    reply_ok_or_err(fd, id, why == nullptr, why);
+}
+__attribute__((noinline)) static void cmd_device_ota_check(int fd, uint32_t id, JsonDocument& doc) {
+    ota_job(fd, id, doc, Job::Check);
+}
+__attribute__((noinline)) static void cmd_device_ota_start(int fd, uint32_t id, JsonDocument& doc) {
+    ota_job(fd, id, doc, Job::Start);
+}
+
+__attribute__((noinline)) static void cmd_device_ota_policy_set(int fd, uint32_t id, JsonDocument& doc) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
+    char opts[96];
+    switch (otapol::policy_request(doc["args"], opts, sizeof(opts))) {
+    case otapol::PolicyReq::Ok: break;
+    case otapol::PolicyReq::BadPolicy: send_err(fd, id, "bad_policy"); return;
+    default: send_err(fd, id, "bad_window"); return;
+    }
+    reply_ok_or_err(fd, id, device_options_set(ieee, opts, strlen(opts)), "options apply failed");
 }
 
 // ── Radio jobs: the commands that wait for a device (research 2026-11-18 B2) ──
@@ -1333,6 +1470,38 @@ static void cmd_zigbee_permit_join_status(int fd, uint32_t id) {
                      "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{"
                      "\"open\":%s,\"remaining_sec\":%d}}",
                      id, open ? "true" : "false", remaining);
+    ws_server_reply(fd, buf, n);
+}
+
+// ── zigbee.install_code.add (R7) ──────────────────────────────────────
+//
+// The code of a device that is about to join, as printed on it (hex with its CRC) or as the text of its QR code.
+// zbic::parse judges it (CRC-16/X-25, lengths 8/10/14/18, the IEEE from the text or from `ieee`; a label with a wrong
+// CRC only with fix_crc) and the trust centre gets it. This does not open pairing. THE CODE IS A SECRET: it is never
+// logged, only the IEEE and the length, and the parsed copy is wiped once the stack has it.
+static void cmd_zigbee_install_code_add(int fd, uint32_t id, JsonDocument& doc) {
+    const char* code = doc["args"]["code"] | "";
+    if (std::strlen(code) > 160) { send_err(fd, id, "install code: the text is longer than 160 characters"); return; }
+    const char* ieee_arg = doc["args"]["ieee"] | "";
+    const bool fix_crc = doc["args"]["fix_crc"] | false;
+    zbic::Parsed p;
+    const zbic::Err pe = zbic::parse(code, ieee_arg, fix_crc, &p);
+    if (pe != zbic::Err::OK) { send_err(fd, id, zbic::text(pe)); return; }
+    const InstallCodeAdd added = esp_zb_add_install_code(p.ieee, p.code, p.len);
+    const uint64_t ieee = p.ieee;
+    const unsigned len = p.len;
+    const bool fixed = p.crc_fixed;
+    zbic::wipe(&p);
+    if (added != InstallCodeAdd::OK) {
+        send_err(fd, id, added == InstallCodeAdd::BUSY ? "the Zigbee stack is busy; try again"
+                         : radio_ok() ? "the Zigbee stack refused the install code" : "radio not running");
+        return;
+    }
+    ESP_LOGI(TAG, "install code added for 0x%016" PRIX64 " (%u bytes)", ieee, len);
+    char buf[160];
+    const int n = snprintf(buf, sizeof(buf),
+                           "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"ieee\":\"0x%016" PRIX64 "\",\"bytes\":%u,\"crc_fixed\":%s}}",
+                           id, ieee, len, fixed ? "true" : "false");
     ws_server_reply(fd, buf, n);
 }
 
@@ -2079,6 +2248,31 @@ static void cmd_system_restart(int fd, uint32_t id) {
     }
 }
 
+// ── system.crash.get / system.crash.clear (R9) ──────────────────────────
+// The core dump stored in flash, as the Info page shows it: {"present":false}, or the id, size, whether it caused this
+// boot and its summary (task, pc, cause, elf). The dump itself is GET /api/system/coredump. Not relayed from the
+// remote link (remote_allow.cpp does not list them). Not inlined, like cmd_hub_identify: their buffers would
+// otherwise grow every command's frame in dispatch_envelope.
+__attribute__((noinline)) static void cmd_system_crash_get(int fd, uint32_t id) {
+    logcloud::CrashInfo ci;
+    log_cloud_crash_info(&ci);
+    char buf[400];   // the envelope (about 35 B) around crash_get_json (at most about 270 B)
+    const int h = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":", id);
+    const size_t n = logcloud::crash_get_json(buf + h, sizeof(buf) - h - 1, ci);
+    if (!n) { send_err(fd, id, "failed"); return; }
+    buf[h + n] = '}';
+    ws_server_reply(fd, buf, h + n + 1);
+}
+
+// Erases the dump (a few hundred ms of flash) and forgets its summary; no dump stored still answers ok. The dump is not
+// recoverable, so the page asks first.
+__attribute__((noinline)) static void cmd_system_crash_clear(int fd, uint32_t id) {
+    const bool ok = log_cloud_crash_clear();
+    if (ok) ESP_LOGW(TAG, "core dump cleared from the web UI");
+    else    ESP_LOGE(TAG, "core dump clear from the web UI failed");
+    reply_ok_or_err(fd, id, ok, "erase failed");
+}
+
 // Dispatch a parsed command envelope. Shared by the local WS rx path and,
 // when remote is enabled, the relay path via dispatch_envelope_for_remote().
 static void dispatch_envelope(int fd, JsonDocument& doc) {
@@ -2106,7 +2300,9 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "auth")               == 0) { reply_auth_ok(fd, id); return; }
     // The hub's own devices (Hub I/O, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
     static constexpr const char* kZigbeeOnly[] = {"device.bind", "device.reinterview", "device.configure",
-                                                  "device.groups.add", "device.groups.remove", "device.groups.refresh"};
+                                                  "device.groups.add", "device.groups.remove", "device.groups.refresh",
+                                                  "device.ota.get", "device.ota.check", "device.ota.start",
+                                                  "device.ota.policy.set"};
     for (const char* z : kZigbeeOnly) {
         if (std::strcmp(cmd, z) == 0 && local_dev_is(parse_ieee(doc["args"]["ieee"] | ""))) {
             send_err(fd, id, "a device on the hub itself: not a Zigbee device");
@@ -2119,6 +2315,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "diag.tasks")         == 0) { cmd_diag_tasks(fd, id); return; }
     if (std::strcmp(cmd, "net.map.scan")       == 0) { cmd_net_map_scan(fd, id); return; }
     if (std::strcmp(cmd, "net.map.get")        == 0) { cmd_net_map_get(fd, id);  return; }
+    if (std::strcmp(cmd, "net.map.passive")    == 0) { cmd_net_map_passive(fd, id); return; }
     if (std::strcmp(cmd, "time.set")           == 0) { cmd_time_set(fd, id, doc); return; }
     if (std::strcmp(cmd, "device.list")        == 0) { cmd_device_list(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.get")         == 0) { cmd_device_get(fd, id, doc);          return; }
@@ -2127,6 +2324,10 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "device.attr.set")    == 0) { cmd_device_attr_set(fd, id, doc);     return; }
     if (std::strcmp(cmd, "device.bind")        == 0) { cmd_device_bind(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.options.set") == 0) { cmd_device_options_set(fd, id, doc);  return; }
+    if (std::strcmp(cmd, "device.ota.get")     == 0) { cmd_device_ota_get(fd, id, doc);         return; }
+    if (std::strcmp(cmd, "device.ota.check")   == 0) { cmd_device_ota_check(fd, id, doc);       return; }
+    if (std::strcmp(cmd, "device.ota.start")   == 0) { cmd_device_ota_start(fd, id, doc);       return; }
+    if (std::strcmp(cmd, "device.ota.policy.set") == 0) { cmd_device_ota_policy_set(fd, id, doc); return; }
     if (std::strcmp(cmd, "settings.set")          == 0) { cmd_settings_set(fd, id, doc);          return; }
     if (std::strcmp(cmd, "token.rotate")          == 0) { cmd_token_rotate(fd, id);               return; }
     if (std::strcmp(cmd, "diagnostics.unhandled")     == 0) { cmd_diagnostics_unhandled(fd, id);   return; }
@@ -2177,11 +2378,15 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "zigbee.reset")        == 0) { cmd_zigbee_reset(fd, id);             return; }
     if (std::strcmp(cmd, "system.storage_reset") == 0) { cmd_storage_reset(fd, id);           return; }
     if (std::strcmp(cmd, "system.restart")       == 0) { cmd_system_restart(fd, id);          return; }
+    if (std::strcmp(cmd, "system.crash.get")     == 0) { cmd_system_crash_get(fd, id);        return; }
+    if (std::strcmp(cmd, "system.crash.clear")   == 0) { cmd_system_crash_clear(fd, id);      return; }
 #ifdef CONFIG_ZHAC_TEST_CRASH_CMD
     if (std::strcmp(cmd, "debug.crash")          == 0) { cmd_debug_crash(fd, id);             return; }
 #endif
     if (std::strcmp(cmd, "zigbee.permit_join")  == 0) { cmd_zigbee_permit_join(fd, id, doc);  return; }
     if (std::strcmp(cmd, "zigbee.permit_join.status") == 0) { cmd_zigbee_permit_join_status(fd, id); return; }
+    if (std::strcmp(cmd, "zigbee.install_code.add") == 0) { cmd_zigbee_install_code_add(fd, id, doc); return; }
+    if (std::strcmp(cmd, "hub.identify")        == 0) { cmd_hub_identify(fd, id); return; }
     if (std::strcmp(cmd, "uplink.get")          == 0) { cmd_uplink_get(fd, id);              return; }
     if (std::strcmp(cmd, "ota.update")          == 0) { cmd_ota_update(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.groups.list")  == 0) { cmd_device_groups_list(fd, id, doc);  return; }
@@ -2430,6 +2635,7 @@ void ws_bridge_install() {
     event_bus_subscribe(EventType::DEVICE_OFFLINE, on_device_availability, nullptr, 4);   // at most 4 per ping tick
     event_bus_subscribe(EventType::RULE_CHANGED, on_rule_changed);
     esp_zb_netmap_set_listener(on_netmap_event);
+    esp_zb_linkstat_set_thresholds(sys_link_thresholds());   // R8: the saved weak-link limits (sys_state_init ran at boot)
     lua_engine_set_error_hook(on_script_error);
     ESP_LOGI(TAG, "WS rx (ping / status / device.{list,get,rename,delete,"
                    "attr.set,bind,reinterview,configure}) + "

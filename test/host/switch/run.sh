@@ -6,12 +6,14 @@
 # reported to the page, and sending off again repairs a failed off (spec 2026-10-05 §3.1). Also "Cloud control"
 # and "Allow the cloud to disarm the alarm" (review 2026-11-26 HL-03, HL-02): the first boot's level, a raise
 # only once saved, a lowering at once, and the relay refusing the next command after a lowering.
+# R8: `link_thresholds` (weak-link limits): checked with everything else before anything applies, merged into the current
+# limits, saved as five NVS keys, applied at once even when the save fails.
 #   sh run.sh                  build and run; exit code = number of mismatches
 #   MUTANT=<name> sh run.sh    same, after breaking ONE line in the work copies (never in the repo), to show the
 #                              harness can fail: ram_on_unsaved | ret_true | no_400 | no_heal | no_error_log |
 #                              level_raise_unsaved | level_migrate_always | level_token_ignored | level_no_repair |
 #                              level_hook_full | alarm_hook_on | auth_unsaved_ok | mqtt_unchecked | tz_late |
-#                              mqtt_unsaved_ok
+#                              mqtt_unsaved_ok | link_unchecked | extra_unsaved_ok
 # The code under test is copied verbatim from main/ (sys_state.cpp, sys_state.h, ws_bridge.h) or cut out of it
 # (system_apply_settings and the relay hooks, by sed); remote_allow.cpp is zhac-components' own. Only the
 # neighbours are stubs (stubs.h, harness.cpp). Needs the sibling zhac-components checkout (ArduinoJson,
@@ -22,11 +24,12 @@ R=$(cd "$H/../../../main" && pwd)
 AJ=$(cd "$H/../../../../zhac-components/components/arduinojson/src" && pwd)
 NC=$(cd "$H/../../../../zhac-components/components/ws_server/include" && pwd)   # utf8_seq.h
 RCD=$(cd "$H/../../../../zhac-components/components/remote_client" && pwd)     # remote_allow.*
+ZB=$(cd "$H/../../../components/esp_zigbee_backend/include" && pwd)            # zb_link_stats.h, esp_zb_linkstat.h (R8)
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-switch.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 
-cp "$R/sys_state.cpp" "$R/sys_state.h" "$R/ws_bridge.h" "$R/log_cloud.h" "$R/log_cloud_core.h" "$R/log_cloud_core.cpp" "$R/json_buf.h" "$H/stubs.h" "$H/slice_tu.cpp" "$H/harness.cpp" "$W/"
-for h in nvs.h esp_log.h esp_random.h auth.h; do echo '#include "stubs.h"' > "$W/$h"; done
+cp "$R/sys_state.cpp" "$R/sys_state.h" "$R/link_settings.h" "$R/ws_bridge.h" "$R/log_cloud.h" "$R/log_cloud_core.h" "$R/log_cloud_core.cpp" "$R/json_buf.h" "$H/stubs.h" "$H/slice_tu.cpp" "$H/harness.cpp" "$W/"
+for h in nvs.h esp_log.h esp_random.h auth.h sdkconfig.h; do echo '#include "stubs.h"' > "$W/$h"; done
 sed -n '/^bool system_apply_settings/,/^}/p' "$R/api_system.cpp" > "$W/system_apply_settings.inc"
 test "$(wc -l < "$W/system_apply_settings.inc")" -gt 40   # the slice found the whole function
 sed -n -E '/^extern "C" (bool|remote_level_t) remote_(scripts_allowed|level_now|alarm_allowed)\(void\)/p' "$R/ws_bridge.cpp" > "$W/remote_hooks.inc"
@@ -54,13 +57,15 @@ case "${MUTANT:-}" in
     alarm_hook_on)        mutate remote_hooks.inc 's/{ return sys_remote_alarm(); }/{ return true; }/' ;;
     mqtt_unchecked)       mutate system_apply_settings.inc 's/if (!mqtt_glue_check_settings(doc)) return false;/(void)0;/' ;;   # a refused MQTT field (R19)
     tz_late)              mutate system_apply_settings.inc 's/if (doc\["timezone"\].is<const char\*>() \&\& !sys_timezone_ok(doc\["timezone"\].as<const char\*>())) return false;/(void)0;/' ;;   # timezone checked after MQTT applied (R19)
+    link_unchecked)       mutate system_apply_settings.inc 's/if (set_link \&\& !apply_link_thresholds(doc\["link_thresholds"\], link)) return false;/(void)0;/' ;;   # a bad weak-link limit applies the rest (R8)
+    extra_unsaved_ok)     mutate system_apply_settings.inc 's/if (doc\["ota_extra_feeds"\].is<bool>() \&\& !ota_feed_set_extra_sources(doc\["ota_extra_feeds"\].as<bool>())) return false;/if (doc["ota_extra_feeds"].is<bool>()) ota_feed_set_extra_sources(doc["ota_extra_feeds"].as<bool>());/' ;;   # a failed save of the update lists answers OK (R10)
     mqtt_unsaved_ok)      mutate system_apply_settings.inc 's/if (!mqtt_glue_apply_settings(doc)) return false;/mqtt_glue_apply_settings(doc);/' ;;   # MQTT not saved answers OK (R19)
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 
 cd "$W"
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-FLAGS="-std=c++17 -g -fsanitize=address,undefined -Wall -Wextra -I. -I$AJ -I$NC -I$RCD/include"
+FLAGS="-DCONFIG_ZHAC_ESP_ZIGBEE=1 -std=c++20 -g -fsanitize=address,undefined -Wall -Wextra -I. -I$AJ -I$NC -I$RCD/include -I$ZB"
 g++ $FLAGS -c sys_state.cpp -o sys_state.o
 g++ $FLAGS -c log_cloud_core.cpp -o log_cloud_core.o
 g++ $FLAGS -c slice_tu.cpp -o slice_tu.o

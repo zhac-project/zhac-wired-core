@@ -33,6 +33,8 @@ void        sound_attach_device();
 // Plays as USER; volume -1 = the default. ABSENT without a codec or when it did not start; the rest is the
 // player's admission (sound_synth.h). A sound asked for before sound_start() plays once the task runs.
 SoundResult sound_play(const char* name, int volume, bool loop);
+// The same, ended after max_ms (the player's cap, which fades the cut out; 0 or more than 10 min = 10 min).
+SoundResult sound_play_max(const char* name, int volume, bool loop, uint32_t max_ms);
 SoundResult sound_tone(int hz, int ms, int volume);
 SoundResult sound_melody(const SoundNote* notes, size_t n, int volume);
 bool        sound_stop(const char* name);   // nullptr or "" = whatever plays; else only that sound

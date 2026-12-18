@@ -17,6 +17,7 @@
 #include "event_bus.h"
 #include "led_strip.h"
 #include "local_dev.h"
+#include "status_led_core.h"
 
 static const char* TAG = "status_led";
 
@@ -26,10 +27,13 @@ constexpr uint8_t  kLevel      = 40;    // out of 255: a dev-board LED is bright
 constexpr uint32_t kTickMs     = 100;
 constexpr uint32_t kFlashMs    = 120;   // one blue flash per traffic burst
 constexpr uint32_t kBlinkTicks = 5;     // green: 500 ms on, 500 ms off
+constexpr uint32_t kAttentionMs = 250;  // white: 250 ms on, 250 ms off
 
 led_strip_handle_t s_strip = nullptr;
 esp_timer_handle_t s_tick  = nullptr;
-volatile uint32_t  s_flash_until_ms = 0;   // written on the pump task, read on the timer task
+// Deadlines in ms (now_ms() scale), 0 = none: written by whoever asks, read and cleared on the timer task.
+volatile uint32_t  s_flash_until_ms = 0;       // written on the pump task
+volatile uint32_t  s_attention_until_ms[2] = {0, 0};   // by StatusLedAttn
 uint32_t           s_ticks = 0;
 uint8_t            s_cur[3] = {0, 0, 0};
 
@@ -46,7 +50,17 @@ void show(uint8_t r, uint8_t g, uint8_t b) {
 
 void on_tick(void*) {
     s_ticks++;
-    if (static_cast<int32_t>(s_flash_until_ms - now_ms()) > 0) { show(0, 0, kLevel); return; }
+    const uint32_t now = now_ms();
+    // All of them every tick, so every one that is over gets cleared.
+    const bool pairing  = led_deadline::live(&s_attention_until_ms[static_cast<int>(StatusLedAttn::PAIRING)], now);
+    const bool identify = led_deadline::live(&s_attention_until_ms[static_cast<int>(StatusLedAttn::IDENTIFY)], now);
+    const bool flash    = led_deadline::live(&s_flash_until_ms, now);
+    if (pairing || identify) {
+        const uint8_t w = ((now / kAttentionMs) & 1) ? 0 : kLevel;
+        show(w, w, w);
+        return;
+    }
+    if (flash) { show(0, 0, kLevel); return; }
     bool open = false;
     int  remaining = 0;
     device_cmd_permit_join_status(&open, &remaining);
@@ -58,7 +72,7 @@ void on_traffic(const Event& e) {
     uint64_t ieee;
     std::memcpy(&ieee, e.data, sizeof(ieee));   // every subscribed payload starts with the ieee
     if (local_dev_is(ieee)) return;              // the hub's own devices are not radio traffic
-    s_flash_until_ms = now_ms() + kFlashMs;
+    s_flash_until_ms = led_deadline::at(now_ms(), kFlashMs);
 }
 
 }  // namespace
@@ -97,6 +111,14 @@ void status_led_start(void) {
              CONFIG_ZHAC_STATUS_LED_GPIO);
 }
 
+bool status_led_present(void) { return s_strip != nullptr; }
+
+void status_led_attention(StatusLedAttn which, uint32_t ms) {
+    s_attention_until_ms[static_cast<int>(which)] = ms ? led_deadline::at(now_ms(), ms) : 0;
+}
+
 #else
 void status_led_start(void) {}
+bool status_led_present(void) { return false; }
+void status_led_attention(StatusLedAttn, uint32_t) {}
 #endif

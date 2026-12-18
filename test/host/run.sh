@@ -19,6 +19,9 @@
 #             and a restart, with no send, shadow or NVS call under its lock (spec 2026-12-03)
 #   device_get/ WS device.get (ws_bridge.cpp): a 255-key device's whole document, out of memory an error, never cut
 #             JSON (z2m parity C2)
+#   device_ota_ws/ the device.ota.* commands (ws_bridge.cpp, R10): the `ota` answer and the engine's session, the queued
+#             check / start and the worker's refusals, the policy's HH:MM into the options, and the cloud link told local_only
+#             for the update policy and ota_extra_feeds
 #   mqtt_state/ the <root>/devices/<IEEE>/state publisher (mqtt_glue.cpp): the whole state per report, retained; a
 #             press at once, not retained; a secret never retained; a removed device's state cleared (research
 #             2026-11-18 A12)

@@ -1,0 +1,4 @@
+[
+  {"fw_binary_url":"http://fw.ota.homesmart.ikea.net/files/test-1.ota","fw_file_version_MSB":8968,"fw_file_version_LSB":38449,"fw_filesize":250000,"fw_image_type":10005,"fw_manufacturer_id":4476,"fw_type":2},
+  {"fw_binary_url":"http://updates.example.net/files/test-2.ota","fw_file_version_MSB":8968,"fw_file_version_LSB":38450,"fw_filesize":250000,"fw_image_type":10006,"fw_manufacturer_id":4476,"fw_type":2}
+]

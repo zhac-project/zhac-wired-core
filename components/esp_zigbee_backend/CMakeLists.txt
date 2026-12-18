@@ -25,6 +25,7 @@
 idf_component_register(
     SRCS "esp_zigbee_backend.cpp" "esp_zb_interview.cpp" "esp_zb_configure.cpp" "esp_zb_groups.cpp" "esp_zb_ota.cpp"
          "esp_zb_netmap.cpp" "esp_zb_netmap_walk.cpp" "esp_zb_netmap_json.cpp"
+         "esp_zb_linkstat.cpp"
     INCLUDE_DIRS "include"
     REQUIRES
         espressif__esp-zigbee-lib

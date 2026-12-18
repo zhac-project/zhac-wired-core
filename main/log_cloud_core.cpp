@@ -336,6 +336,26 @@ size_t crash_json(char* out, size_t cap, const char* task, uint32_t pc, const ch
     return n;
 }
 
+size_t crash_get_json(char* out, size_t cap, const CrashInfo& c) {
+    JsonWriter w(out, cap);
+    if (!c.present) {
+        w.raw("{\"present\":false}");
+    } else {
+        w.fmt("{\"present\":true,\"id\":\"%08" PRIx32 "\",\"size\":%" PRIu32 ",\"fresh\":%s", c.id,
+              static_cast<uint32_t>(c.size), c.fresh ? "true" : "false");
+        // c.json is {"task":...}: its fields go in beside ours.
+        if (c.json[0] == '{' && c.json[1] && c.json[1] != '}') w.ch(',').raw(c.json + 1);
+        else w.ch('}');
+    }
+    const size_t n = w.finish();
+    if (n == 0 || n >= cap) {                       // no room for the terminating NUL either
+        if (cap) out[0] = '\0';
+        return 0;
+    }
+    out[n] = '\0';
+    return n;
+}
+
 size_t tail_json(char* out, size_t cap, const TailHead& h, const Ring* prev) {
     const size_t budget = cap < BatchWriter::kBudget ? cap : BatchWriter::kBudget;
     JsonWriter w(out, budget);

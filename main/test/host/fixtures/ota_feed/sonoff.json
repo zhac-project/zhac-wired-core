@@ -1,0 +1,5 @@
+[
+  {"model_id":"TEST-A","fw_binary_url":"https://zigbee-ota.sonoff.tech/releases/test-a.zigbee","fw_file_version":4097,"fw_filesize":200100,"fw_image_type":16,"fw_manufacturer_id":4742},
+  {"model_id":"TEST-B","fw_binary_url":"https://zigbee-ota.sonoff.tech/releases/test-a.zigbee","fw_file_version":4097,"fw_filesize":200100,"fw_image_type":17,"fw_manufacturer_id":4742},
+  {"model_id":"TEST-C","fw_binary_url":"http://zigbee-ota.sonoff.tech/releases/test-c.zigbee","fw_file_version":8193,"fw_filesize":150000,"fw_image_type":18,"fw_manufacturer_id":4742}
+]

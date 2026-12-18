@@ -109,6 +109,163 @@ contents become the release-tag annotation at `just release`.
   the WebSocket command JSON helpers, rules and device commands. A replay of committed seeds runs with the host tests
   (`test/host/fuzz_replay`). CI fuzzes each target for 45 seconds on every pull request and every push to master with
   libFuzzer, and keeps any failing input as a download. See `test/fuzz/README.md`.
+- **Add a device's install code** (both boards): the new command `zigbee.install_code.add` takes the code as printed on
+  the device (hex with its CRC) or the text of its QR code, checks the CRC and passes it to the Zigbee stack. It does
+  not open pairing. Add the code shortly before pairing: whether the stack keeps it across a restart is not confirmed.
+  Not tested on hardware yet.
+  - The command's arguments are `code` (at most 160 characters), `ieee` (needed only when the text has none) and
+    `fix_crc`. It reads the QR forms of Ubisys, Danfoss, Inovelli, Ledvance, Aqara, Philips Hue and the 95-character
+    one, `<ieee>|<key>` and `<ieee> <key>`, and a bare key. A code is 8, 10, 14 or 18 bytes with its CRC-16/X-25 (low
+    byte first); a wrong CRC is refused, unless `fix_crc` is true: some labels print a wrong CRC and the hub then
+    writes the right one. The reply names the IEEE and the length. The code is never logged.
+  - A key printed in groups ("83FE D340 ...", or with dashes) is read as one key outside a QR text. A reply of "the
+    Zigbee stack is busy; try again" means the stack's lock was not free in time; "refused" is the stack's own answer.
+  - Host test `components/esp_zigbee_backend/test/host` (`install_code`): the vectors of zigbee-herdsman's tests.
+- **Pair a client with the hub's button instead of copying the token**: a client asks (`POST /api/auth/pair`), then
+  holding the hub's BOOT button for 3 to 10 seconds within a minute gives it the API token, once
+  (`GET /api/auth/pair/<id>`). On the S31 board the button is BOOT (GPIO61) and the status LED blinks white while a
+  request waits; boards without a usable button (the P4 boards: BOOT is the Ethernet line) answer that the hub has no
+  button, and a button on another pin can be set with `ZHAC_PAIR_BUTTON_GPIO`. Not tested on hardware yet.
+  - Both routes answer only the hub's own page and share the sign-in lockout; a second ask while one is open, a wrong
+    or foreign id and a wrong address count as failures. The token goes only to the address that asked, once, and the
+    token and the request id are never logged. A button already down when the request arrives, a hold under 3 or over
+    10 seconds, or one that ends after the minute approves nothing. Answers are never cached. A button whose pin or
+    timer will not start answers 500 and leaves no request open. `GET /api/status` says `pair_button`.
+- **Find my hub**: the new command `hub.identify` plays a short beep sequence on the hub's speaker and blinks the status
+  LED white, both for ten seconds. The S31 board has both, the P4 boards only the speaker; a muted speaker is respected,
+  and a board with neither answers with an error. `GET /api/status` (signed in) reports `identify`. Not tested on
+  hardware yet.
+  - The reply says what happened: `{"sound":true,"led":false}`. A second call restarts the ten seconds. The command is
+    WebSocket only and is not relayed from the remote link. Host test `main/test/host` (`hub_identify_core`).
+  - The white blink has two askers, a waiting pairing request and Find my hub, each with its own time: one ending or
+    being answered never cuts the other's blink. The beeps end by the speaker's own time limit, so they cannot cut a
+    sound a rule started later. A blink or flash that ended is cleared, so the LED no longer shows a stale state after
+    about 25 days without traffic (host test `status_led_core`).
+- **Weak-link flags and a live network map**: the hub now keeps, per device, the last signal strength, route changes,
+  failed deliveries and rejoins of the last 24 hours, and flags a device whose signal or link looks weak (`link` in
+  `device.get`, `weak` in the device list). The limits are settings (`link_thresholds`: signal 80, -85 dBm, 12 route
+  changes, 20 % failed sends, 3 rejoins by default). The new `net.map.passive` command draws the network from what the
+  hub already knows, without sending anything; the scan stays. Statistics start at zero after a restart. Not tested on
+  hardware yet.
+  - A device that has just paired and announces again while it is being interviewed does not count as rejoining: its
+    announces in the first minute are ignored. The same holds when a device is paired again after a leave or a delete,
+    and its old counters are dropped.
+  - A frame's signal strength is that of the last radio hop, so for a device behind a relay it is the relay's link: the
+    signal flags (`lqi`, `rssi`) are raised for devices the hub hears directly only, and the relay carries its own flag.
+    Failed sends to a device that is offline are not counted, a route error report is no longer counted as a route
+    change, and a route that changed counts once per device per check (every 30 s). `net.map.passive` answers a busy
+    error when the Zigbee stack's lock is not free in time, instead of an out-of-memory one.
+  - `device.get` carries `link` for a Zigbee device the hub has statistics for: `rssi`, `rssi_avg`, `lqi`, `heard_s`
+    (once a frame came in since the start), `direct` (once the hub has read its tables: true for a neighbour of the hub,
+    false when no table says so) and `last_hop` (only when a table names it: the relay's short address, 0 = the hub),
+    the 24 hour counters `route_changes`, `deliveries`, `failed`
+    and `rejoins`, and `weak`, the names of the flags that are set. A row of the hub's own device list has `weak` only
+    when something is weak.
+  - `settings.set` and `POST /api/settings` take `link_thresholds` (`lqi`, `rssi`, `route_changes`, `fail_pct`,
+    `rejoins`, any subset; a value out of range or not a whole number refuses the whole request; 0 turns a flag off).
+    The limits are saved, apply at once, and are in `status` (signed in). `net.map.passive` is WebSocket only and is
+    not relayed from the remote link; its links may carry `rssi` and `age_s`, and a device the hub reaches through a
+    relay carries `via`, the node id of the hub's next hop toward it (a routing-table row is not drawn as a link: for a
+    path of three hops or more it would say who hears whom wrongly). Host tests: `main/test/host`
+    (`link_settings`), `test/host/device_get`, `test/host/switch`.
+- **Last crash in the web UI**: the hub now keeps the summary of the last crash for as long as its core dump is stored
+  in flash, not only for the boot right after it, and the web UI can show it, download the dump and clear it without
+  the remote link. Not tested on hardware yet. A new crash replaces the old dump.
+  - `system.crash.get` answers `{"present":false}`, or `{"present":true,"id":"<8 hex>","size":<bytes>,"fresh":<bool>}`
+    with the summary's `task`, `pc`, `cause` and `elf` (the firmware's ELF id) when it could be read. `fresh` is true
+    only on the boot that the crash caused. `last_crash` in `GET /api/status` (signed in) is unchanged (that boot only,
+    until cleared).
+  - `GET /api/system/coredump` (signed in) sends the stored dump (a raw partition image, not a plain ELF) as
+    `application/octet-stream`, named `zhac-coredump-<id>.bin`, in 4 KB pieces, never cached; 404 `{"error":"no_dump"}`
+    when none is stored. Attach it to a bug report, with the firmware version the web UI shows. With the `.elf` of the
+    same build: `esp-coredump info_corefile -t raw -c <file> zhac-wired-core.elf`. The hub does not list a backtrace
+    itself. The dump leaves the hub only through this route and is never logged.
+  - `system.crash.clear` erases the dump (the flash erase takes a few hundred milliseconds), forgets its summary and
+    drops a crash report the remote link has not had yet; with no dump stored it answers ok too, and a failed erase
+    answers an error and keeps the dump. The commands are WebSocket only and are not relayed from the remote link.
+  - The hub is now at 64 of 64 web server URI handlers: the next REST route needs `WS_SERVER_MAX_URI_HANDLERS` raised
+    in `zhac-components`. Host tests: `main/test/host` (`coredump_stream`, `log_cloud_core`).
+- **Update check for Zigbee devices**: the hub can look up a newer firmware for a device in its maker's public update
+  list (IKEA, LEDVANCE, SONOFF, Third Reality, Inovelli) and send it. Not tested on hardware yet.
+  - The hub contacts a list only when asked to check a device (LEDVANCE: one question about that device's model), and
+    downloads an image only when its transfer starts. Requests carry the fixed User-Agent `ZHAC-hub` and nothing about
+    the hub. SONOFF, Third Reality and Inovelli (production releases) are on; IKEA (documented as plain http only)
+    and LEDVANCE (download address not confirmed) stay off until the setting `ota_extra_feeds` is on.
+  - What a list says is not trusted: an index is read up to 64 KiB, an image up to 1 MiB, an entry whose address is
+    not https on that maker's own host (IKEA's http is read as https on its host) or whose image type, size or version
+    does not fit is skipped, and a redirect is not followed. A download ends at its time budget (30 s for a list, 180 s
+    for an image) even when the server keeps sending a trickle of bytes. Before anything is sent to the device, the
+    image's OTA header must carry the manufacturer, image type and version the list named, and the list's SHA-256
+    when it gives one; a LEDVANCE entry without a checksum is refused. A device only moves to a newer version; one on
+    the listed version or above is left alone.
+  - The version a device runs comes from its own Query Next Image, which the hub now records for every device. The
+    update itself is the same as an uploaded file (one at a time); the REST upload is unchanged. Host tests:
+    `main/test/host` (`ota_feed_core`), `test/host/device_ota`.
+- **Update policy per device**: a device can be set to update by itself inside a time window (default: manual). Not
+  tested on hardware yet.
+  - The policy is three device options, saved with the device's others and restored at boot: `ota_policy` (`manual` or
+    `auto`), and for `auto` the window as `ota_start` and `ota_end`, whole minutes after midnight in the hub's time
+    zone (0 to 1440, different; `ota_start` after `ota_end` crosses midnight, 0 to 1440 is always). The three travel
+    together; a call with an unknown policy, half a window, equal ends or a minute past 1440 is refused and changes
+    nothing. The stored record can now reach 197 bytes (the limit moved from 192 to 256).
+  - Once a minute the hub looks at the devices set to `auto`. Only inside its window, with the hub's clock set, and
+    for a device that is not offline, it looks the device up in its maker's list (at most every 6 hours) and, when a
+    newer version is found, starts the update. Nothing starts or is looked up outside the window or before the clock
+    is set. One device at a time: an update starts only when no other update is downloading, waiting or sending.
+  - A transfer that is sending runs to its end, whatever the clock says. One waiting for the device when the window
+    closes is ended (`window_closed`), and one the device never asked for within 30 minutes is ended too
+    (`not_asked`), so a sleeping device does not hold the hub. A download still running when the window closes is
+    marked ended at once; the hub reads the file to its end, then drops it without telling the device. An automatic
+    start whose download ends after the window closed does the same (`window_closed`, no failed try counted). After a
+    failed automatic start the same version waits 6 hours; three failures stop that version until a newer one
+    is found or the policy is saved again.
+  - One update at a time now covers the download too: from the first byte of a download from a maker's list the
+    update shows as `fetching`, and an upload, a second start or the scheduler is refused until it ends (a start
+    answers `too_many`). A device that reports a finished update is not offered the same image again, even if it
+    does not ask for hours. Host tests: `main/test/host` (`ota_policy_core`), `test/host/device_ota`,
+    `test/host/options_transition`.
+- **Update check and policy in the web UI's API** (WebSocket only; web UI: the device page's Firmware update card). Not
+  tested on hardware yet.
+  - `device.get` of a Zigbee device carries `ota`: what the device runs (`current`, from its own request for an update;
+    `null` until it has asked), an update its maker's list offered (`available`, with the list's name), the last check
+    (`check`: `state`, and why it failed) and the policy (`manual`, or `auto` with `start` and `end` as `HH:MM`).
+  - `device.ota.get {ieee}` answers that object and the hub's one update (`session`: downloading, waiting, sending, done,
+    failed). `device.ota.check {ieee}` and `device.ota.start {ieee}` answer ok when the job is queued, or why not:
+    `no_source`, `busy`, `clock_not_set`, `hub_busy`, `radio_down`, and for start `no_update` and `too_many` (one update
+    at a time). A check can end `failed` with `no_identity`, `index_too_large`, `index_bad` or `unreachable`.
+    `device.ota.policy.set {ieee, policy, start?, end?}` takes the window as `HH:MM` text and answers `bad_policy` or
+    `bad_window`.
+  - Only the hub's own page can use them. The remote link relays none of the four commands, and `device.options.set` and
+    `settings.set` from the remote link are answered `local_only` when they carry the update policy (`ota_policy`,
+    `ota_start`, `ota_end`, even as `null`) or `ota_extra_feeds`. `device.get` itself, with its `ota` object, can be read
+    over the remote link.
+  - `ota` also carries `update_start` (`queued`, `reason`): `device.ota.start` answers ok once the update worker has the
+    job, and the worker can still refuse it (`no_update`, `too_many`, `busy`, `unknown_device`, `radio_down`) or the
+    download can fail; that reason is now sent, so the page shows it. A policy key sent as `null` is refused
+    (`bad_policy` / `bad_window`) instead of being stored: it used to make the device's stored options unreadable at the
+    next boot.
+  - New setting `ota_extra_feeds` (`settings.set`, and in the signed-in `status`): off by default; on, IKEA's (plain
+    http) and LEDVANCE's update lists can be asked too.
+  - `api/api.json` lists the four commands (81 WebSocket commands); there is no new REST route (still 64 of 64).
+    Host tests: `main/test/host` (`ota_json`, `ota_policy_core`), `test/host/device_ota_ws`, `test/host/device_get`,
+    `test/host/switch`.
+
+### Changed
+
+- **ESP32-S31: the radio's frame-pending table now holds all 32 children.** The radio answers a sleepy child's data
+  request "frame pending" only for children in this table, which the Zigbee stack fills while a frame is queued for the
+  child. It held 20 entries (ESP-IDF's default) while the hub allows 32 children; with more than 20 sleepy children
+  waiting for a frame at once, the stack would give up on the table and answer every request "pending", so each sleepy
+  child stayed awake until its poll timed out (nothing was lost, but batteries drained faster). The table is now 32
+  (`CONFIG_IEEE802154_PENDING_TABLE_SIZE`, 328 bytes of RAM instead of 206), the build stops if it is ever smaller than
+  the child limit, and `tools/check_resolved_config.sh` checks it. A local `build.s31/sdkconfig` made before this change
+  keeps 20 (or the file a build's `-D SDKCONFIG=` names): delete it, then run `. tools/s31-env.sh` and
+  `idf.py -B build.s31 --preview set-target esp32s31`, which writes it again from the defaults files. On the ESP32-P4
+  board the table is part of the ESP32-C6 radio image (`ot_rcp`), whose table was also 20 (ESP-IDF's default) and
+  now has room for 32 as well; it takes effect when the C6 is flashed with a new radio image. Not tested on hardware
+  yet.
+- **New page, `docs/FLASH_WRITES.md`:** what the hub writes to flash while Zigbee traffic runs, how often, and what keeps
+  it down. No write behaviour changed.
 
 ### Fixed
 

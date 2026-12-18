@@ -97,6 +97,14 @@ bool esp_zb_coordinator_join_group(uint16_t group_id);
 // 2026-11-18 B5). false = not sent; the caller sends to each member instead.
 bool esp_zb_groupcast_onoff(uint16_t group_id, uint8_t cmd);
 
+// Install codes (R7): hand the trust centre the install code of the device with this IEEE, before it joins. `code` is
+// the key with its CRC as printed (zb_install_code.h parses and checks it): len 8, 10, 14 or 18. false = the stack is not
+// running, the length is wrong or the stack refused it (its error is logged; the code never is); busy = the stack's
+// lock was not free in time, so trying again may work.
+// Whether the stack keeps the code across a restart is not confirmed: add it shortly before the pairing.
+enum class InstallCodeAdd : uint8_t { OK, BUSY, FAILED };
+InstallCodeAdd esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_t len);
+
 // A device that sleeps between polls (a direct child's rx_on_when_idle, else a
 // battery power source). It misses broadcasts, groupcasts included.
 bool esp_zb_is_sleepy(uint64_t ieee);

@@ -16,3 +16,11 @@ CONFIG_OPENTHREAD_UART_RX_PIN=21
 
 # A dedicated radio: no Wi-Fi on this C6 to coexist with.
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
+
+# Frame-pending table of the radio driver (ESP-IDF default 20). OpenThread's
+# radio port (IDF v6.0 components/openthread/src/port/esp_openthread_radio.c,
+# otPlatRadioAddSrcMatch*Entry) discards the error esp_ieee802154_add_pending_addr
+# returns when the table is full, so with more than 20 children holding queued
+# frames the extra ones are told "no frame pending" and can miss the frame.
+# 32 matches the hub's child limit (CONFIG_ZHAC_ZB_MAX_CHILDREN).
+CONFIG_IEEE802154_PENDING_TABLE_SIZE=32

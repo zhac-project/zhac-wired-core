@@ -21,9 +21,15 @@
 #include "zhc_adapter.h"
 #include "zigbee_diagnostics.h"   // support_fields: the device's log of unhandled frames
 #include "zigbee_pool.h"
+#include "esp_zb_linkstat.h"   // link_fields: the hub's link statistics (R8)
+#include "link_settings.h"     // ... and the weak array
+#include "esp_timer.h"         // ota_fields: the uptime (R10)
+#include "ota_feed.h"          // OtaInfo, ota_info_get: the update table (R10; harness.cpp fakes the call)
+#include "ota_json.h"          // the `ota` object
 
 [[maybe_unused]] static const char* TAG = "ws_bridge";
 void ws_server_reply(int fd, const char* buf, size_t len);   // harness.cpp: every frame sent
+devota::Session device_ota_session();                        // device_ota.h without its httpd include; harness.cpp (R10)
 static uint64_t parse_ieee(const char* s);
 
 // on_zcl_attr's neighbours (the attr.changed push, C10 fix round 2): every push is handed to the harness.

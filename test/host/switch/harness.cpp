@@ -10,6 +10,7 @@
 #include "sys_state.h"
 #include "log_cloud.h"
 #include "remote_allow.h"   // the real zhac-components one: the keys the relay keeps local
+#include "esp_zb_linkstat.h"   // zblink::Thresholds, and the declaration of the statistics hook below (R8)
 
 #include <map>
 #include <string>
@@ -54,6 +55,7 @@ static std::map<std::string, uint8_t> g_flash;   // durable "namespace/key" -> u
 static std::map<std::string, std::string> g_flash_str;   // durable strings, set by the cases (nvs_set_str stores none)
 static int g_opens_rw = 0;                       // read-write opens (a settings write starts with one)
 static int g_flash_writes = 0;                   // commits that changed a durable value
+static int g_commits = 0;                        // commits that went through
 struct Handle { std::string ns; std::map<std::string, uint8_t> pending; };
 static std::map<nvs_handle_t, Handle> g_open;
 static nvs_handle_t g_next = 1;
@@ -78,6 +80,7 @@ esp_err_t nvs_set_u8(nvs_handle_t h, const char* key, uint8_t v) {
 }
 esp_err_t nvs_commit(nvs_handle_t h) {
     if (g_fail.commit != ESP_OK) return g_fail.commit;   // the pending write is lost with the handle
+    g_commits++;
     Handle& o = g_open.at(h);
     for (auto& kv : o.pending) {
         auto it = g_flash.find(kv.first);
@@ -121,6 +124,9 @@ static int  g_mqtt_applies = 0, g_ntp_sets = 0;
 bool mqtt_glue_check_settings(JsonDocument&) { return g_mqtt_valid; }
 bool mqtt_glue_apply_settings(JsonDocument&) { g_mqtt_applies++; return g_mqtt_saved; }
 bool ntp_cfg_set_server(const char*) { g_ntp_sets++; return true; }
+static bool g_extra_saves_ok = true, g_extra = false;   // R10: the update lists' setting and whether its save works
+static std::vector<bool> g_extra_calls;
+bool ota_feed_set_extra_sources(bool on) { g_extra_calls.push_back(on); if (!g_extra_saves_ok) return false; g_extra = on; return true; }
 bool ntp_cfg_server_ok(const char* host) { return !strchr(host, ' '); }   // the real one: zap_ntp_host_ok
 extern "C" void metrics_mqtt_publisher_start() {}
 void log_sinks_set_mqtt(bool, char) {}
@@ -129,6 +135,10 @@ bool log_sinks_get_mqtt_enabled() { return false; }
 bool log_sinks_get_ws_enabled() { return false; }
 char log_sinks_get_mqtt_level() { return 'I'; }
 char log_sinks_get_ws_level() { return 'I'; }
+
+// R8: the weak-link limits the settings push to the link statistics.
+static std::vector<zblink::Thresholds> g_linkstat_set;
+void esp_zb_linkstat_set_thresholds(const zblink::Thresholds& t) { g_linkstat_set.push_back(t); }
 
 // ---- the cases -------------------------------------------------------------------------------------------
 static const char* kKey = "sys_cfg/remote_scripts";
@@ -598,6 +608,109 @@ int main() {
         g_mqtt_saved = true;
         ck("all good: OK", apply("{\"mqtt_root_topic\":\"home\",\"timezone\":\"EET-2\"}") && g_mqtt_applies == 2 &&
            (sys_get_timezone(tz, sizeof(tz)), !strcmp(tz, "EET-2")));
+    }
+
+    {   // R8: `link_thresholds`: checked with everything else before anything applies, merged into the current limits,
+        // saved as five u8 keys (rssi as its magnitude, 0 = off), applied at once even when the save fails.
+        auto ck = [](const char* name, bool ok) {
+            printf("%-44s %s\n", name, ok ? "ok" : "MISMATCH");
+            if (!ok) g_mismatches++;
+        };
+        auto nv = [](const char* k) { auto it = g_flash.find(std::string("sys_cfg/") + k); return it == g_flash.end() ? -1 : (int)it->second; };
+        const zblink::Thresholds def;
+        printf("\nlink_thresholds\n");
+
+        world(-1);
+        g_linkstat_set.clear();
+        ck("missing keys = the defaults", sys_link_thresholds() == def);
+        ck("no key in the request: nothing written, nothing pushed",
+           apply("{\"metrics_enabled\":false}") && g_flash.count("sys_cfg/link_lqi") == 0 && g_linkstat_set.empty());
+        g_opens_rw = 0;
+        ck("null counts as absent", apply("{\"link_thresholds\":null}") && g_linkstat_set.empty() && g_opens_rw == 0);
+
+        ck("a subset: saved, applied, pushed to the statistics",
+           apply("{\"link_thresholds\":{\"lqi\":70}}") && sys_link_thresholds().lqi == 70 && sys_link_thresholds().rssi == -85 &&
+           g_linkstat_set.size() == 1 && g_linkstat_set.back() == sys_link_thresholds());
+        ck("  the five keys in NVS, rssi as its magnitude",
+           nv("link_lqi") == 70 && nv("link_rssi") == 85 && nv("link_routes") == 12 && nv("link_fail") == 20 && nv("link_rejoin") == 3);
+        ck("a second subset keeps the first",
+           apply("{\"link_thresholds\":{\"rejoins\":5,\"fail_pct\":0}}") && sys_link_thresholds().lqi == 70 &&
+           sys_link_thresholds().rejoins == 5 && sys_link_thresholds().fail_pct == 0 && g_linkstat_set.size() == 2);
+        sys_state_init();   // reboot over the same flash
+        ck("  and a reboot loads them", sys_link_thresholds().lqi == 70 && sys_link_thresholds().rejoins == 5 &&
+           sys_link_thresholds().fail_pct == 0 && sys_link_thresholds().rssi == -85 && sys_link_thresholds().route_changes == 12);
+        ck("rssi 0 (off) is saved as 0 and loads as off, not as the default",
+           apply("{\"link_thresholds\":{\"rssi\":0}}") && nv("link_rssi") == 0 && (sys_state_init(), sys_link_thresholds().rssi == 0));
+        ck("rssi -100 is saved as 100 and loads back",
+           apply("{\"link_thresholds\":{\"rssi\":-100}}") && nv("link_rssi") == 100 && (sys_state_init(), sys_link_thresholds().rssi == -100));
+
+        g_opens_rw = g_commits = 0;
+        ck("one save is one handle and one commit, not five",
+           apply("{\"link_thresholds\":{\"lqi\":71}}") && g_opens_rw == 1 && g_commits == 1 && nv("link_lqi") == 71);
+
+        // Refused before anything applies.
+        for (const char* bad : {"{\"link_thresholds\":{\"lqi\":256}}", "{\"link_thresholds\":{\"rssi\":-111}}",
+                                "{\"link_thresholds\":{\"lqi\":80.5}}", "{\"link_thresholds\":{\"colour\":1}}",
+                                "{\"link_thresholds\":5}", "{\"link_thresholds\":[1]}", "{\"link_thresholds\":\"lqi\"}",
+                                "{\"link_thresholds\":{\"lqi\":70,\"fail_pct\":101}}"}) {
+            world(-1);
+            g_linkstat_set.clear();
+            g_mqtt_applies = 0;
+            const bool r = apply((std::string("{\"metrics_enabled\":true,\"mqtt_root_topic\":\"home\",") + (bad + 1)).c_str());
+            ck(bad, !r && sys_link_thresholds() == def && !sys_metrics_enabled() && g_mqtt_applies == 0 &&
+                    g_linkstat_set.empty() && g_flash.count("sys_cfg/link_lqi") == 0 && g_flash_writes == 0);
+        }
+
+        // A save that fails: the limits are not security, so they apply at once, the page is told, and a reboot forgets them.
+        for (const Fail& f : {f_open, f_set, f_commit}) {
+            world(-1);
+            g_linkstat_set.clear();
+            g_fail = f;
+            const bool r = apply("{\"link_thresholds\":{\"lqi\":70}}");
+            g_fail = none;
+            const bool applied = sys_link_thresholds().lqi == 70 && g_linkstat_set.size() == 1 && g_linkstat_set.back().lqi == 70;
+            const bool logged_err = logged("weak-link limits");
+            sys_state_init();
+            ck("save FAILS: bad settings, but applied at once", !r && applied && logged_err && sys_link_thresholds() == def);
+        }
+
+        // NVS holds a value no firmware writes: that limit keeps its default, the others load.
+        world(-1);
+        g_flash["sys_cfg/link_lqi"] = 200;
+        g_flash["sys_cfg/link_rssi"] = 200;    // -200 dBm: out of range
+        g_flash["sys_cfg/link_routes"] = 100;
+        g_flash["sys_cfg/link_fail"] = 101;
+        g_flash["sys_cfg/link_rejoin"] = 4;
+        sys_state_init();
+        ck("out-of-range NVS values: default for those, the rest loads",
+           sys_link_thresholds().lqi == 200 && sys_link_thresholds().rssi == -85 && sys_link_thresholds().route_changes == 12 &&
+           sys_link_thresholds().fail_pct == 20 && sys_link_thresholds().rejoins == 4);
+    }
+
+    // "Also look for IKEA and LEDVANCE updates" (R10): a JSON true or false is saved and reported; any other value, or none, leaves it.
+    {
+        auto ck = [&](const char* name, bool ok) {
+            printf("%-44s | %s\n", name, ok ? "ok" : "MISMATCH");
+            if (!ok) g_mismatches++;
+        };
+        printf("\nota_extra_feeds\n");
+        world(-1);
+        g_extra = false;
+        g_extra_calls.clear();
+        g_extra_saves_ok = true;
+        bool r = apply("{\"ota_extra_feeds\":true}");
+        ck("true is saved and applied", r && g_extra && g_extra_calls.size() == 1 && g_extra_calls[0]);
+        r = apply("{\"ota_extra_feeds\":false}");
+        ck("false is saved and applied", r && !g_extra && g_extra_calls.size() == 2 && !g_extra_calls[1]);
+        g_extra_calls.clear();
+        for (const char* other : {"{}", "{\"ota_extra_feeds\":null}", "{\"ota_extra_feeds\":\"true\"}", "{\"ota_extra_feeds\":1}"}) {
+            r = apply(other);
+            ck(other, r && g_extra_calls.empty());
+        }
+        g_extra_saves_ok = false;
+        r = apply("{\"ota_extra_feeds\":true}");
+        ck("a failed save answers bad settings, nothing changes", !r && !g_extra && g_extra_calls.size() == 1);
+        g_extra_saves_ok = true;
     }
 
     printf("\n%s (%d mismatch%s)\n", g_mismatches ? "FAILED" : "ALL OK", g_mismatches, g_mismatches == 1 ? "" : "es");

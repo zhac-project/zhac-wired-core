@@ -4,7 +4,8 @@
 #
 # Host check of main/auth.cpp: turning sign-in on signs out sockets that were let in while it was off
 # (review F02), wrong WebSocket tokens lock out only the peer that sent them (F31), and the sign-in
-# routes' JSON rule, lockouts and console token (review 2026-10-24 HS-05, HS-06, HS-07).
+# routes' JSON rule, lockouts and console token (review 2026-10-24 HS-05, HS-06, HS-07), and the link-button
+# pairing routes (R7).
 #   sh run.sh        build and run; exit code = number of mismatches
 # auth.cpp, auth.h and req_filter.h are copied verbatim from main/; only their neighbours are stubs (stubs.h,
 # harness.cpp). Needs the sibling zhac-components checkout (ArduinoJson), g++ and PATH=/usr/bin first.
@@ -15,10 +16,10 @@ AJ=$(cd "$H/../../../../zhac-components/components/arduinojson/src" && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-auth.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 
-cp "$R/auth.cpp" "$R/auth.h" "$R/req_filter.h" "$R/sec_headers.h" "$H/stubs.h" "$H/harness.cpp" "$W/"
+cp "$R/auth.cpp" "$R/auth.h" "$R/pair_core.h" "$R/req_filter.h" "$R/sec_headers.h" "$H/stubs.h" "$H/harness.cpp" "$W/"
 mkdir -p "$W/lwip" "$W/freertos" "$W/psa" "$W/soc"
 for h in esp_http_server.h esp_log.h esp_random.h esp_timer.h net_discovery.h nvs.h sdkconfig.h ws_server.h \
-         zap_setup_window.h lwip/sockets.h freertos/FreeRTOS.h freertos/semphr.h psa/crypto.h \
+         zap_setup_window.h pair_button.h lwip/sockets.h freertos/FreeRTOS.h freertos/semphr.h psa/crypto.h \
          bootloader_random.h soc/soc_caps.h; do
     echo '#include "stubs.h"' > "$W/$h"
 done

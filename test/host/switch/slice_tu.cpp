@@ -8,6 +8,8 @@
 #include "log_cloud.h"   // logcloud::*, log_cloud_on_setting()
 #include "ws_bridge.h"   // the real declaration of ws_push_hub_caps()
 #include "remote_allow.h"
+#include "esp_zb_linkstat.h"   // esp_zb_linkstat_set_thresholds (R8)
+#include "link_settings.h"      // apply_link_thresholds
 static const char* TAG = "api_system";
 #include "system_apply_settings.inc"
 #include "remote_hooks.inc"

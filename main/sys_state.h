@@ -8,11 +8,14 @@
 //
 // NVS: namespace "sys_cfg"  keys: metrics_en (u8), ap_disabled (u8), timezone (str),
 //                                 metrics_mqtt (u8), metrics_mqtt_s (u8), remote_scripts (u8),
-//                                 log_cloud (u8), remote_level (u8), remote_alarm (u8)
+//                                 log_cloud (u8), remote_level (u8), remote_alarm (u8),
+//                                 link_lqi, link_rssi (the magnitude, 0 = off), link_routes, link_fail, link_rejoin (u8)
 //      namespace "zhac_auth" keys: enabled (u8), token (str, 33 incl NUL)
 #pragma once
 #include <cstddef>
 #include <cstdint>
+
+namespace zblink { struct Thresholds; }   // zb_link_stats.h: whoever calls the weak-link functions below includes it
 
 // Load flags + token from NVS and apply auth to ws_server. Call once at boot
 // after nvs_flash_init.
@@ -93,6 +96,14 @@ uint8_t sys_log_cloud();
 // Saves to NVS first; RAM takes the new level only once it is saved. A failed save refuses and leaves the
 // running level unchanged (spec §4.1). false = the save failed (or the level is not 0..3).
 bool sys_set_log_cloud(uint8_t level);
+
+// The weak-link limits (R8): when a device's link counts as weak. NVS sys_cfg/link_lqi, link_rssi (stored as -rssi, 0 =
+// off), link_routes, link_fail, link_rejoin; a missing or impossible value keeps its default (zblink::Thresholds).
+// Any task. Not security, so RAM takes the new limits at once even when the save fails; false = a save failed (the
+// caller tells the user, and a reboot brings the saved limits back). The caller pushes them on to the link statistics
+// (esp_zb_linkstat_set_thresholds).
+zblink::Thresholds sys_link_thresholds();
+bool sys_set_link_thresholds(const zblink::Thresholds& t);
 
 // Copy the current API token into out (33 bytes incl NUL). Returns length.
 size_t sys_get_api_token(char* out, size_t cap);

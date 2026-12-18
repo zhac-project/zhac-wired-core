@@ -60,7 +60,8 @@ inline bool parse_query(const uint8_t* z, size_t n, Query* q) {
     return true;
 }
 
-enum class State : uint8_t { Idle, Waiting, Sending, Done, Failed, Cancelled };
+// Fetching: the hub is downloading the image from a vendor's list (R10); nothing is loaded in the stack yet.
+enum class State : uint8_t { Idle, Waiting, Sending, Done, Failed, Cancelled, Fetching };
 
 // Sending with no block request for this long: the device lost power or range, or gave up without an Upgrade End.
 // z2m gives up after 150 s; this waits longer, since a false end costs the user the whole download again.
@@ -80,11 +81,16 @@ struct Session {
     const char* reason = "";    // same_version, device_newer, device_status, device_silent, or what fail() was given
 };
 
-inline bool active(const Session& s) { return s.state == State::Waiting || s.state == State::Sending; }
+// The one transfer the hub runs: a download in progress, an image waiting for the device, or one being sent. While
+// active() nothing else begins (begin and reserve answer no), so a download, an upload and the scheduler cannot race.
+inline bool active(const Session& s) { return s.state == State::Fetching || s.state == State::Waiting || s.state == State::Sending; }
+
+// The image is loaded in the stack (Waiting, Sending); a download in progress has none to serve.
+inline bool loaded(const Session& s) { return s.state == State::Waiting || s.state == State::Sending; }
 
 // Image blocks and the Upgrade End are answered for the target of a running update only; any other device that asks
 // for blocks of this image without having been served (a resumed download) is turned away.
-inline bool serves(const Session& s, uint64_t ieee) { return active(s) && ieee == s.ieee; }
+inline bool serves(const Session& s, uint64_t ieee) { return loaded(s) && ieee == s.ieee; }
 
 inline bool begin(Session& s, uint64_t ieee, const Header& h, uint32_t now) {
     if (active(s)) return false;
@@ -94,6 +100,41 @@ inline bool begin(Session& s, uint64_t ieee, const Header& h, uint32_t now) {
     s.h = h;
     s.since = now;
     return true;
+}
+
+// A download from a vendor's list takes the engine before it fetches a byte (`hint`: what the list says the image is,
+// shown while it downloads), and the finished image becomes the update with attach(). Busy while any transfer is
+// active; the old session's leftovers (query, reason) are dropped.
+enum class Reserve : uint8_t { Ok, Busy };
+
+inline Reserve reserve(Session& s, uint64_t ieee, const Header& hint, uint32_t now) {
+    if (active(s)) return Reserve::Busy;
+    s = Session{};
+    s.state = State::Fetching;
+    s.ieee = ieee;
+    s.h = hint;
+    s.since = now;
+    return Reserve::Ok;
+}
+
+inline bool reserved_for(const Session& s, uint64_t ieee) { return s.state == State::Fetching && s.ieee == ieee; }
+
+// The download finished and passed its checks: the reservation becomes the update, waiting for the device. False when
+// the reservation is gone (cancelled, the device left): the caller drops the image.
+inline bool attach(Session& s, uint64_t ieee, const Header& h, uint32_t now) {
+    if (!reserved_for(s, ieee)) return false;
+    s.h = h;
+    s.state = State::Waiting;
+    s.offset = 0;
+    s.since = now;
+    return true;
+}
+
+// The download did not end in an update: free the engine and say why. Only while it still is this device's download.
+inline void release(Session& s, uint64_t ieee, const char* reason) {
+    if (!reserved_for(s, ieee)) return;
+    s.state = State::Failed;
+    s.reason = reason;
 }
 
 // False once the device asked for another manufacturer or image type: the stack will never offer it this file.
@@ -122,9 +163,9 @@ inline void on_query(Session& s, uint64_t ieee, const Query& q) {
 
 // The stack found the image for a device's query: serve it only to the target, and only when it runs an older version.
 inline bool on_start(Session& s, uint64_t ieee, const Query& q, uint32_t now) {
-    if (!active(s) || ieee != s.ieee) return false;
+    if (!loaded(s) || ieee != s.ieee) return false;
     on_query(s, ieee, q);
-    if (!active(s)) return false;   // on_query ended it: same or newer version
+    if (!loaded(s)) return false;   // on_query ended it: same or newer version
     s.state = State::Sending;
     s.offset = 0;
     s.last = now;
@@ -186,6 +227,7 @@ inline const char* state_name(State st) {
         case State::Done: return "done";
         case State::Failed: return "failed";
         case State::Cancelled: return "cancelled";
+        case State::Fetching: return "fetching";
         default: return "idle";
     }
 }

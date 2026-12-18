@@ -151,6 +151,23 @@ struct CrashUse {
 };
 CrashUse crash_use(Reset reason, uint32_t dump_id, uint32_t reported_id);
 
+// The stored core dump as the web UI sees it (WS system.crash.get, status.last_crash). A dump stays in flash until the
+// next crash replaces it or the user clears it, so its summary is kept for as long as it is there (R9).
+struct CrashInfo {
+    bool     present;     // a dump is stored
+    bool     fresh;       // it caused this boot's reset (crash_use().show); false = an older crash
+    uint32_t id;          // its SHA-256's first 4 bytes, never 0 when present
+    size_t   size;        // bytes of the image in flash
+    char     json[200];   // crash_json() of its summary, or "" when the summary could not be read
+};
+
+// A dump found at boot is always kept, whatever ended this boot and whatever the cloud has had; no dump (id 0) is not.
+inline bool crash_keep(uint32_t dump_id) { return dump_id != 0; }
+
+// {"present":false}, or {"present":true,"id":"<8 hex>","size":n,"fresh":b} with the summary's fields (task, pc,
+// cause, elf) when it has them. NUL-terminated. 0 (and "") when it does not fit.
+size_t crash_get_json(char* out, size_t cap, const CrashInfo& c);
+
 const char* riscv_cause_name(uint32_t mcause);   // "load access fault", …; "interrupt"; "unknown cause"
 
 // {"task":"…","pc":"0x…","cause":"…","elf":"…"}, NUL-terminated. 0 (and "") when it does not fit.

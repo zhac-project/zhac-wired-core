@@ -57,6 +57,7 @@
 #include "api_scripts.h"
 #include "api_status.h"
 #include "device_ota.h"
+#include "ota_feed.h"
 #include "api_system.h"
 #include "device_backend.h"
 #include "device_options.h"
@@ -304,6 +305,8 @@ extern "C" void app_main() {
     zigbee_pool_unlock();
     if (shadow_n) ESP_LOGI(TAG, "shadow: restored %u device(s) from NVS", shadow_n);
 
+    // The update check's table first (R10): the options restore below hands it each device's OTA policy.
+    ota_feed_init();
     // Re-apply persisted per-device options now that device_shadow and the
     // device pool are up. A no-op while the pool is empty.
     device_options_restore_all();
@@ -395,7 +398,7 @@ extern "C" void app_main() {
     httpd_handle_t hd = ws_server_get_handle();
     if (hd) {
         api_status_register(hd);
-        auth_register(hd);   // /api/auth/login|setup (public), /api/auth/password
+        auth_register(hd);   // /api/auth/login|setup|pair (public), /api/auth/password
         api_devices_register(hd);
         api_net_register(hd);      // replaces mono's api_wifi_register
         api_rules_register(hd);

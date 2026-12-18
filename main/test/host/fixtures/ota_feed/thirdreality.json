@@ -1,0 +1,5 @@
+{"versions":[
+  {"modelId":"TR-TEST","url":"https://tr-zha.s3.amazonaws.com/test/a.ota","fileVersion":50,"imageType":13,"manufacturerId":5127,"version":"0.0.50","max_current_file_version":40},
+  {"modelId":"TR-TEST","url":"https://tr-zha.s3.amazonaws.com/test/b.ota","fileVersion":60,"imageType":13,"manufacturerId":5127,"version":"0.0.60","min_current_file_version":41},
+  {"modelId":"TR-ZERO","url":"https://tr-zha.s3.amazonaws.com/test/c.ota","fileVersion":70,"imageType":0,"manufacturerId":5127,"version":"0.0.70"}
+]}

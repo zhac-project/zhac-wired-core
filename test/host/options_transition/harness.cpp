@@ -17,6 +17,7 @@
 #include "device_options.h"
 #include "device_options_key.h"
 #include "device_shadow.h"
+#include "ota_feed.h"
 #include "transition_arg.h"
 #include "zap_store.h"
 #include "zigbee_pool.h"
@@ -34,6 +35,15 @@ bool device_shadow_set_debounce_ms(uint64_t i, uint32_t ms) { g_shadow[i].deboun
 bool device_shadow_set_throttle_ms(uint64_t i, uint32_t ms) { g_shadow[i].throttle = ms; return true; }
 bool device_shadow_set_transition_ds(uint64_t i, uint16_t ds) { g_shadow[i].transition = ds; return true; }
 uint16_t device_shadow_get_transition_ds(uint64_t i) { return g_shadow.count(i) ? g_shadow[i].transition : 0xFFFF; }
+
+// The OTA policy table lives in ota_feed.cpp; here it is a map, and `g_policy_calls` counts what reached it.
+static std::map<uint64_t, otapol::Policy> g_policy;
+static int g_policy_calls = 0;
+bool ota_policy_apply(uint64_t ieee, const otapol::Policy& p) {
+    g_policy[ieee] = p;
+    g_policy_calls++;
+    return true;
+}
 
 static ZapDevice g_pool[2];
 void zigbee_pool_lock() {}
@@ -71,9 +81,12 @@ static void put_raw(uint64_t ieee, const char* json) {   // a record as some fir
 static void fresh() {   // a new boot with an empty store and shadow
     fake_nvs_clear();
     g_shadow.clear();
+    g_policy.clear();
+    g_policy_calls = 0;
 }
-static void reboot() {  // the shadow is RAM: gone; NVS stays
+static void reboot() {  // the shadow and the policy table are RAM: gone; NVS stays
     g_shadow.clear();
+    g_policy.clear();
     device_options_restore_all();
 }
 
@@ -221,6 +234,93 @@ static void options_old_blob_restores_unset() {
     // opts_valid ignores keys it does not know and its merge keeps them -- the text is plain JSON.
 }
 
+// The per-device OTA policy (R10): three options, kept in the same record and handed to ota_feed at boot and on save.
+static void options_ota_policy() {
+    std::printf("-- options_ota_policy\n");
+    const char* kAuto = "{\"ota_policy\":\"auto\",\"ota_start\":120,\"ota_end\":300}";
+    fresh();
+    expect("auto 02:00..05:00 is accepted", set(kLamp, kAuto));
+    expect("  the table has it", g_policy.count(kLamp) && g_policy[kLamp].automatic && g_policy[kLamp].start == 120 &&
+                                  g_policy[kLamp].end == 300);
+    expect("  stored with the others' format", stored(kLamp) == kAuto);
+    reboot();
+    expect("after a reboot the table has it again", g_policy.count(kLamp) && g_policy[kLamp].automatic &&
+                                                       g_policy[kLamp].start == 120 && g_policy[kLamp].end == 300);
+    expect("  and nothing else was invented", g_policy.size() == 1 && g_shadow[kLamp].occupancy == -1);
+
+    g_policy_calls = 0;
+    expect("another option in a later call leaves the policy alone", set(kLamp, "{\"throttle_ms\":50}") && g_policy_calls == 0 &&
+           g_policy[kLamp].automatic && stored(kLamp) == "{\"ota_policy\":\"auto\",\"ota_start\":120,\"ota_end\":300,\"throttle_ms\":50}");
+    expect("a window across midnight", set(kLamp, "{\"ota_policy\":\"auto\",\"ota_start\":1320,\"ota_end\":360}") &&
+           g_policy[kLamp].start == 1320 && g_policy[kLamp].end == 360 && g_shadow[kLamp].throttle == 50);
+    expect("0..1440 is always", set(kLamp, "{\"ota_policy\":\"auto\",\"ota_start\":0,\"ota_end\":1440}") &&
+           g_policy[kLamp].start == 0 && g_policy[kLamp].end == 1440);
+    expect("the other device has none", g_policy.count(kOther) == 0 && stored(kOther).empty());
+
+    // manual: the stored window goes with it
+    expect("manual is accepted", set(kLamp, "{\"ota_policy\":\"manual\"}") && !g_policy[kLamp].automatic);
+    expect("  stored as manual, the old window dropped", stored(kLamp) == "{\"ota_policy\":\"manual\",\"throttle_ms\":50}");
+    reboot();
+    expect("  and manual after a reboot", g_policy.count(kLamp) && !g_policy[kLamp].automatic);
+    expect("manual with a window sent along keeps no window",
+           set(kLamp, "{\"ota_policy\":\"manual\",\"ota_start\":10,\"ota_end\":20}") && !g_policy[kLamp].automatic &&
+           stored(kLamp).find("ota_start") == std::string::npos && stored(kLamp).find("ota_end") == std::string::npos);
+
+    // refused: nothing changes, not the table, the record or the other fields of the same call
+    set(kLamp, kAuto);
+    const std::string before = stored(kLamp);
+    g_policy_calls = 0;
+    for (const char* bad : {"{\"ota_policy\":\"auto\"}", "{\"ota_policy\":\"auto\",\"ota_start\":120}",
+                            "{\"ota_start\":10,\"ota_end\":20}", "{\"ota_start\":10}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":300,\"ota_end\":300}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":0,\"ota_end\":1441}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":-1,\"ota_end\":60}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":\"02:00\",\"ota_end\":\"05:00\"}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":1.5,\"ota_end\":60}",
+                            "{\"ota_policy\":\"sometimes\"}", "{\"ota_policy\":true}", "{\"ota_policy\":null}",
+                            "{\"ota_start\":null}", "{\"ota_end\":null}", "{\"throttle_ms\":500,\"ota_policy\":null}",
+                            "{\"ota_policy\":\"auto\",\"ota_start\":null,\"ota_end\":60}",
+                            "{\"throttle_ms\":500,\"ota_policy\":\"auto\"}"}) {
+        expect(bad, !set(kLamp, bad) && g_policy_calls == 0 && g_policy[kLamp].start == 120 && g_policy[kLamp].end == 300 &&
+                    g_shadow[kLamp].throttle == 50 && stored(kLamp) == before);
+    }
+    // a refused null left nothing in the record, so the boot restores the device whole (it used to store the null and then
+    // lose every option of the device at the next boot)
+    reboot();
+    expect("after refused nulls the record still restores", g_policy[kLamp].automatic && g_policy[kLamp].start == 120 &&
+                                                              g_policy[kLamp].end == 300 && g_shadow[kLamp].throttle == 50 &&
+                                                              stored(kLamp) == before);
+    expect("a device that is not paired is refused", !set(0x1122334455667788ull, kAuto) && g_policy.count(0x1122334455667788ull) == 0);
+
+    // the longest record: six options at their top and the three keys, under the 255 bytes the store keeps
+    fresh();
+    expect("all six options and the policy are stored", set(kLamp,
+           "{\"occupancy_timeout\":65535,\"no_occupancy_since\":65535,\"flood_protection\":3600000,"
+           "\"debounce_ms\":3600000,\"throttle_ms\":3600000,\"transition\":6553.4,"
+           "\"ota_policy\":\"auto\",\"ota_start\":1439,\"ota_end\":1440}"));
+    std::printf("      longest stored record: %zu bytes\n", stored(kLamp).size());
+    expect("  the whole record is there (under 255 bytes)", stored(kLamp).size() > 192 && stored(kLamp).size() < 255);
+    reboot();
+    expect("  and restored whole", g_shadow[kLamp].transition == 65534 && g_shadow[kLamp].throttle == 3600000 &&
+           g_policy[kLamp].automatic && g_policy[kLamp].start == 1439 && g_policy[kLamp].end == 1440);
+
+    // a record from before the policy existed, and one that is not valid, at boot
+    fresh();
+    put_raw(kLamp, "{\"occupancy_timeout\":65535,\"no_occupancy_since\":65535,\"flood_protection\":3600000,"
+                   "\"debounce_ms\":3600000,\"throttle_ms\":3600000}");
+    put_raw(kOther, "{\"debounce_ms\":5,\"ota_policy\":\"auto\"}");
+    device_options_restore_all();
+    expect("an old record restores with no policy call (manual is the default)", g_policy.count(kLamp) == 0 && g_shadow[kLamp].debounce == 3600000);
+    expect("a stored record whose policy is not valid is skipped whole, as for the other options",
+           g_policy.count(kOther) == 0 && g_shadow.count(kOther) == 0);
+
+    // a hard remove: the policy goes back to manual in the table
+    fresh();
+    set(kLamp, kAuto);
+    device_options_forget(kLamp);
+    expect("a hard remove releases the policy", g_policy.count(kLamp) && !g_policy[kLamp].automatic && stored(kLamp).empty());
+}
+
 int main() {
     g_pool[0].ieee_addr = kLamp;
     g_pool[1].ieee_addr = kOther;
@@ -228,6 +328,7 @@ int main() {
     options_transition_roundtrip();
     options_transition_null_unsets();
     options_old_blob_restores_unset();
+    options_ota_policy();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\ntransition options OK\n", g_fail);
     return g_fail;
 }

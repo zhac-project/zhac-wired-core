@@ -38,6 +38,7 @@
 
 #include "esp_zb_interview.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
+#include "esp_zb_linkstat.h"
 #include "esp_zb_lock.h"
 #include "esp_zb_admit.h"
 #include "esp_zb_forget_log.h"
@@ -670,6 +671,7 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
 bool pool_upsert(uint64_t ieee, uint16_t nwk) {
     zigbee_pool_lock();
     ZapDevice* d = pool_find_by_ieee(ieee);
+    bool created = false;
     if (!d) {
         d = pool_add();
         if (!d) {
@@ -684,12 +686,15 @@ bool pool_upsert(uint64_t ieee, uint16_t nwk) {
         d->interview_state = static_cast<uint8_t>(InterviewState::NONE);
         d->support_state   = static_cast<uint8_t>(SupportState::UNKNOWN);
         d->configure_state = static_cast<uint8_t>(ConfigureState::PENDING);
+        created = true;
     }
     const bool nwk_changed = (d->nwk_addr != nwk);
     d->nwk_addr  = nwk;
     if (const uint32_t t = esp_zigbee_backend_wall_clock_s()) d->last_seen = t;
     zigbee_pool_unlock();
     if (nwk_changed) zigbee_pool_mark_dirty();
+    // R8: a new pairing. The announces that follow during its interview are not rejoins (esp_zb_linkstat_rejoin).
+    if (created) esp_zb_linkstat_joined(ieee);
     return true;
 }
 
@@ -888,6 +893,10 @@ void zb_interview_on_announce(uint64_t ieee, uint16_t nwk) {
         // device back at once (a light switched back on at the wall), as
         // zigbee2mqtt counts it. The pool lock is released by now.
         zhac_adapter_heard(ieee);
+        // R8: rejoins in the last 24 hours, for the weak-link flags. After a Leave the entry is only soft-removed, so a
+        // re-pair arrives here: it is a new pairing (its first announces are not rejoins, its old counters are gone).
+        if (c.was_removed) esp_zb_linkstat_joined(ieee);
+        esp_zb_linkstat_rejoin(ieee);
         // Known device. A full re-interview is only warranted when we never
         // got its identity -- routers announce on every power cycle, and
         // re-running four ZDO round-trips per device across a mains outage

@@ -111,3 +111,56 @@ else()
     message(WARNING "Lua 5.5 not found at ${LUA_DIR}: lua_io_tests not built "
                     "(configure the firmware with IDF once, or pass -DLUA_DIR=<georgik__lua>)")
 endif()
+
+# Link-button pairing: the request window, the button hold and the one-time pickup (R7).
+add_executable(pair_core_tests test_pair_core.cpp)
+target_include_directories(pair_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME pair_core COMMAND pair_core_tests)
+
+# Find my hub: when hub.identify answers ok and when it gives a reason (R7).
+add_executable(hub_identify_core_tests test_hub_identify_core.cpp)
+target_include_directories(hub_identify_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME hub_identify_core COMMAND hub_identify_core_tests)
+
+# The LED's millisecond deadlines: two askers for the white blink, clear on expiry past the 24.8 day wrap (R7).
+add_executable(status_led_core_tests test_status_led_core.cpp)
+target_include_directories(status_led_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME status_led_core COMMAND status_led_core_tests)
+
+# Weak-link settings: `link_thresholds` merged all-or-nothing, and the JSON they and the flags are reported in (R8).
+add_executable(link_settings_tests test_link_settings.cpp)
+target_include_directories(link_settings_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../components/esp_zigbee_backend/include
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME link_settings COMMAND link_settings_tests)
+
+# The last-crash download: the chunk loop over the stored core dump, with an injected reader and writer (R9).
+add_executable(coredump_stream_tests test_coredump_stream.cpp)
+target_include_directories(coredump_stream_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_test(NAME coredump_stream COMMAND coredump_stream_tests)
+
+# Vendor update feeds: the per-format parsers over hand-written fixtures, the match rules, the image check, the
+# LEDVANCE URLs and the identity table (R10).
+add_executable(ota_feed_core_tests test_ota_feed_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../ota_feed_core.cpp)
+target_include_directories(ota_feed_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+target_compile_definitions(ota_feed_core_tests PRIVATE OTA_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ota_feed")
+add_test(NAME ota_feed_core COMMAND ota_feed_core_tests)
+
+# Per-device OTA policy: the window, the option keys, when an automatic start is due, the retry rules, when a waiting
+# transfer ends, and the table entry that holds a policy (R10).
+add_executable(ota_policy_core_tests test_ota_policy_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../ota_feed_core.cpp)
+target_include_directories(ota_policy_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME ota_policy_core COMMAND ota_policy_core_tests)
+
+# The `ota` object of device.get and the answer of device.ota.get: what the hub knows of a device's firmware, the
+# update a list offered, the last check, the policy and the engine's session (R10).
+add_executable(ota_json_tests test_ota_json.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../ota_feed_core.cpp)
+target_include_directories(ota_json_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME ota_json COMMAND ota_json_tests)

@@ -133,3 +133,17 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # leaves the cache on, and esp_flash_read / esp_flash_write copy a buffer
 # outside DRAM through an internal one outside the cache-off window anyway.
 CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y
+
+# ── 802.15.4 pending table ──────────────────────────────────────────────
+# The radio answers a sleepy child's data request with "frame pending" only for
+# children listed in this table (esp-zigbee-lib puts a child in it while a
+# frame is queued for it, IEEE802154_AUTO_PENDING_ENABLE). Short and extended
+# addresses each get this many slots: 10 B per slot plus a bit mask, static RAM
+# (206 B at IDF's default of 20, 328 B at 32). When the table is full the stack
+# turns source matching off, every data request is then answered "pending" and
+# each sleepy child stays awake until its poll times out: nothing is lost, but
+# battery life suffers. The IDF default of 20 is below CONFIG_ZHAC_ZB_MAX_CHILDREN
+# (32), so size it to that; esp_zigbee_backend.cpp stops the build if the table is
+# ever smaller than the child limit. An old local sdkconfig keeps 20: delete it
+# (tools/check_resolved_config.sh says so).
+CONFIG_IEEE802154_PENDING_TABLE_SIZE=32
