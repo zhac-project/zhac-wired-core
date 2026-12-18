@@ -34,6 +34,7 @@
 #include "zap_clock.h"
 #include "zap_common.h"
 #include "zap_tls.h"
+#include "zhc_adapter.h"
 #include "zigbee_pool.h"
 
 using namespace otafeed;
@@ -264,18 +265,9 @@ void run_check(uint64_t ieee) {
 
 // ── Start ─────────────────────────────────────────────────────────────────
 
-// Downloads the image found for the device and hands it to the engine (device_ota_start_image). nullptr: the update
-// began (the device was told). Else the reason code.
-// The engine has one session (C1): the pre-check below only saves a download that would be refused at the end.
-const char* start_update(uint64_t ieee) {
-    Cand c;
-    {
-        Lock l;
-        const Info* e = info_find(s_tab, kTableCap, ieee);
-        if (!e || !e->has_avail || !newer(e->avail, e->cur_ver)) return "no_update";
-        c = e->avail;
-    }
-    if (device_ota_busy()) return "busy";
+// Downloads the image `c` named for the device and hands it to the engine (device_ota_start_image). nullptr: the
+// update began (the device was told). Else the reason code. The engine's reservation is held by the caller.
+const char* download_and_begin(uint64_t ieee, const Cand& c) {
     Body b;
     uint8_t digest[32] = {};
     const Net n = http_get(c.url, false, kFeedImageMax, kImageBudgetUs, c.has_sha ? digest : nullptr, &b);
@@ -298,6 +290,22 @@ const char* start_update(uint64_t ieee) {
     return device_ota_start_image(ieee, b.p, b.n, &c);   // takes the image, whatever it answers
 }
 
+// One transfer at a time (the engine's single session): the download takes it before the first byte, so an upload, a
+// second start or the scheduler cannot begin meanwhile, and a failed download frees it with the reason.
+const char* start_update(uint64_t ieee) {
+    Cand c;
+    {
+        Lock l;
+        const Info* e = info_find(s_tab, kTableCap, ieee);
+        if (!e || !e->has_avail || !newer(e->avail, e->cur_ver)) return "no_update";
+        c = e->avail;
+    }
+    if (const char* busy = device_ota_reserve(ieee, c)) return busy;   // too_many: nothing was downloaded
+    const char* why = download_and_begin(ieee, c);
+    if (why) device_ota_release(ieee, why);   // no-op when the update began, or the user cancelled meanwhile
+    return why;
+}
+
 void run_start(uint64_t ieee) {
     const char* why = start_update(ieee);
     ESP_LOGI(TAG, "0x%016llX start: %s", (unsigned long long)ieee, why ? why : "began");
@@ -305,13 +313,133 @@ void run_start(uint64_t ieee) {
     if (Info* e = info_find(s_tab, kTableCap, ieee)) e->start_reason = why ? why : "";
 }
 
+// ── The scheduler ─────────────────────────────────────────────────────────
+
+// Once a minute, on the worker between jobs, for the devices with an automatic policy (otapol::auto_due): the first one
+// that is due gets a job through ota_feed_request (the same checks as a user's request), and the worker runs it next.
+// One transfer at a time, so one device at a time: while an automatic transfer runs, only checks are due for others.
+// The window gates starts (and every contact with a list); a transfer that is sending runs to its end.
+
+struct Auto { bool on; uint64_t ieee; uint32_t version; } s_auto;   // the transfer an automatic start began (worker only)
+
+// What a pass needs of one entry, copied under the lock.
+struct Row {
+    uint64_t ieee;
+    otapol::Policy pol;
+    uint32_t version;
+    bool have_identity, fresh_check, avail_newer, backoff_ok;
+};
+
+bool row_at(size_t i, uint32_t now_s, Row* r) {
+    Lock l;
+    const Info& e = s_tab[i];
+    if (!e.ieee || !e.has_policy || e.has_job) return false;
+    r->ieee = e.ieee;
+    r->pol = e.pol;
+    r->version = e.avail.version;
+    r->have_identity = ident_fresh(e, now_s);
+    r->fresh_check = e.checked_s != 0 && now_s - e.checked_s < otapol::kCheckMaxAge;
+    r->avail_newer = e.has_avail && newer(e.avail, e.cur_ver);
+    r->backoff_ok = !r->avail_newer || otapol::tries_ok(e.tries, now_s, e.avail.version);
+    return true;
+}
+
+bool device_online(uint64_t ieee) {
+    ZapDevice dev{};
+    return zigbee_pool_snapshot(ieee, &dev) && !zap_dev_is_removed(&dev) && !zhac_adapter_device_offline(ieee);
+}
+
+// No list for this device (or its list is off): not asked again before the next look is due.
+void mark_no_source(uint64_t ieee, uint32_t now_s) {
+    Lock l;
+    if (Info* e = info_find(s_tab, kTableCap, ieee)) {
+        e->check = Check::Failed;
+        e->reason = "no_source";
+        e->checked_s = now_s;
+        e->has_avail = false;
+    }
+}
+
+// The transfer an automatic start began: ends it when its window closed or the device never asked, and once it is over
+// counts it (a try that failed, or done). A refusal because the engine or the hub was busy is no failure of the device.
+void watch_auto(bool clock_set, uint16_t now_min, uint32_t now_s) {
+    if (!s_auto.on) return;
+    const devota::Session ses = device_ota_session();
+    otapol::Policy pol;
+    const char* start_reason = "";
+    {
+        Lock l;
+        if (const Info* e = info_find(s_tab, kTableCap, s_auto.ieee)) {
+            pol = e->pol;
+            start_reason = e->start_reason;
+        }
+    }
+    const bool mine = ses.ieee == s_auto.ieee;
+    if (mine && devota::active(ses)) {
+        const otapol::End end = otapol::end_waiting(ses.state, pol, clock_set, now_min, now_s - ses.since);
+        if (end != otapol::End::No) device_ota_end_waiting(s_auto.ieee, end == otapol::End::WindowClosed ? "window_closed" : "not_asked");
+        return;
+    }
+    s_auto.on = false;
+    // Done needs nothing: the device reported its version, so nothing is offered for it (ota_info_on_done).
+    const bool done = mine && ses.state == devota::State::Done;
+    const bool failed = !done && (start_reason[0] ? otapol::counts_as_failure(start_reason) : mine);   // else unknown
+    if (!failed) return;
+    Lock l;
+    if (Info* e = info_find(s_tab, kTableCap, s_auto.ieee)) otapol::tries_fail(e->tries, now_s, s_auto.version);
+}
+
+void policy_pass() {
+    time_t wall = time(nullptr);
+    bool clock_set = zap_clock_is_set(wall);
+    uint16_t now_min = 0;
+    struct tm lt{};
+    if (clock_set && localtime_r(&wall, &lt)) now_min = (uint16_t)(lt.tm_hour * 60 + lt.tm_min);   // the hub's time zone
+    else clock_set = false;
+    const uint32_t now_s = uptime_s();
+    watch_auto(clock_set, now_min, now_s);
+    if (!clock_set) return;   // no start, and no list is contacted, without the hub's own time
+    const bool cap_free = !device_ota_busy();
+    for (size_t i = 0; i < kTableCap; i++) {
+        Row r;
+        if (!row_at(i, now_s, &r)) continue;
+        otapol::AutoCtx c;
+        c.p = r.pol;
+        c.now_min = now_min;
+        c.clock_set = true;
+        c.online = device_online(r.ieee);
+        c.have_identity = r.have_identity;
+        c.avail_newer = r.avail_newer;
+        c.fresh_check = r.fresh_check;
+        c.cap_free = cap_free;
+        c.backoff_ok = r.backoff_ok;
+        const otapol::Due due = otapol::auto_due(c);
+        if (due == otapol::Due::No) continue;
+        const Job job = due == otapol::Due::Check ? Job::Check : Job::Start;
+        const char* why = ota_feed_request(job, r.ieee);
+        if (!why) {
+            if (job == Job::Start) s_auto = {true, r.ieee, r.version};
+            ESP_LOGI(TAG, "0x%016llX auto %s", (unsigned long long)r.ieee, job == Job::Start ? "start" : "check");
+            return;   // one job per pass
+        }
+        if (strcmp(why, "no_source") == 0 || strcmp(why, "no_update") == 0) {
+            mark_no_source(r.ieee, now_s);   // about this device only: go on with the next
+            continue;
+        }
+        return;   // busy, too_many, hub_busy, radio_down: the next pass tries again
+    }
+}
+
 // ── The worker ────────────────────────────────────────────────────────────
 
 void worker(void*) {
     bool logged = false;
     for (;;) {
-        // Woken by a request. The 60 s timeout is the scheduler's tick (the policy pass runs here).
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60 * 1000)) == 0) continue;
+        // Woken by a request. The 60 s timeout is the scheduler's tick (a pass may queue a job for itself: it is next).
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60 * 1000)) == 0) {
+            policy_pass();
+            continue;
+        }
         Pending p;
         {
             Lock l;
@@ -361,6 +489,12 @@ void ota_feed_init() {
     }
 }
 
+bool ota_policy_apply(uint64_t ieee, const otapol::Policy& p) {
+    if (!s_tab) return !p.automatic;   // not up: manual is the default and needs no entry
+    Lock l;
+    return info_set_policy(s_tab, kTableCap, ieee, p);
+}
+
 bool ota_info_get(uint64_t ieee, OtaInfo* out) {
     if (!s_tab || !out) return false;
     return snapshot(ieee, out);
@@ -372,19 +506,25 @@ void ota_info_on_query(uint64_t ieee, const devota::Query& q) {
     info_on_query(s_tab, kTableCap, ieee, q, uptime_s());
 }
 
+void ota_info_on_done(uint64_t ieee, const devota::Header& h) {
+    if (!s_tab) return;
+    Lock l;
+    info_on_done(s_tab, kTableCap, ieee, h.manuf, h.image_type, h.file_version);
+}
+
 const char* ota_feed_request(Job job, uint64_t ieee) {
     if (!s_task) return "no_source";
     ZapDevice dev{};
     if (!ieee || !zigbee_pool_snapshot(ieee, &dev) || zap_dev_is_removed(&dev)) return "no_source";
     if (!zap_clock_is_set(time(nullptr))) return "clock_not_set";   // TLS dates cannot be judged without a clock
     if (!esp_zigbee_backend_network_up()) return "radio_down";
-    if (job == Job::Start && device_ota_busy()) return "busy";
+    if (job == Job::Start && device_ota_busy()) return "too_many";   // a transfer runs, or one is downloading
     Lock l;
     const Info* known = info_find(s_tab, kTableCap, ieee);
     const Feed* f = feed_for(known && known->ident ? known->manuf : dev.manufacturer_code);
     if (!f || !feed_enabled(*f, s_extra.load())) return "no_source";
     if (job == Job::Start && !(known && known->has_avail && newer(known->avail, known->cur_ver))) return "no_update";
-    if (s_pending.on) return "busy";
+    if (s_pending.on) return job == Job::Start && s_pending.job == Job::Start ? "too_many" : "busy";
     Info* e = info_add(s_tab, kTableCap, ieee);
     if (!e) return "busy";   // every entry is held by a policy or a job
     if (!ota_update_slot_claim()) return "hub_busy";

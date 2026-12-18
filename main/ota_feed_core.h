@@ -17,6 +17,7 @@
 
 #include "ArduinoJson.h"
 #include "device_ota_core.h"
+#include "ota_policy_core.h"
 
 namespace otafeed {
 
@@ -111,7 +112,9 @@ struct Info {
     const char* reason = "";             // why it failed: a code the page puts in words (a string literal)
     uint32_t checked_s = 0;
     const char* start_reason = "";       // why the last start did not begin or went wrong (a string literal)
-    bool has_policy = false;             // set by the policy code: this entry is not evicted
+    bool has_policy = false;             // an automatic policy is set (info_set_policy): this entry is not evicted
+    otapol::Policy pol{};                // the device's OTA policy; manual (the default) when has_policy is false
+    otapol::Tries tries{};               // failed automatic starts of one version (RAM only)
     bool has_job = false;                // a check or a start is queued or running for it
 };
 
@@ -121,6 +124,14 @@ Info* info_find(Info* tab, size_t cap, uint64_t ieee);
 // The entry for `ieee`, made if there is none: a free slot, else the one with the oldest identity that has no policy
 // and no job (an entry never heard from goes first). nullptr when every entry is held.
 Info* info_add(Info* tab, size_t cap, uint64_t ieee);
+// The device's OTA policy (from its options, at boot and when saved). An automatic one makes an entry that is held
+// (never evicted), with the retries cleared; manual is the default and only releases an entry that exists. False when
+// an automatic policy finds every entry held, or `ieee` is 0.
+bool info_set_policy(Info* tab, size_t cap, uint64_t ieee, const otapol::Policy& p);
+// A device reported a successful Upgrade End for image `manuf`/`type` at `version`: it runs that now (or will after its
+// restart), so nothing is found for it. A sleepy device may not ask again for hours, and the scheduler would send it
+// the same image again. An identity of another image type is dropped (what it runs is unknown until it asks).
+Info* info_on_done(Info* tab, size_t cap, uint64_t ieee, uint16_t manuf, uint16_t type, uint32_t version);
 // A device's Query Next Image: its entry takes the new identity; what was found for it is dropped when it no longer
 // is an update (the device runs it now, or asks for another image). nullptr when the table is full of held entries.
 Info* info_on_query(Info* tab, size_t cap, uint64_t ieee, const devota::Query& q, uint32_t now);

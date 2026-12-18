@@ -148,3 +148,11 @@ target_include_directories(ota_feed_core_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/arduinojson/src")
 target_compile_definitions(ota_feed_core_tests PRIVATE OTA_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ota_feed")
 add_test(NAME ota_feed_core COMMAND ota_feed_core_tests)
+
+# Per-device OTA policy: the window, the option keys, when an automatic start is due, the retry rules, when a waiting
+# transfer ends, and the table entry that holds a policy (R10).
+add_executable(ota_policy_core_tests test_ota_policy_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../ota_feed_core.cpp)
+target_include_directories(ota_policy_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME ota_policy_core COMMAND ota_policy_core_tests)

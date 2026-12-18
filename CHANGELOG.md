@@ -195,6 +195,27 @@ contents become the release-tag annotation at `just release`.
   - The version a device runs comes from its own Query Next Image, which the hub now records for every device. The
     update itself is the same as an uploaded file (one at a time); the REST upload is unchanged. Nothing in the web
     UI or the WebSocket API yet. Host tests: `main/test/host` (`ota_feed_core`), `test/host/device_ota`.
+- **Update policy per device**: a device can be set to update by itself inside a time window (default: manual). Not
+  tested on hardware yet.
+  - The policy is three device options, saved with the device's others and restored at boot: `ota_policy` (`manual` or
+    `auto`), and for `auto` the window as `ota_start` and `ota_end`, whole minutes after midnight in the hub's time
+    zone (0 to 1440, different; `ota_start` after `ota_end` crosses midnight, 0 to 1440 is always). The three travel
+    together; a call with an unknown policy, half a window, equal ends or a minute past 1440 is refused and changes
+    nothing. The stored record can now reach 197 bytes (the limit moved from 192 to 256).
+  - Once a minute the hub looks at the devices set to `auto`. Only inside its window, with the hub's clock set, and
+    for a device that is not offline, it looks the device up in its maker's list (at most every 6 hours) and, when a
+    newer version is found, starts the update. Nothing starts or is looked up outside the window or before the clock
+    is set. One device at a time: an update starts only when no other update is downloading, waiting or sending.
+  - A transfer that is sending runs to its end, whatever the clock says. One waiting for the device when the window
+    closes is ended (`window_closed`; a download still running then ends that way when it finishes), and one the
+    device never asked for within 30 minutes is ended too (`not_asked`), so a sleeping device does not hold the hub.
+    After a failed automatic start the same version waits 6 hours; three failures stop that version until a newer one
+    is found or the policy is saved again.
+  - One update at a time now covers the download too: from the first byte of a download from a maker's list the
+    update shows as `fetching`, and an upload, a second start or the scheduler is refused until it ends (a start
+    answers `too_many`). A device that reports a finished update is not offered the same image again, even if it
+    does not ask for hours. Host tests: `main/test/host` (`ota_policy_core`), `test/host/device_ota`,
+    `test/host/options_transition`.
 
 ### Fixed
 

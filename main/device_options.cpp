@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "ota_feed.h"
 #include "transition_arg.h"
 #include "zap_store.h"
 #include "zigbee_pool.h"
@@ -53,6 +54,9 @@ static bool in_pool(uint64_t ieee, bool active) {
     return ok;
 }
 
+// One stored record: the six options at their top (145 bytes) and the three OTA policy keys (52 more).
+static constexpr size_t kBlobCap = 256;
+
 // Option ranges. Out of range is refused, not wrapped: a negative throttle
 // used to become 4294967295 ms -- updates suppressed for weeks (review F26).
 static constexpr int kMaxSeconds = 65535;
@@ -71,10 +75,18 @@ static bool transition_valid(const JsonDocument& doc) {
     return doc["transition"].isNull() || transition_ds_from_json(doc["transition"], &ds);
 }
 
+// The OTA policy keys travel together (ota_policy_core.h): any of them in the call means the call carries a whole,
+// valid policy.
+static bool ota_policy_valid(const JsonDocument& doc) {
+    otapol::Policy p;
+    return !otapol::policy_keys_present(doc) || otapol::policy_from_json(doc, &p);
+}
+
 // Every option present must be valid before any is applied: a request with
 // one bad field must not half-change the device.
 static bool opts_valid(const JsonDocument& doc) {
     return transition_valid(doc) &&
+           ota_policy_valid(doc) &&
            in_range(doc, "occupancy_timeout", kMaxSeconds) &&
            in_range(doc, "no_occupancy_since", kMaxSeconds) &&
            in_range(doc, "flood_protection", kMaxMs) &&
@@ -118,6 +130,10 @@ static bool apply_opts(uint64_t ieee, const JsonDocument& doc) {
         ok = (doc["transition"].isNull() || transition_ds_from_json(doc["transition"], &ds)) &&
              device_shadow_set_transition_ds(ieee, ds) && ok;
     }
+    if (otapol::policy_keys_present(doc)) {   // the scheduler's table (ota_feed): automatic updates inside a window
+        otapol::Policy p;
+        ok = otapol::policy_from_json(doc, &p) && ota_policy_apply(ieee, p) && ok;
+    }
     return ok;
 }
 
@@ -144,7 +160,7 @@ bool device_options_set(uint64_t ieee, const char* json, size_t len) {
     if (h) {
         char key[16];
         key_for(ieee, key);
-        char blob[192];   // the longest record, all six options at their top, is 145 bytes
+        char blob[kBlobCap];   // the longest record, six options at their top and the OTA policy, is 197 bytes
         // Merge into what is stored: the web UI sends one option per call,
         // and the stored object is what device_options_restore_all() applies
         // at boot -- replacing it would forget every other option.
@@ -156,6 +172,10 @@ bool device_options_set(uint64_t ieee, const char* json, size_t len) {
         }
         for (JsonPairConst kv : doc.as<JsonObjectConst>()) stored[kv.key()] = kv.value();
         stored.remove("ieee");   // the NVS key names the device
+        if (strcmp(doc["ota_policy"] | "", "manual") == 0) {   // manual has no window: the record keeps none
+            stored.remove("ota_start");
+            stored.remove("ota_end");
+        }
         if (doc["transition"].is<JsonVariantConst>()) {   // stored as the tenth it is used as; null = none = no key
             uint16_t ds;
             if (transition_ds_from_json(doc["transition"], &ds)) stored["transition"] = ds / 10.0;
@@ -171,6 +191,7 @@ bool device_options_set(uint64_t ieee, const char* json, size_t len) {
 }
 
 void device_options_forget(uint64_t ieee) {
+    ota_policy_apply(ieee, otapol::Policy{});   // back to manual: the scheduler's table lets the device go
     nvs_handle_t h = opts_nvs();
     if (!h) return;
     char key[16];
@@ -205,7 +226,7 @@ size_t device_options_get_json(uint64_t ieee, char* out, size_t cap) {
 // that had something to move overflowed the main task.
 __attribute__((noinline)) static void migrate_old_keys(nvs_handle_t h) {
     constexpr int kMaxOld = 32;
-    struct Scratch { char old_keys[kMaxOld][16]; char blob[192]; uint64_t known[256]; };
+    struct Scratch { char old_keys[kMaxOld][16]; char blob[kBlobCap]; uint64_t known[256]; };
     const std::unique_ptr<Scratch> s(new (std::nothrow) Scratch);
     if (!s) { ESP_LOGW(TAG, "no memory to move old options keys -- next boot tries again"); return; }
     auto& old_keys = s->old_keys;
@@ -261,6 +282,9 @@ void device_options_restore_all() {
     nvs_handle_t h = opts_nvs();
     if (!h) return;
     migrate_old_keys(h);
+    // On the heap: this runs on app_main, whose stack has no room for a record's buffer (reference_app_main_stack).
+    const std::unique_ptr<char[]> blob(new (std::nothrow) char[kBlobCap]);
+    if (!blob) { ESP_LOGW(TAG, "no memory to restore the options -- next boot tries again"); return; }
 
     // A record of a device not in the pool is never applied: that made up a
     // shadow entry (HS-02). It is dropped only when the pool was restored from
@@ -289,11 +313,10 @@ void device_options_restore_all() {
             if (prune && n_stale < kMaxStale)
                 std::snprintf(stale[n_stale++], sizeof(stale[0]), "%.15s", info.key);
         } else {
-            char blob[192];
-            size_t sz = sizeof(blob);
-            if (nvs_get_str(h, info.key, blob, &sz) == ESP_OK) {
+            size_t sz = kBlobCap;
+            if (nvs_get_str(h, info.key, blob.get(), &sz) == ESP_OK) {
                 JsonDocument doc;
-                if (!deserializeJson(doc, blob, sz) && opts_valid(doc)) {
+                if (!deserializeJson(doc, blob.get(), sz) && opts_valid(doc)) {
                     apply_opts(ieee, doc);
                     restored++;
                 }

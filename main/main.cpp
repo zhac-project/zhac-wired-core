@@ -305,6 +305,8 @@ extern "C" void app_main() {
     zigbee_pool_unlock();
     if (shadow_n) ESP_LOGI(TAG, "shadow: restored %u device(s) from NVS", shadow_n);
 
+    // The update check's table first (R10): the options restore below hands it each device's OTA policy.
+    ota_feed_init();
     // Re-apply persisted per-device options now that device_shadow and the
     // device pool are up. A no-op while the pool is empty.
     device_options_restore_all();
@@ -408,7 +410,6 @@ extern "C" void app_main() {
         api_remote_register(hd);
         backup_register(hd);
         device_ota_register(hd);   // device firmware updates (research 2026-11-18 C2)
-        ota_feed_init();           // update check from the makers' lists, and the image behind it (R10)
         // The SPA catchall MUST register last: its `/*` pattern would
         // otherwise shadow the specific /api/* routes, because
         // esp_http_server only falls back to a wildcard when no earlier

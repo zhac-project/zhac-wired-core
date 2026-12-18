@@ -320,6 +320,28 @@ Info* info_add(Info* tab, size_t cap, uint64_t ieee) {
     return pick;
 }
 
+bool info_set_policy(Info* tab, size_t cap, uint64_t ieee, const otapol::Policy& p) {
+    if (!ieee) return false;
+    Info* e = p.automatic ? info_add(tab, cap, ieee) : info_find(tab, cap, ieee);
+    if (!e) return !p.automatic;   // manual with no entry: nothing to release
+    e->pol = p;
+    e->has_policy = p.automatic;
+    e->tries = otapol::Tries{};
+    return true;
+}
+
+Info* info_on_done(Info* tab, size_t cap, uint64_t ieee, uint16_t manuf, uint16_t type, uint32_t version) {
+    Info* e = info_find(tab, cap, ieee);
+    if (!e) return nullptr;
+    if (e->ident && e->manuf == manuf && e->type == type) {
+        if (version > e->cur_ver) e->cur_ver = version;
+    } else {
+        e->ident = false;
+    }
+    if (e->has_avail && e->avail.manuf == manuf && e->avail.type == type && e->avail.version <= version) e->has_avail = false;
+    return e;
+}
+
 Info* info_on_query(Info* tab, size_t cap, uint64_t ieee, const devota::Query& q, uint32_t now) {
     Info* e = info_add(tab, cap, ieee);
     if (!e) return nullptr;

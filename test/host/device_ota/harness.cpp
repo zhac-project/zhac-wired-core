@@ -188,7 +188,8 @@ static void test_ends() {
     CHECK(idle.state == State::Idle, "cancel with no update changes nothing");
     CHECK(!strcmp(state_name(State::Idle), "idle") && !strcmp(state_name(State::Waiting), "waiting") &&
           !strcmp(state_name(State::Sending), "sending") && !strcmp(state_name(State::Done), "done") &&
-          !strcmp(state_name(State::Failed), "failed") && !strcmp(state_name(State::Cancelled), "cancelled"),
+          !strcmp(state_name(State::Failed), "failed") && !strcmp(state_name(State::Cancelled), "cancelled") &&
+          !strcmp(state_name(State::Fetching), "fetching"),
           "state names");
 }
 
@@ -242,6 +243,85 @@ static void test_silent() {
     CHECK(kSilentMax == 600, "the limit is 10 minutes");
 }
 
+
+// One transfer at a time, and a download counts as one (R10): the vendor-list download reserves the single session
+// before it fetches a byte, so an upload, a second download or a start from the scheduler cannot begin meanwhile.
+static Header hint(uint32_t size = 0) {
+    Header h{};
+    h.manuf = 0x117C;
+    h.image_type = 0x2101;
+    h.file_version = 0x23086631;
+    h.total = size;
+    return h;
+}
+
+static void test_one_transfer() {
+    Session s;
+    CHECK(reserve(s, A, hint(500), 40) == Reserve::Ok && s.state == State::Fetching && s.ieee == A && s.since == 40 &&
+              s.h.manuf == 0x117C && s.h.total == 500 && active(s) && !strcmp(state_name(s.state), "fetching"),
+          "reserve: an idle engine is held for a download (fetching)");
+    CHECK(reserve(s, B, hint(), 41) == Reserve::Busy && s.ieee == A && s.since == 40, "reserve: a second one while fetching is Busy");
+    CHECK(reserve(s, A, hint(), 41) == Reserve::Busy, "reserve: the same device twice while fetching is Busy");
+    CHECK(!begin(s, B, hdr(), 42) && s.state == State::Fetching && s.ieee == A, "begin (an upload): refused while fetching");
+    CHECK(!serves(s, A), "fetching: nothing is loaded in the stack, so nobody is served");
+    CHECK(!on_start(s, A, qv(1), 0) && s.state == State::Fetching, "fetching: a stray START does not start sending");
+    on_block(s, 100, 0);
+    on_end(s, 0);
+    CHECK(s.state == State::Fetching && s.offset == 0, "fetching: a stray block or end changes nothing");
+    CHECK(!silent(s, 100000) && s.state == State::Fetching, "fetching: silence does not end it");
+    on_query(s, A, qv(0x22000000));
+    CHECK(s.state == State::Fetching && s.has_query && s.dev.version == 0x22000000, "fetching: the device's own query is kept, nothing ends");
+    CHECK(!attach(s, B, hdr(), 50) && s.state == State::Fetching, "attach: only the device the download was for");
+
+    // the download ends well: the same session becomes the waiting update
+    CHECK(attach(s, A, hdr(), 90) && s.state == State::Waiting && s.ieee == A && s.since == 90 && s.h.total == 1000 && s.offset == 0 &&
+              active(s),
+          "attach: the finished download becomes the update, waiting for the device");
+    CHECK(reserve(s, B, hint(), 91) == Reserve::Busy && !attach(s, A, hdr(), 92), "reserve: Busy while waiting; attach only once");
+    CHECK(on_start(s, A, qv(0x22000000), 100) && s.state == State::Sending, "the device asks: sending");
+    CHECK(reserve(s, B, hint(), 101) == Reserve::Busy, "reserve: Busy while sending");
+    on_end(s, 0);
+    CHECK(s.state == State::Done && reserve(s, B, hint(), 200) == Reserve::Ok && s.state == State::Fetching && s.ieee == B &&
+              !s.has_query && s.reason[0] == 0 && s.device_status == 0,
+          "reserve: after the end the engine is free; the old session's leftovers are gone");
+
+    // every way out frees it
+    Session f;
+    reserve(f, A, hint(), 1);
+    release(f, B, "download_failed");
+    CHECK(f.state == State::Fetching, "release: another device's reservation is not touched");
+    release(f, A, "download_failed");
+    CHECK(f.state == State::Failed && !strcmp(f.reason, "download_failed") && !active(f) && !attach(f, A, hdr(), 2),
+          "release: a download that failed frees the engine and says why; no attach after it");
+    release(f, A, "again");
+    CHECK(!strcmp(f.reason, "download_failed"), "release: a second release changes nothing");
+    CHECK(reserve(f, A, hint(), 3) == Reserve::Ok, "reserve: free again after a failed download");
+    cancel(f);
+    CHECK(f.state == State::Cancelled && !active(f), "cancel: a download can be cancelled");
+    CHECK(!attach(f, A, hdr(), 4) && f.state == State::Cancelled, "attach: a cancelled download is not started when it finishes");
+    release(f, A, "late");
+    CHECK(f.state == State::Cancelled, "release: after a cancel it changes nothing");
+    CHECK(reserve(f, A, hint(), 5) == Reserve::Ok, "reserve: free after a cancel");
+    fail(f, "device_left");
+    CHECK(f.state == State::Failed && !strcmp(f.reason, "device_left") && reserve(f, B, hint(), 6) == Reserve::Ok,
+          "fail: the device leaving ends a download; free again");
+    attach(f, B, hdr(), 7);
+    CHECK(f.state == State::Waiting, "attach after a fresh reserve works");
+    fail(f, "window_closed");
+    CHECK(f.state == State::Failed && !strcmp(f.reason, "window_closed") && reserve(f, A, hint(), 8) == Reserve::Ok,
+          "fail: the scheduler ends a waiting transfer; free again");
+
+    Session idle;
+    release(idle, A, "x");
+    CHECK(idle.state == State::Idle, "release: with nothing running changes nothing");
+    CHECK(!attach(idle, A, hdr(), 1) && idle.state == State::Idle, "attach: with no reservation does nothing");
+    CHECK(!reserved_for(idle, A), "reserved_for: not when idle");
+    reserve(idle, A, hint(), 1);
+    CHECK(reserved_for(idle, A) && !reserved_for(idle, B), "reserved_for: only the device the download is for");
+    attach(idle, A, hdr(), 2);
+    CHECK(!reserved_for(idle, A), "reserved_for: not once it became the update");
+}
+
 int main() {
     test_file();
     test_query_frame();
@@ -249,6 +329,7 @@ int main() {
     test_ends();
     test_versions();
     test_silent();
+    test_one_transfer();
     printf("%s (%d failed)\n", s_fail ? "FAILED" : "all ok", s_fail);
     return s_fail;
 }
