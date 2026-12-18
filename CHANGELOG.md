@@ -269,6 +269,8 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **Tuya PJ-1203A energy meter:** a power reading of -2147483648 (0x80000000) no longer hits undefined behaviour in the
+  device library; it is shown as the largest positive value instead. Every other reading is unchanged (embedded-zhc).
 - **Diagnostics, unhandled ZCL frames:** a report was listed under its command id, and a manufacturer-specific frame
   under a byte of its manufacturer code. The frame is now read by its real header, so the attribute or command column
   is right, and each device keeps its own short log of the frames no converter took (cleared when the device is
