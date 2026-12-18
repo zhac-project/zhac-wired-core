@@ -252,6 +252,8 @@ contents become the release-tag annotation at `just release`.
 
 ### Changed
 
+- **Releases carry each board's ELF** (`zhac-wired-<board>-<tag>.elf.xz`), so a core dump saved from the web UI
+  can be decoded with the ELF of the very build that wrote it (builds are not reproducible). The release notes say how.
 - **ESP32-S31: the radio's frame-pending table now holds all 32 children.** The radio answers a sleepy child's data
   request "frame pending" only for children in this table, which the Zigbee stack fills while a frame is queued for the
   child. It held 20 entries (ESP-IDF's default) while the hub allows 32 children; with more than 20 sleepy children

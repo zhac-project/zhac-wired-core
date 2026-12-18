@@ -283,12 +283,18 @@ jobs:
           # What the image was built from: this repo's commit, the IDF, and
           # every sibling's commit. Enough to rebuild it without this runner.
           cp zhac-wired-core/release-manifest.json "release-manifest-${GITHUB_REF_NAME}.json"
+          # The hub's ELF per board, xz-compressed, so a core dump downloaded from the web UI
+          # (Info, "Last crash") can be decoded: builds are not reproducible, so only the ELF of
+          # this very build matches its dumps.
+          xz -T0 -9 -c zhac-wired-core/build.s31/zhac-wired-core.elf    > "zhac-wired-s31-${GITHUB_REF_NAME}.elf.xz"
+          xz -T0 -9 -c zhac-wired-core/build/zhac-wired-core.elf        > "zhac-wired-p4-rev1x-${GITHUB_REF_NAME}.elf.xz"
+          xz -T0 -9 -c zhac-wired-core/build.p4rev3x/zhac-wired-core.elf > "zhac-wired-p4-rev3x-${GITHUB_REF_NAME}.elf.xz"
           {
             echo "zhac-wired-core ${GITHUB_SHA} (${GITHUB_REF_NAME})"
             echo "esp-idf v6.1 (esp32s31 app), v6.0 (esp32p4 app), v6.0 (esp32c6 radio)"
             jq -r '.siblings | to_entries[] | "\(.key) \(.value)"' zhac-wired-core/release-manifest.json
           } > "sources-${GITHUB_REF_NAME}.txt"
-          sha256sum *.bin > SHA256SUMS
+          sha256sum *.bin *.elf.xz > SHA256SUMS
           : > notes.md
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             printf '%s\n\n' "**Test build, not a release.** It is published for testing a fix on real hubs and will be deleted once a release includes it. Keep to the latest release unless you were asked to try this one." > notes.md
@@ -352,6 +358,11 @@ jobs:
           ### Built from
           \`sources-${GITHUB_REF_NAME}.txt\` names the commit of this repo and of every sibling
           repository the image was built against; \`SHA256SUMS\` covers every file above.
+
+          ### Crash dumps
+          \`zhac-wired-<board>-${GITHUB_REF_NAME}.elf.xz\` is the firmware's ELF for each board. To read a
+          core dump saved from the web UI (Info, "Last crash"): \`xz -d\` it, then
+          \`esp-coredump info_corefile -t raw -c <dump.bin> zhac-wired-<board>-${GITHUB_REF_NAME}.elf\`.
           NOTES
 
       # The app images the hub installs over OTA, as built: the sign job below
@@ -378,6 +389,7 @@ jobs:
             zhac-wired-p4-rev1x-*.bin
             zhac-wired-p4-rev3x-*.bin
             zhac-rcp-c6-*.bin
+            zhac-wired-*.elf.xz
             zhac-c6-rcp-installer-p4-rev1x-*.bin
             zhac-c6-rcp-installer-p4-rev3x-*.bin
             SHA256SUMS
