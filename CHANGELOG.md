@@ -11,6 +11,8 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026122101] - 2026-12-21
+
 ### Added
 
 - **Move a Zigbee network to this hub** (both boards; web UI: Settings, the card "Move a network to this hub", see
