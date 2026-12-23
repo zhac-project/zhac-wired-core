@@ -109,7 +109,7 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char* key, char* out, size_t* len) {
     *len = need;
     return ESP_OK;
 }
-esp_err_t nvs_set_str(nvs_handle_t, const char*, const char*) { return ESP_OK; }
+esp_err_t nvs_set_str(nvs_handle_t, const char*, const char*) { return g_fail.set; }
 }
 
 // ---- neighbours with nothing to do here ------------------------------------------------------------------
@@ -128,7 +128,8 @@ static bool g_extra_saves_ok = true, g_extra = false;   // R10: the update lists
 static std::vector<bool> g_extra_calls;
 bool ota_feed_set_extra_sources(bool on) { g_extra_calls.push_back(on); if (!g_extra_saves_ok) return false; g_extra = on; return true; }
 bool ntp_cfg_server_ok(const char* host) { return !strchr(host, ' '); }   // the real one: zap_ntp_host_ok
-extern "C" void metrics_mqtt_publisher_start() {}
+static int g_publisher_starts = 0;
+extern "C" void metrics_mqtt_publisher_start() { g_publisher_starts++; }
 void log_sinks_set_mqtt(bool, char) {}
 void log_sinks_set_ws(bool, char) {}
 bool log_sinks_get_mqtt_enabled() { return false; }
@@ -305,20 +306,38 @@ int main() {
             r && sys_remote_scripts() && g_opens_rw == 0 && g_pushes.empty());
     }
 
-    // The other flags still ignore a failed save, exactly as before the fix (no log line, RAM applied).
+    // The other flags and the timezone apply at once too, and a save that fails (at any stage) is not answered OK:
+    // the next restart brings the old value back.
     {
+        auto ck = [](const char* name, bool ok) {
+            printf("%-60s | %s\n", name, ok ? "ok" : "MISMATCH");
+            if (!ok) g_mismatches++;
+        };
+        char tz[64];
+        const struct { const char* body; bool (*applied)(); } flags[] = {
+            {"{\"metrics_enabled\":true}", sys_metrics_enabled},
+            {"{\"ap_disabled\":true}", sys_ap_disabled},
+            {"{\"metrics_mqtt_enabled\":true}", sys_metrics_mqtt_enabled},
+            {"{\"metrics_mqtt_interval_s\":30}", [] { return sys_metrics_mqtt_interval_s() == 30; }},
+        };
+        printf("\nother flags\n");
+        for (const Fail& f : {f_open, f_set, f_commit}) {
+            for (const auto& c : flags) {
+                world(-1);
+                g_fail = f;
+                ck(c.body, !apply(c.body) && c.applied());
+            }
+            g_fail = f;
+            ck("timezone", !apply("{\"timezone\":\"EET-2\"}") && (sys_get_timezone(tz, sizeof(tz)), !strcmp(tz, "EET-2")));
+        }
         world(-1);
         g_fail = f_set;
-        sys_set_metrics_enabled(true);
-        sys_set_ap_disabled(true);
-        sys_set_metrics_mqtt_enabled(true);
-        sys_set_metrics_mqtt_interval_s(30);
-        const bool r = apply("{\"metrics_enabled\":true}");
-        const bool ok = r && sys_metrics_enabled() && sys_ap_disabled() && sys_metrics_mqtt_enabled() &&
-                        sys_metrics_mqtt_interval_s() == 30 && g_log.empty() && !sys_remote_scripts();
-        printf("%-44s | ret=%s, RAM flags applied, NVS untouched, no log line | %s\n",
-               "other flags, NVS failing (unchanged)", r ? "true" : "false", ok ? "ok" : "MISMATCH");
-        if (!ok) g_mismatches++;
+        g_publisher_starts = 0;
+        apply("{\"metrics_mqtt_enabled\":true}");
+        ck("  the stream that applied at once has its publisher", g_publisher_starts == 1);
+        g_fail = Fail{ESP_OK, ESP_OK, ESP_OK};
+        for (const auto& c : flags) ck("saved: OK", apply(c.body) && c.applied());
+        ck("saved: OK (timezone)", apply("{\"timezone\":\"UTC0\"}"));
     }
 
     // "Log to cloud" (spec 2026-10-06 §4.1): same fake NVS, key sys_cfg/log_cloud.

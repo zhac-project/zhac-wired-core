@@ -38,13 +38,15 @@ bool sys_event_task_ok();
 void sys_note_start_failure(const char* what);   // a string literal; the first one stays
 const char* sys_start_failure();
 
-void sys_set_metrics_enabled(bool en);   // persists sys_cfg/metrics_en
-void sys_set_ap_disabled(bool dis);      // persists sys_cfg/ap_disabled
+// These setters (and the timezone's and the MQTT stream's below) apply at once either way; false: not saved, so the
+// next restart brings the old value back.
+bool sys_set_metrics_enabled(bool en);   // persists sys_cfg/metrics_en
+bool sys_set_ap_disabled(bool dis);      // persists sys_cfg/ap_disabled
 bool sys_set_auth_enabled(bool en);      // applies to ws_server + persists zhac_auth/enabled; false: not saved
 
 // Timezone: a POSIX TZ string ("EET-2EEST,M3.5.0/3,M10.5.0/4") -- printable
 // ASCII without spaces or quotes, under 64 bytes -- or "": never set, UTC.
-bool sys_set_timezone(const char* tz);   // persists sys_cfg/timezone + setenv("TZ"); false = refused
+bool sys_set_timezone(const char* tz);   // persists sys_cfg/timezone + setenv("TZ"); false = refused or not saved
 bool sys_timezone_ok(const char* tz);    // what sys_set_timezone takes (review 2026-12-16 R19: checked first)
 void sys_get_timezone(char* out, size_t cap);   // what is applied, "" if nothing
 
@@ -53,8 +55,8 @@ void sys_get_timezone(char* out, size_t cap);   // what is applied, "" if nothin
 constexpr int sys_clamp_metrics_interval(long s) { return s < 1 ? 1 : s > 60 ? 60 : static_cast<int>(s); }
 bool sys_metrics_mqtt_enabled();
 int  sys_metrics_mqtt_interval_s();
-void sys_set_metrics_mqtt_enabled(bool en);     // persists sys_cfg/metrics_mqtt
-void sys_set_metrics_mqtt_interval_s(long s);   // clamps, persists sys_cfg/metrics_mqtt_s
+bool sys_set_metrics_mqtt_enabled(bool en);     // persists sys_cfg/metrics_mqtt
+bool sys_set_metrics_mqtt_interval_s(long s);   // clamps, persists sys_cfg/metrics_mqtt_s
 
 // "Allow script changes from the cloud" (spec 2026-10-05 §3.1): sys_cfg/remote_scripts (u8 0/1), missing =
 // off, so a storage reset turns it off. Changed only from this hub's own page (settings.set / POST
