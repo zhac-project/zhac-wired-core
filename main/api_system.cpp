@@ -229,7 +229,7 @@ static esp_err_t handle_settings_set(httpd_req_t* req) {
     bool ok = system_apply_settings(buf, (size_t)n);
     httpd_resp_set_type(req, "application/json");
     if (ok) return httpd_resp_sendstr(req, "{\"ok\":true}");
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad settings");   // not JSON, or not saved: as settings.set
     return ESP_FAIL;
 }
 
