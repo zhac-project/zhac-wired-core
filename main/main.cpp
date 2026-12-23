@@ -39,6 +39,8 @@
 
 #include "api_devices.h"
 #include "api_groups.h"
+#include "api_metrics.h"
+#include "metrics/metrics.h"
 #include "api_net.h"
 #include "api_remote.h"
 #include "api_rules.h"
@@ -190,6 +192,8 @@ static void flush_stores() {
 
 extern "C" void app_main() {
     ESP_LOGI(TAG, "boot -- zhac-wired-core (%s, wired Ethernet)", CONFIG_IDF_TARGET);
+
+    metrics::init();   // before anything counts; empty without CONFIG_METRICS_ENABLED
 
     // A full restore staged before the restart goes over the storage now, before anything opens it, zhac_data
     // included (registered first on a hub whose table lacks it). The restored network then sends above every NWK
@@ -397,6 +401,7 @@ extern "C" void app_main() {
         api_remote_register(hd);
         backup_register(hd);
         device_ota_register(hd);   // device firmware updates (research 2026-11-18 C2)
+        api_metrics_register(hd);  // GET /metrics, only with CONFIG_METRICS_ENABLED
         // The SPA catchall MUST register last: its `/*` pattern would
         // otherwise shadow the specific /api/* routes, because
         // esp_http_server only falls back to a wildcard when no earlier

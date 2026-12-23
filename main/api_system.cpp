@@ -340,8 +340,8 @@ bool api_system_register(httpd_handle_t hd) {
     u.handler = handle_coredump;
     auth_register_uri(hd, &u);
 
-    // Network import / export (R2): 3 more URI handlers. With the core dump download that is 64 of
-    // WS_SERVER_MAX_URI_HANDLERS 64 (tools/api_contract.py counts): the next route needs the limit raised, in zhac-components.
+    // Network import / export (R2): 3 more URI handlers. tools/api_contract.py counts them all against
+    // WS_SERVER_MAX_URI_HANDLERS (ws_server.h in zhac-components).
     zb_import_register(hd);
 
     ESP_LOGI(TAG, "settings / token / diagnostics routes registered");

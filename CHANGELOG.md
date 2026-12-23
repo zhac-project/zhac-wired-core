@@ -11,6 +11,11 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **`GET /metrics`: the hub's internal counters as Prometheus text**, in a build with `CONFIG_METRICS_ENABLED=y` (off by
+  default) and while Metrics is on in Settings → Misc. It needs the API token like the other routes. API version 1.2.
+
 ### Fixed
 
 - **A light no longer stays on because the hub restarted.** Motion that was on at the restart now ends after the sensor's
