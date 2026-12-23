@@ -206,8 +206,6 @@ void eth_start() {
     ESP_LOGI(TAG, "started -- waiting for link + DHCP");
 }
 
-bool eth_link_up() { return s_link_up; }
-
 void eth_get_status(NetStatus* out) {
     if (!out) return;
     std::memset(out, 0, sizeof(*out));

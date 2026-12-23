@@ -32,12 +32,6 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
-// Bridge shim -- both header families live in components/ here and provide the
-// in-process replacement for the dual-chip SPI link.
-#include "hap_master.h"
-#include "hap_protocol.h"
-#include "hap_slave.h"
-
 #include "esp_eth.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
@@ -234,9 +228,6 @@ extern "C" void app_main() {
     log_psram_info();
     log_heap_info();
 
-    hap_master_init();
-    hap_slave_init();
-
     // ── Device pipeline ──────────────────────────────────────────────
     // Order is load-bearing: event_bus first because other subsystems publish
     // into it, then the NVS-backed stores, then the device-definition adapter.
@@ -267,14 +258,12 @@ extern "C" void app_main() {
 
     // ── Radio ────────────────────────────────────────────────────────
     // Registers esp-zigbee-lib as a DeviceBackend, then brings the stack up
-    // through DeviceBackend::init -- the same shape zigbee_mgr_init() had on
-    // the ZNP path. The PHY is this SoC's own 802.15.4 on the S31, or a C6
+    // through DeviceBackend::init. The PHY is this SoC's own 802.15.4 on the S31, or a C6
     // running stock ot_rcp over UART on the P4; nothing above zhc_adapter
     // knows which.
     //
     // Every failure here is non-fatal by design: a gateway with a dead radio
     // should still serve its UI, rules and logs so the problem is visible.
-#if CONFIG_ZHAC_ESP_ZIGBEE
     if (!esp_zigbee_backend_register()) {
         ESP_LOGE(TAG, "Zigbee backend registration failed -- continuing radio-less");
     } else {
@@ -283,9 +272,6 @@ extern "C" void app_main() {
             ESP_LOGE(TAG, "Zigbee stack failed to start -- continuing radio-less");
         }
     }
-#else
-    ESP_LOGW(TAG, "built without CONFIG_ZHAC_ESP_ZIGBEE -- no radio");
-#endif
 
     // Repopulate the shadow cache from the pool's persisted attribute blobs.
     //
@@ -293,9 +279,7 @@ extern "C" void app_main() {
     // device pool from NVS. Without this the shadow starts empty on every boot
     // and each device's state only reappears when it next reports — instant for
     // a mains plug, but a battery contact sensor can stay blank in the UI for
-    // hours after a reboot or a firmware flash. main-core has always done this;
-    // this SKU never inherited the call, for the same reason it never inherited
-    // the pool init and the shadow sink: they all live inside zigbee_mgr_init().
+    // hours after a reboot or a firmware flash.
     user_io_attach_device();   // the Hub I/O device: after the pool restore, before its shadow
     alarm_attach_device();     // the Alarm device, likewise
     sound_attach_device();     // the Hub Sound device (a speaker's codec answered), likewise

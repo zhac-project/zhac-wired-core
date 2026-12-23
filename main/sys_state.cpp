@@ -164,7 +164,6 @@ void sys_state_init() {
 
 bool sys_metrics_enabled() { return s_metrics_enabled; }
 bool sys_ap_disabled()     { return s_ap_disabled; }
-bool sys_auth_enabled()    { return auth_enabled(); }   // auth.cpp owns access control
 static bool s_storage_error = false;
 void sys_set_storage_error(bool err) { s_storage_error = err; }
 bool sys_storage_error()             { return s_storage_error; }
@@ -187,8 +186,6 @@ bool sys_set_ap_disabled(bool dis) {
     s_ap_disabled = dis;
     return nvs_set_u8_commit("sys_cfg", "ap_disabled", dis ? 1 : 0) == ESP_OK;
 }
-
-bool sys_set_auth_enabled(bool en) { return auth_set_enabled(en); }
 
 bool sys_timezone_ok(const char* tz) { return tz && tz_ok(tz); }
 
@@ -220,10 +217,6 @@ bool sys_set_metrics_mqtt_interval_s(long s) {
     s_metrics_mqtt_s = sys_clamp_metrics_interval(s);
     return nvs_set_u8_commit("sys_cfg", "metrics_mqtt_s", static_cast<uint8_t>(s_metrics_mqtt_s)) == ESP_OK;
 }
-
-size_t sys_get_api_token(char* out, size_t cap) { return auth_token_copy(out, cap); }
-
-bool sys_rotate_api_token(char* out, size_t cap) { return auth_rotate_token(out, cap); }
 
 bool sys_remote_scripts() { return s_remote_scripts.load(); }
 

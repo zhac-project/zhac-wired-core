@@ -50,12 +50,9 @@ sys_metrics_cpu_ctx_t s_cpu_ctx[3] = {};
 
 // Smallest remaining stack across every live task, in bytes.
 //
-// zhac-net-core walks zap_common's `zhac::stack::kTable`, but that table is
-// chip-conditional (#if ESP32P4 / #elif ESP32S3) and therefore EMPTY on
-// esp32s31 -- copying that approach here would have reported a confident 0.
-// Enumerating the live task list is target-agnostic and also covers tasks the
-// table never listed (lwIP, httpd, the esp-zigbee stack's own threads), which
-// is exactly where a stack overflow would actually come from.
+// Enumerating the live task list also covers the tasks nobody lists by hand
+// (lwIP, httpd, the esp-zigbee stack's own threads), which is exactly where a
+// stack overflow would come from.
 uint32_t min_stack_headroom(char* worst_name, size_t cap) {
     if (worst_name && cap) worst_name[0] = '\0';
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY

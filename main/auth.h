@@ -21,7 +21,6 @@ bool   auth_set_enabled(bool en);                // applies at once to REST + WS
                                                   // brings the saved setting back (review 2026-12-16 R06)
 bool   auth_password_is_set();
 uint32_t auth_setup_secs_left();               // >0 only while setup is open (no password, hub booted < 10 min ago)
-size_t auth_token_copy(char* out, size_t cap);
 bool   auth_rotate_token(char* out, size_t cap); // out >= 33; deauths live WS clients
 bool   auth_check_token(const char* token, int fd);   // WS first-message auth; fd = the socket (failures lock out its peer)
 

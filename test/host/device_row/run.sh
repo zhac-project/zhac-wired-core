@@ -31,6 +31,6 @@ INC="-I$W -I$H/../device_get -isystem $C/arduinojson/src -I$R/main -I$C/device_s
 INC="$INC -I$C/ws_server/include -I$R/components/esp_zigbee_backend/include"
 for c in zap_common zhc_adapter zigbee_mgr event_bus; do INC="$INC -I$C/$c/include"; done
 # shellcheck disable=SC2086
-g++ -DCONFIG_ZHAC_ESP_ZIGBEE=1 -std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+g++ -std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -Wall -Wextra -Wno-maybe-uninitialized $INC "$H/harness.cpp" -o "$W/harness"
 "$W/harness"

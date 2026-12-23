@@ -130,9 +130,9 @@ CONFIG_MBEDTLS_HAVE_TIME_DATE=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
 # --- Radio ------------------------------------------------------------------
-# No radio in Phase 0. Deliberately absent: CONFIG_ZHAC_NCP_ZNP / _EZSP / _C6.
-# Phase 1 adds esp_zigbee_backend behind a Kconfig choice -- UART_RCP on the
-# P4 (ot_rcp on the onboard C6), NATIVE on the S31.
+# The Zigbee stack (esp-zigbee-lib). Its own Kconfig picks the PHY per target:
+# the S31's own 802.15.4, or UART to the C6 running ot_rcp on the P4.
+CONFIG_ZB_ENABLED=y
 
 # Runtime diagnostics for the Info page (main/sys_diag.cpp).
 #

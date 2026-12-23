@@ -12,17 +12,13 @@
 // gateway-side fan-out (one command re-sent per member) and lives in
 // groups_store.cpp.
 //
-// These three functions are declared in zhac-components' zigbee_mgr.h but
-// implemented there only against the ZNP transport, in sources this SKU does not
-// compile. Same declarations, same semantics, esp-zigbee transport.
+// These three functions are declared in zhac-components' zigbee_mgr.h.
 //
 // Add/Remove are delivery-confirmed only -- the device's Add Group Response
-// carries a status we do not wait for, exactly as the ZNP path behaves. The
+// carries a status we do not wait for. The
 // authoritative answer is always a Get Group Membership readback, which is why
 // the SPA has a "Refresh from device" button.
 #include "sdkconfig.h"
-
-#if CONFIG_ZHAC_ESP_ZIGBEE
 
 #include "esp_zigbee_backend.h"
 #include "esp_zb_interview.h"   // esp_zb_af_send
@@ -181,5 +177,3 @@ bool zb_groups_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,
     xSemaphoreGive(s_member_sem);
     return true;
 }
-
-#endif  // CONFIG_ZHAC_ESP_ZIGBEE

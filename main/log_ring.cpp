@@ -55,10 +55,6 @@ std::atomic<char> s_mqtt_level{'I'};
 std::atomic<bool> s_ws_enabled{false};
 std::atomic<char> s_ws_level{'I'};
 
-std::atomic<uint32_t> s_mqtt_published{0};
-std::atomic<uint32_t> s_mqtt_dropped_rate{0};
-std::atomic<uint32_t> s_mqtt_dropped_disc{0};
-
 // 50 publishes/sec hard cap → drop surplus within a rolling 1-second
 // window. Window counter + epoch second reset.
 std::atomic<uint8_t>  s_rate_count{0};
@@ -206,14 +202,9 @@ void dispatch_to_sinks(const char* src, char level,
     }
 
     if (mqtt_on && level_passes(level, s_mqtt_level.load())) {
-        if (!mqtt_gw_is_connected()) {
-            s_mqtt_dropped_disc.fetch_add(1, std::memory_order_relaxed);
-        } else if (!mqtt_rate_allow()) {
-            s_mqtt_dropped_rate.fetch_add(1, std::memory_order_relaxed);
-        } else if (mqtt_gw_format_topic(topic, kTopicCap,
-                                          level_topic_suffix(level)) > 0) {
+        if (mqtt_gw_is_connected() && mqtt_rate_allow() &&
+            mqtt_gw_format_topic(topic, kTopicCap, level_topic_suffix(level)) > 0) {
             mqtt_gw_publish(topic, body, strlen(body), 0, false);
-            s_mqtt_published.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -276,9 +267,8 @@ int log_vprintf(const char* fmt, va_list args) {
             if (s_count < LOG_RING_SIZE) s_count++;
             portEXIT_CRITICAL(&s_mux);
 
-            // Fan out to live sinks (MQTT / WS). Source is always "s3"
-            // here — P4-relayed lines come in through
-            // log_sinks_publish_p4() instead.
+            // Fan out to live sinks (MQTT / WS). "s3" is the source name
+            // clients know from the first hub; it stays.
             char lvl = 'I';
             char tag[32];
             const char* msg = nullptr;
@@ -384,32 +374,3 @@ bool log_sinks_get_mqtt_enabled() { return s_mqtt_enabled.load(); }
 bool log_sinks_get_ws_enabled()   { return s_ws_enabled.load();   }
 char log_sinks_get_mqtt_level()   { return s_mqtt_level.load();   }
 char log_sinks_get_ws_level()     { return s_ws_level.load();     }
-
-uint32_t log_sinks_mqtt_published()             { return s_mqtt_published.load(); }
-uint32_t log_sinks_mqtt_dropped_rate()          { return s_mqtt_dropped_rate.load(); }
-uint32_t log_sinks_mqtt_dropped_disconnected()  { return s_mqtt_dropped_disc.load(); }
-
-void log_sinks_publish_p4(char level, const char* tag, const char* msg) {
-    if (!msg) return;
-    // Also stash into the ring so /api/logs snapshots include P4 lines,
-    // formatted in the same style as ESP_LOG entries but without the
-    // vprintf round trip.
-    if (s_ring) {
-        char line[LOG_LINE_MAX];
-        int w = snprintf(line, sizeof(line), "%c (%lu) %s: %s",
-                          level ? level : 'I',
-                          (unsigned long)(esp_timer_get_time() / 1000ULL),
-                          tag ? tag : "p4", msg);
-        if (w > 0) {
-            portENTER_CRITICAL(&s_mux);
-            LogEntry& e = s_ring[s_head];
-            e.ts_us = esp_timer_get_time();
-            size_t n = ((size_t)w < sizeof(line)) ? (size_t)w : sizeof(line) - 1;
-            memcpy(e.line, line, n); e.line[n] = '\0';
-            s_head = (s_head + 1) % LOG_RING_SIZE;
-            if (s_count < LOG_RING_SIZE) s_count++;
-            portEXIT_CRITICAL(&s_mux);
-        }
-    }
-    dispatch_to_sinks("p4", level ? level : 'I', tag ? tag : "p4", msg);
-}

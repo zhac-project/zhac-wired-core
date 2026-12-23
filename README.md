@@ -466,7 +466,6 @@ build-breaking rather than conventions nobody reads.
 |---|---|
 | **RainMaker** | not part of this SKU |
 | **Wi-Fi / `esp_wifi`** | Ethernet-only by design |
-| **`znp_driver`, `ezsp_driver`, `zigbee_mgr`** | the radio here is `esp_zigbee` (the S31's own radio, or `ot_rcp` on the C6); the legacy backends belonged to the dropped two-chip design |
 | **BLE** | structurally impossible — the P4 has no radio of its own |
 
 ## Licence

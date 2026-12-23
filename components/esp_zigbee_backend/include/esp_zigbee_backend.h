@@ -20,8 +20,7 @@ namespace zbstage { struct Stage; }   // zb_import_stage.h
 // devices to exist. Returns false if registration fails; the firmware is
 // designed to keep running radio-less in that case.
 //
-// The Zigbee stack itself is not started here -- DeviceBackend::init does that,
-// which is what zigbee_mgr_init() used to do for the ZNP path.
+// The Zigbee stack itself is not started here -- DeviceBackend::init does that.
 bool esp_zigbee_backend_register(void);
 
 // Why the radio is down, or nullptr while it is fine. Stable strings, sent to
@@ -79,7 +78,7 @@ uint16_t esp_zigbee_backend_pan_id(void);
 bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc);
 
 // Wall-clock seconds for ZapDevice::last_seen, which the web UI reads as Unix
-// time (the dual-chip build's zigbee_mgr does the same). 0 until SNTP has set
+// time. 0 until SNTP has set
 // the clock, i.e. before 2020-01-01; callers keep the previous value then, and
 // the UI shows "—" for a device never seen with a set clock.
 inline uint32_t esp_zigbee_backend_wall_clock_s(void) {

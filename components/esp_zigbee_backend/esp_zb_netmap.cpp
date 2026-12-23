@@ -11,8 +11,6 @@
 
 #include "sdkconfig.h"
 
-#if CONFIG_ZHAC_ESP_ZIGBEE
-
 #include "esp_zb_lock.h"
 #include "esp_zb_lqi.h"
 #include "esp_zb_netmap_json.h"
@@ -353,24 +351,3 @@ char* esp_zb_netmap_get_json(size_t* len) {
 void esp_zb_netmap_set_listener(NetmapListener fn) {
     s_listener = fn;
 }
-
-#else  // !CONFIG_ZHAC_ESP_ZIGBEE: stubs so callers still link
-
-#include "esp_heap_caps.h"
-
-#include <cstring>
-
-const char* esp_zb_netmap_start(void) { return "not_ready"; }
-
-char* esp_zb_netmap_get_json(size_t* len) {
-    static constexpr char kEmpty[] = "{\"scanning\":false,\"progress\":{\"done\":0,\"total\":0,\"current\":\"\"},\"map\":null}";
-    char* b = static_cast<char*>(heap_caps_malloc(sizeof(kEmpty), MALLOC_CAP_SPIRAM));
-    if (b) { std::memcpy(b, kEmpty, sizeof(kEmpty)); *len = sizeof(kEmpty) - 1; }
-    return b;
-}
-
-char* esp_zb_netmap_passive_json(size_t*, bool*) { return nullptr; }
-
-void esp_zb_netmap_set_listener(NetmapListener) {}
-
-#endif  // CONFIG_ZHAC_ESP_ZIGBEE

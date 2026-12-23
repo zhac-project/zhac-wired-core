@@ -95,23 +95,8 @@ menu "ZHAC wired-core board"
             there is no SoftAP and no provisioning page.
 
     # -- Radio --
-    config ZHAC_ESP_ZIGBEE
-        bool "Enable the Zigbee radio (esp_zigbee_backend)"
-        default y
-        select ZB_ENABLED
-        help
-            Phase 1. Runs esp-zigbee-lib as coordinator with the stack on THIS
-            SoC, and registers it as ZHAC's DeviceBackend. The lib's own
-            Kconfig picks the PHY per target: native 802.15.4 on the S31,
-            Radio-Spinel UART to a C6 running ot_rcp on the P4.
-
-            Turn off for a radio-less build; components/zigbee_mgr/
-            radio_stubs.cpp then answers the radio entry points with refusals
-            and /api/devices stays empty.
-
     config ZHAC_ZB_MAX_CHILDREN
         int "Max direct children of the coordinator"
-        depends on ZHAC_ESP_ZIGBEE
         default 32
         help
             Neighbour/routing table allocations scale with this, so it is a
@@ -119,7 +104,6 @@ menu "ZHAC wired-core board"
 
     config ZHAC_ZB_STORAGE_PARTITION
         string "NVS partition holding Zigbee datasets"
-        depends on ZHAC_ESP_ZIGBEE
         default "zb_storage"
         help
             Must exist in partitions.csv as type `data`, subtype `nvs`.
@@ -129,7 +113,6 @@ menu "ZHAC wired-core board"
 
     config ZHAC_ZB_CHANNEL_MASK
         hex "Primary channel mask"
-        depends on ZHAC_ESP_ZIGBEE
         default 0x07FFF800
         help
             Default is all channels 11-26. Narrow it to pin the network to a
@@ -137,7 +120,7 @@ menu "ZHAC wired-core board"
 
     config ZHAC_RCP_UART_PORT
         int "UART port to the RCP (P4 only)"
-        depends on ZHAC_ESP_ZIGBEE && !ZB_RADIO_NATIVE
+        depends on !ZB_RADIO_NATIVE
         default 1
 
     # -- Radio wiring --
@@ -379,11 +362,10 @@ menu "ZHAC Remote (cloud link)"
         depends on ZHAC_REMOTE_CLIENT_ENABLE
         default n
         help
-            Off: the cloud cannot reflash (ota.s3/ota.p4), reset the Zigbee
-            network (zigbee.reset), delete devices (device.delete), change
-            settings (settings.set), rotate the token (system.token.rotate)
-            or switch the uplink mode (uplink.set) -- only reads and
-            recoverable device, rule and group operations. On exposes
+            Off: the cloud cannot reflash the hub, reset the Zigbee network
+            (zigbee.reset), delete devices (device.delete) or change
+            settings (settings.set) -- only reads and recoverable device,
+            rule and group operations. On exposes
             exactly the privileged list in zhac-components'
             components/remote_client/remote_allow.cpp (kRemotePrivilegedCmds).
             Turn on only for a cloud endpoint you operate and trust.

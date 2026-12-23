@@ -30,10 +30,6 @@
 // option unset -- nothing is versioned, nothing is rewritten on boot.
 bool device_options_set(uint64_t ieee, const char* json, size_t len);
 
-// Copy the stored options JSON for `ieee` into `out` (NUL-terminated).
-// Returns the string length, or 0 if nothing stored (out set to "").
-size_t device_options_get_json(uint64_t ieee, char* out, size_t cap);
-
 // Boot: re-apply every persisted options blob to device_shadow. Call once
 // after device_shadow_init + the device-pool restore.
 void device_options_restore_all();

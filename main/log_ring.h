@@ -35,13 +35,3 @@ bool log_sinks_get_mqtt_enabled();
 bool log_sinks_get_ws_enabled();
 char log_sinks_get_mqtt_level();
 char log_sinks_get_ws_level();
-
-// Telemetry counters (for /api/status + soak tests).
-uint32_t log_sinks_mqtt_published();
-uint32_t log_sinks_mqtt_dropped_rate();
-uint32_t log_sinks_mqtt_dropped_disconnected();
-
-// Explicit P4-sourced log entry. Called from hap_bridge's LOG_LINE
-// handler so the `src` field on MQTT/WS reads "p4" instead of "s3".
-// Writes to the ring AND to the live sinks.
-void log_sinks_publish_p4(char level, const char* tag, const char* msg);

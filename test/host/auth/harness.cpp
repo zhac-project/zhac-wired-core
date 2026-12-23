@@ -244,7 +244,7 @@ static std::string boot() {          // a reboot: auth_init again, returning wha
     auth_init();
     return g_serial;
 }
-static std::string current_token() { char t[33]; auth_token_copy(t, sizeof(t)); return t; }
+static std::string current_token() { return g_nvs["token"]; }
 
 // ── checks ──────────────────────────────────────────────────────────────────
 static int g_fail = 0;
@@ -554,11 +554,6 @@ int main() {
            get(kPoll + id1, 72) == "404 Not Found" && g_resp.find("token") == std::string::npos);
     expect("  the asker gets the API token", get(kPoll + id1, 71) == "200 OK" && resp_token() == tok &&
            g_resp == "{\"status\":\"approved\",\"token\":\"" + tok + "\"}");
-    {
-        char via[33];
-        auth_token_copy(via, sizeof(via));
-        expect("  which is auth_token_copy's", resp_token() == via);
-    }
     expect("  the log says it was handed over, to the peer",
            g_log.find("pairing approved: token handed to 10.0.0.71") != std::string::npos);
     expect("  the second poll gets 404", get(kPoll + id1, 71) == "404 Not Found" &&

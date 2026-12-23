@@ -6,8 +6,7 @@
 //
 // WHAT AN INTERVIEW IS HERE
 // -------------------------
-// Identical in outcome to the ZNP path in zhac-components/zigbee_mgr, because
-// the rest of ZHAC reads the result, not the transport:
+// The rest of ZHAC reads the result:
 //
 //   Node_Desc_req      -> logical device type + manufacturer code
 //   Active_EP_req      -> endpoint list                     -> TOPOLOGY_READY
@@ -26,15 +25,13 @@
 // callbacks would spread one logical operation across a dozen entry points
 // with no obvious place to keep retry state. Instead each request is issued
 // and then awaited on a semaphore from a dedicated task, which reads top to
-// bottom and mirrors the ZNP implementation's shape. The callbacks do nothing
+// bottom. The callbacks do nothing
 // but copy their result into a slot and post the semaphore.
 //
 // Only one interview runs at a time, so a single set of result slots is safe.
 // That is also correct behaviour: interviewing two devices at once on a
 // single-radio coordinator just makes both slower and more likely to time out.
 #include "sdkconfig.h"
-
-#if CONFIG_ZHAC_ESP_ZIGBEE
 
 #include "esp_zb_interview.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
@@ -1058,5 +1055,3 @@ bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,
     xSemaphoreGive(s_basic_sem);
     return true;
 }
-
-#endif  // CONFIG_ZHAC_ESP_ZIGBEE

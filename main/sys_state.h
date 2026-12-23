@@ -23,7 +23,6 @@ void sys_state_init();
 
 bool sys_metrics_enabled();
 bool sys_ap_disabled();
-bool sys_auth_enabled();
 // Set by main when the NVS partition could not be initialised: the hub runs
 // locked and empty until the owner erases storage (system.storage_reset).
 void sys_set_storage_error(bool err);
@@ -42,7 +41,6 @@ const char* sys_start_failure();
 // next restart brings the old value back.
 bool sys_set_metrics_enabled(bool en);   // persists sys_cfg/metrics_en
 bool sys_set_ap_disabled(bool dis);      // persists sys_cfg/ap_disabled
-bool sys_set_auth_enabled(bool en);      // applies to ws_server + persists zhac_auth/enabled; false: not saved
 
 // Timezone: a POSIX TZ string ("EET-2EEST,M3.5.0/3,M10.5.0/4") -- printable
 // ASCII without spaces or quotes, under 64 bytes -- or "": never set, UTC.
@@ -106,10 +104,3 @@ bool sys_set_log_cloud(uint8_t level);
 // (esp_zb_linkstat_set_thresholds).
 zblink::Thresholds sys_link_thresholds();
 bool sys_set_link_thresholds(const zblink::Thresholds& t);
-
-// Copy the current API token into out (33 bytes incl NUL). Returns length.
-size_t sys_get_api_token(char* out, size_t cap);
-
-// Generate a fresh 32-hex-char token, persist it, apply to ws_server if auth
-// is enabled, and copy it into out (cap >= 33). Returns true on success.
-bool sys_rotate_api_token(char* out, size_t cap);

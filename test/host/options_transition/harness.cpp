@@ -67,8 +67,12 @@ static void expect(const char* what, bool ok) {
 
 static bool set(uint64_t ieee, const char* json) { return device_options_set(ieee, json, std::strlen(json)); }
 static std::string stored(uint64_t ieee) {
-    char b[256];
-    device_options_get_json(ieee, b, sizeof(b));
+    char key[16], b[256] = "";
+    opt_key(ieee, key);
+    nvs_handle_t h = 0;
+    nvs_open("zhac_opt", NVS_READONLY, &h);
+    size_t n = sizeof(b);
+    if (nvs_get_str(h, key, b, &n) != ESP_OK) b[0] = '\0';
     return b;
 }
 static void put_raw(uint64_t ieee, const char* json) {   // a record as some firmware wrote it
