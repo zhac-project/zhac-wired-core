@@ -50,16 +50,20 @@ RCP_EXTRA_DEFAULTS=$PWD/tools/c6-rcp-installer/rcp-ota.defaults \
 # 2. the installer (embeds build.rcp-ota/build/esp_ot_rcp.bin)
 cd tools/c6-rcp-installer
 idf.py set-target esp32p4 && idf.py build
-idf.py merge-bin -o c6-rcp-installer-merged.bin     # fallback only, see below
 ```
 
-## Flash: the safe way (keeps NVS, including the admin password)
+## Flash (keeps NVS, including the admin password)
 
 The installer uses **the same `partitions.csv`** as zhac-wired-core (table at `0xC000`,
 bootloader at `0x2000`, `nvs` at `0xD000` 64K, `otadata` at `0x1D000` 8K, `ota_0` at
-`0x20000`, 7M; 6M on hubs installed before 2026-12). Write only the app into `ota_0`, and erase only `otadata` so the bootloader
-already on the board picks `ota_0`. Do not write the bootloader, the partition table or
-NVS.
+`0x20000`, 7M; 6M on hubs installed before 2026-12). A release has only the app,
+`zhac-c6-rcp-installer-p4-rev1x-<tag>-app.bin` (`-rev3x-` on v3.x silicon). The browser flasher
+writes it at `0x20000` together with the hub's bootloader, partition table and otadata of the
+same release and silicon family.
+
+On a board that already runs zhac-wired-core, write only the app into `ota_0`, and erase only
+`otadata` so the bootloader already on the board picks `ota_0`. Do not write the bootloader, the
+partition table or NVS.
 
 Connect to the CH340 USB-C port. The port is usually `/dev/ttyUSB0`.
 
@@ -78,9 +82,9 @@ idf.py -p /dev/ttyUSB0 monitor        # resets the P4; or any terminal @115200
 The run takes about 5 to 30 s. The OTA itself is a few seconds; a failed SDIO connect
 waits through its retries first.
 
-**Fallback (wipes NVS):** `esptool --chip esp32p4 -p /dev/ttyUSB0 -b 460800 write-flash
-0x0 build/c6-rcp-installer-merged.bin`. The merged image covers `0x0`–`0xF84B0` and pads
-the NVS region with `0xFF`.
+On a new board, or when the table differs, `idf.py -p /dev/ttyUSB0 flash` writes the
+bootloader, the partition table and otadata too. Do not merge them into one image for `0x0`:
+it would pad the NVS region with `0xFF` and wipe a hub's rules, password and settings.
 
 ## Back to zhac-wired-core
 

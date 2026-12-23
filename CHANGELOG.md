@@ -45,6 +45,9 @@ contents become the release-tag annotation at `just release`.
   flash, so with the settings store full the change was gone after a restart. The hub now waits for the write, 2 seconds
   at most, and otherwise answers with the reason: a new rule is not added, any other change works until a restart while
   the hub goes on trying to save it.
+- **Installing the Zigbee radio again (ESP32-P4) no longer wipes the hub.** The release had the radio installer as one
+  image for offset 0, which also cleared the rules, the password and the settings. It now has only the installer's app
+  (`-app.bin`), which is written next to the hub's own bootloader, partition table and otadata.
 - **"Download backup" and the Rules page leave out no rule.** The hub cut its rule list at 16 KB without saying so. Rules
   with long texts reach that at about 27 of the 64 a hub can hold, so a backup lacked the rest, and a restore could
   create a second copy of a rule it did not see. The page now gets every rule. Take a new backup if you have more long

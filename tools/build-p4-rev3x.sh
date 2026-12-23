@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Build the ESP32-P4 silicon v3.x images, each merged for offset 0:
-#   build.p4rev3x/zhac-wired-p4-rev3x.bin                       the hub
-#   tools/c6-rcp-installer/build.rev3x/c6-rcp-installer-merged.bin  the C6 radio installer
+# Build the ESP32-P4 silicon v3.x images:
+#   build.p4rev3x/zhac-wired-p4-rev3x.bin                    the hub, merged for offset 0
+#   tools/c6-rcp-installer/build.rev3x/c6_rcp_installer.bin  the C6 radio installer, the app for 0x20000
 # Same sources as the v1.x images; only sdkconfig.defaults.p4rev3x is added,
 # last, so it overrides the v1.x gate. A script rather than a workflow line
 # because the defaults list needs a quoted ';'.
@@ -31,7 +31,6 @@ hub merge-bin -o zhac-wired-p4-rev3x.bin
 "$ROOT/tools/check_resolved_config.sh" "$ROOT/build.p4rev3x/sdkconfig" rev3x
 
 installer build
-installer merge-bin -o c6-rcp-installer-merged.bin
 grep -qx 'CONFIG_ESP32P4_REV_MIN_FULL=301' "$INST/build.rev3x/sdkconfig" || {
     echo "FAIL: the v3.x installer did not resolve to REV_MIN_FULL=301" >&2; exit 1; }
 echo "OK: v3.x installer revision family"
