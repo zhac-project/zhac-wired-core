@@ -342,6 +342,20 @@ int main() {
     expect("an unbind the device refused: \"unbind failed\"",
            wait_replies(1) && call(0).what == "unbind" && reply(0).text.find("unbind failed") != std::string::npos);
 
+    // The hub binds a device to itself only. A caller that names another target used to get "ok" for a bind to the hub.
+    for (const char* dst : {"\"0xA4C1380000000002\"", "\"nonsense\"", "7"}) {
+        reset();
+        d = req((std::string("{\"args\":{" PLUG ",\"src_ep\":1,\"cluster\":6,\"dst_ieee\":") + dst + "}}").c_str());
+        cmd_device_bind(7, 104, d);
+        expect("a bind to anything but the hub is refused, without the radio",
+               replies() == 1 && reply(0).text.find("only to the hub") != std::string::npos && call(0).what.empty());
+    }
+    reset();
+    d = req("{\"args\":{" PLUG ",\"src_ep\":1,\"cluster\":6,\"dst_ieee\":\"0x00124B0000000C00\"}}");
+    cmd_device_bind(7, 105, d);
+    answer();
+    expect("  one that names the hub itself goes out", wait_replies(1) && call(0).what == "bind" && call(0).coord == kCoord);
+
     // device.groups.add / remove / refresh
     reset();
     t0 = steady_clock::now();
