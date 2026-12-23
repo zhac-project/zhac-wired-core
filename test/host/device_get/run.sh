@@ -22,8 +22,10 @@ trap 'rm -rf "$W"' EXIT
 cp "$H/esp_heap_caps.h" "$H/slice_tu.cpp" "$H/harness.cpp" "$W/"
 
 WSB=${WS_SRC:-$R/ws_bridge.cpp}
+# the browsers and the cloud hear of a dropped value only through this handler
+grep -q '^    event_bus_subscribe(EventType::ATTR_REMOVED, on_attr_removed,' "$WSB" || { echo "on_attr_removed is not subscribed" >&2; exit 97; }
 : > "$W/ws_slice.inc"
-for f in send_err parse_ieee support_fields link_fields ota_fields cmd_device_get on_zcl_attr; do
+for f in send_err parse_ieee support_fields link_fields ota_fields cmd_device_get on_zcl_attr on_attr_removed; do
     sed -n "/^static [a-z_0-9]* $f(.*{\$/,/^}/p" "$WSB" > "$W/$f.part"
     test "$(wc -l < "$W/$f.part")" -gt 4          # the slice found the whole function
     test "$(grep -c '^}' "$W/$f.part")" -eq 1     # and only that function

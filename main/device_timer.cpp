@@ -248,7 +248,7 @@ void publish(const dtimer::Gang& g, bool force_idle) {
             if (wall) dtimer::fmt_iso_utc(wall, iso);
             device_shadow_update_optimistic_str(g.ieee, key, iso);
         } else if (force_idle || device_shadow_get_attr(g.ieee, key, &cur)) {
-            // The removal emits nothing: "" first, so every client (web page, MQTT, Home Assistant) sees it end.
+            // "" first: MQTT and Home Assistant are not told of a removal (attr.removed: the hub page and the cloud).
             device_shadow_update_optimistic_str(g.ieee, key, "");
             device_shadow_remove_attr(g.ieee, key);
         }

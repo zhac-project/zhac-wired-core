@@ -60,9 +60,21 @@ static std::map<std::string, std::string> g_long;
 static std::map<std::string, bool> g_long_json;   // the decoder marked it JSON (C10 fix round 1)
 // The attr.changed pushes (on_zcl_attr, slice_tu.cpp).
 static std::vector<std::string> g_pushes;
-void harness_push(const char*, const char* payload, size_t len, bool) { g_pushes.emplace_back(payload, len); }
+static std::string g_push_name;     // the last one's event name
+static bool g_push_cloud = false;   // and whether the cloud gets it
+void harness_push(const char* event, const char* payload, size_t len, bool to_cloud) {
+    g_push_name = event;
+    g_push_cloud = to_cloud;
+    g_pushes.emplace_back(payload, len);
+}
 #include "event_bus.h"
 void h_on_zcl_attr(const Event& e);
+void h_on_attr_removed(const Event& e);
+bool device_shadow_get_attr(uint64_t, const char* key, ShadowAttr* out) {
+    for (const ShadowAttr& a : g_attrs)
+        if (!std::strncmp(a.key, key, sizeof(a.key))) { *out = a; return true; }
+    return false;
+}
 bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowText* out) {
     const size_t n = strnlen(str_val, ATTR_STR_MAX);
     if (n == kZclLongMarkLen && str_val[0] == kZclLongMark) {
@@ -299,6 +311,25 @@ int main() {
         for (unsigned char c : g_pushes.size() == 2 ? g_pushes[1] : std::string()) pclean &= c >= 0x20;
         CHECK(pclean && !deserializeJson(p1, g_pushes[1]) && p1["value"] == texts.at("ctl"),
               "  and one with a control character as its text, no raw control byte");
+
+        // A value the hub dropped (Re-interview, a deleted alarm profile): the page and the cloud drop it too.
+        Event gone{};
+        gone.type = EventType::ATTR_REMOVED;
+        auto& gz = *reinterpret_cast<ZclAttrEvent*>(gone.data);
+        gz.ieee = kIeee;
+        std::strcpy(gz.key, "state\"1");
+        g_pushes.clear();
+        h_on_attr_removed(gone);
+        JsonDocument p2;
+        char ieee_s[20];
+        std::snprintf(ieee_s, sizeof(ieee_s), "0x%016llX", static_cast<unsigned long long>(kIeee));
+        CHECK(g_pushes.size() == 1 && g_push_name == "attr.removed" && g_push_cloud && !deserializeJson(p2, g_pushes[0]) &&
+                  p2.as<JsonObject>().size() == 2 && p2["ieee"] == ieee_s && p2["key"] == "state\"1",
+              "attr.removed: the device and the key, to the page and the cloud");
+        std::strcpy(gz.key, "ctl");
+        g_pushes.clear();
+        h_on_attr_removed(gone);
+        CHECK(g_pushes.empty(), "  not when the value has come again meanwhile (its attr.changed may go out first)");
         g_long.clear();
         g_long_json.clear();
         g_attrs = keep;

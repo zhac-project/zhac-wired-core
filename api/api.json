@@ -1,5 +1,5 @@
 {
-  "api_version": "1.0",
+  "api_version": "1.1",
   "rest": [
     {"method": "GET", "path": "/*", "auth": "public"},
     {"method": "POST", "path": "/api/auth/login", "auth": "public"},
@@ -154,6 +154,7 @@
     {"name": "alert", "reach": "cloud"},
     {"name": "attr.bulk", "reach": "both"},
     {"name": "attr.changed", "reach": "both"},
+    {"name": "attr.removed", "reach": "both"},
     {"name": "device.added", "reach": "both"},
     {"name": "device.removed", "reach": "both"},
     {"name": "group.added", "reach": "both"},

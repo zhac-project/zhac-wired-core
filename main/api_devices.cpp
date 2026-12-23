@@ -143,16 +143,9 @@ static esp_err_t handle_get_devices(httpd_req_t* req) {
 
 // ── POST /api/device/reinterview ────────────────────────────────────────
 //
-// Body: {"ieee":"0x..."}. Re-runs the full ZNP interview (Active EP,
-// Simple Desc, Basic-cluster reads); when interview completes the
-// zigbee_configure_queue picks up the device and fires
-// `zhac_adapter_configure` which walks the def's bindings + reports
-// + config_steps (read-on-join etc.).
-//
-// Use for: paired devices that joined before the def gained a
-// configure pipeline (e.g. ZG-204Z paired before sensitivity /
-// keep_time landed) — they won't auto-refire configure on flash
-// since they never re-join. The SPA "Reinterview" button hits this.
+// Body: {"ieee":"0x..."}. As the page's Re-interview button (WS
+// device.reinterview, ws_bridge.cpp): interviewed and configured again,
+// and the values it no longer has are forgotten.
 static esp_err_t handle_device_reinterview(httpd_req_t* req) {
     char buf[64];
     int n = http_read_body(req, buf, sizeof(buf));
