@@ -47,6 +47,7 @@
 #include "esp_zb_iv_requeue.h"
 #include "esp_zb_req_gen.h"
 
+#include "device_shadow.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "event_bus.h"
@@ -69,6 +70,7 @@
 #include "zigbee_pool.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 
 static const char* TAG = "esp_zb_iv";
@@ -993,10 +995,24 @@ bool zb_interview_forget(uint64_t ieee) {
     return gone;
 }
 
+// Forgets the values the device no longer has: its definition gave the key up, and it has not come since the hub started
+// (`ts` is 0 after a restore). A definition changes with the firmware, so such a value (`state` on a Moes BHT-002, now
+// `system_mode`) never comes again, and rules would read it for good. What the definition still names stays: a sleepy
+// sensor's last state, or a setting only the hub holds, would not come back by itself.
+static void forget_outdated_values(const ZapDevice& d) {
+    uint16_t n = 0;
+    ShadowAttr* a = device_shadow_copy_attrs(d.ieee_addr, &n);
+    for (uint16_t i = 0; a && i < n; i++) {
+        if (a[i].ts != 0 || zhac_adapter_key_known(d.ieee_addr, d.model_id, d.manufacturer_name, a[i].key)) continue;
+        device_shadow_remove_attr(d.ieee_addr, a[i].key);
+    }
+    free(a);
+}
+
 bool zb_interview_trigger(uint64_t ieee) {
     ZapDevice snap{};
-    if (!zigbee_pool_snapshot(ieee, &snap)) {
-        ESP_LOGW(TAG, "reinterview: %016llx not in pool",
+    if (!zigbee_pool_snapshot(ieee, &snap) || snap.protocol != PROTO_ZIGBEE) {   // the hub's own have no radio
+        ESP_LOGW(TAG, "reinterview: %016llx is no Zigbee device in the pool",
                  (unsigned long long)ieee);
         return false;
     }
@@ -1006,7 +1022,13 @@ bool zb_interview_trigger(uint64_t ieee) {
     // as for an announce, the attempt running on another device stops within a step slice, while this one is awake
     // (set before the send: the task clears it at each dequeue, so a later set would cut this request's own attempt).
     if (s_active_ieee != 0 && s_active_ieee != ieee) s_preempt = true;
-    return xQueueSendToFront(s_join_q, &r, 0) == pdTRUE;
+    if (xQueueSendToFront(s_join_q, &r, 0) != pdTRUE) return false;
+    // Only now: a refused press changes nothing. Configured again once the interview is through (its round trips take far
+    // longer than these lines), by the definition it has now, which also asks for its values (a Tuya device sends them
+    // all then); the worker skips a device that is DONE.
+    zigbee_pool_with_device(ieee, [](ZapDevice* d, void*) { configure_again(d); }, nullptr);
+    forget_outdated_values(snap);
+    return true;
 }
 
 void zb_interview_note_traffic(uint64_t ieee) {

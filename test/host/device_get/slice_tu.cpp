@@ -40,9 +40,14 @@ static void push_event(const char* event, const char* payload, size_t len, bool 
     harness_push(event, payload, len, to_cloud);
 }
 static uint32_t esp_zigbee_backend_wall_clock_s() { return 0; }
+static void ws_push(const char* event, JsonDocument& data) {
+    char buf[256];
+    push_event(event, buf, serializeJson(data, buf, sizeof(buf)));
+}
 
 #include "ws_slice.inc"
 
 void h_on_zcl_attr(const Event& e) { on_zcl_attr(e); }
+void h_on_attr_removed(const Event& e) { on_attr_removed(e); }
 
 void h_device_get(int fd, uint32_t id, JsonDocument& doc) { cmd_device_get(fd, id, doc); }

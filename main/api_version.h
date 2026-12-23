@@ -9,7 +9,7 @@
 #pragma once
 
 #define ZHAC_API_VERSION_MAJOR 1
-#define ZHAC_API_VERSION_MINOR 0
+#define ZHAC_API_VERSION_MINOR 1
 
 #define ZHAC_API_VERSION_STR_(x) #x
 #define ZHAC_API_VERSION_STR(x) ZHAC_API_VERSION_STR_(x)

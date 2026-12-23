@@ -11,6 +11,23 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **Push `attr.removed` `{ieee, key}`: the hub dropped a stored value.** Re-interview, a deleted safety profile and a
+  renamed or removed Hub I/O pin take a value away, but a client learnt it only by asking for the device again. API
+  version 1.1.
+
+### Fixed
+
+- **Re-interview clears the values a device no longer has.** v2026120401 promised it, but the change was made in a file
+  this firmware does not contain, so a value that an update took out of the device's definition (`state` on a Moes
+  BHT-002, now `system_mode`) stayed on the page and in rules. The button now forgets such a value if it has not come
+  since the hub started, and after the interview the hub configures the device again, which it skipped for a configured
+  one, so that it sends its values. What the definition still names stays: the last state of a sleeping sensor, and
+  settings only the hub keeps. A few values the hub knows only from a device's reports (extra readings of some
+  thermostats, locks and covers) can go as well and come back with the next one. If the join queue is full the button
+  reports a failure and nothing is forgotten. Not tested on hardware yet.
+
 ## [v2026122101] - 2026-12-21
 
 ### Added

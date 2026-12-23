@@ -22,9 +22,10 @@ void zb_interview_init();
 // address: the device is awake now), else to the tail (an adoption).
 void zb_interview_enqueue(uint64_t ieee, uint16_t nwk, bool front);
 
-// Re-run the interview for a device already in the pool (REST
-// /api/device/reinterview), at the head of the join queue. Returns false if the
-// device is unknown or the queue is full.
+// Re-interview (the device page's button): the interview runs again, at the head
+// of the join queue, and the device is configured again after it. The values it
+// no longer has (its definition changed) are forgotten. Returns false, with nothing
+// changed, if the device is unknown, one of the hub's own, or the queue is full.
 bool zb_interview_trigger(uint64_t ieee);
 
 // Handle a device announcement. Decides between the rejoin fast path (device

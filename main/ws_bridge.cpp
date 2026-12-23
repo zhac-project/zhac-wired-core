@@ -548,12 +548,10 @@ static void reply_auth_ok(int fd, uint32_t id) {
 
 // ── device.reinterview ────────────────────────────────────────────────
 //
-// SPA action: re-run the full ZNP interview (Active EP / Simple Desc /
-// Basic-cluster reads). On completion `zigbee_configure_queue` picks up
-// the device and fires `zhac_adapter_configure` which walks the def's
-// bindings + reports + config_steps. Use when the device was paired
-// before a definition gained new wiring (e.g. ZG-204Z's read-on-join
-// for sensitivity / keep_time).
+// SPA action: the interview again, then the device is configured again by
+// the definition it has now, and the values it no longer has are forgotten
+// (esp_zb_interview.cpp zb_interview_trigger). Use when a definition
+// changed after the device was paired.
 static void cmd_device_reinterview(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"] | (const char*)nullptr;
     if (!ieee_s || !ieee_s[0]) { send_err(fd, id, "missing ieee"); return; }
@@ -2537,6 +2535,21 @@ static void on_zcl_attr(const Event& e) {
     if (buf != small) heap_caps_free(buf);
 }
 
+// The hub dropped a stored value (device_shadow_remove_attr): the hub page and the cloud drop it too. Unless it has come
+// again meanwhile: the bus hands each type of event over in turn, so its attr.changed may already be out.
+static void on_attr_removed(const Event& e) {
+    if (!push_listeners()) return;
+    const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
+    ShadowAttr now;
+    if (device_shadow_get_attr(z.ieee, z.key, &now)) return;
+    char ieee_s[20];
+    snprintf(ieee_s, sizeof(ieee_s), "0x%016" PRIX64, z.ieee);
+    JsonDocument p;
+    p["ieee"] = ieee_s;
+    p["key"]  = z.key;
+    ws_push("attr.removed", p);
+}
+
 static void on_device_join(const Event& e) {
     if (!push_listeners()) return;
     // DEVICE_JOIN payload starts with ieee + friendly name; encode the
@@ -2629,6 +2642,7 @@ void ws_bridge_install() {
     // no-report devices reflect in the SPA + cloud. The rule engine ignores it
     // (subscribes to ZCL_ATTR only). Mirrors main-core hap_dispatch.
     event_bus_subscribe(EventType::SHADOW_OPTIMISTIC, on_zcl_attr);
+    event_bus_subscribe(EventType::ATTR_REMOVED, on_attr_removed, nullptr, 32);   // one Re-interview can drop many
     event_bus_subscribe(EventType::DEVICE_JOIN, on_device_join);
     event_bus_subscribe(EventType::DEVICE_LEAVE, on_device_leave);
     event_bus_subscribe(EventType::DEVICE_SEEN, on_device_availability);
