@@ -17,9 +17,13 @@ contents become the release-tag annotation at `just release`.
   own interval, and rules that wait for it run (zhac-components). The page's motion light recipe uses the light's own off
   timer, which survives a restart (www-spa).
 - **Arming names a silent sensor.** The notice says "Armed (Away), but Front door is offline"; until now a door sensor with
-  a dead battery was guarded in name only. A sensor removed while its door was open no longer refuses every arm.
+  a dead battery was guarded in name only. One silent since before the hub's restart is named too. A sensor removed while
+  its door was open no longer refuses every arm.
 - **Rules that could never run are refused when they are saved**, with the reason (zhac-components). Rules that are
   already stored stay as they are.
+- **Extra spaces in a rule's trigger no longer keep it from running** (zhac-components): `ON motion#occupancy   DO …` and
+  `ON door#contact = 1 DO …` were saved and never ran. **Such a rule that is already stored starts to run after the
+  update**: look through your rules first.
 - **`device.bind` refuses a target other than the hub.** It used to answer OK and bind the device to the hub.
 
 ### Removed

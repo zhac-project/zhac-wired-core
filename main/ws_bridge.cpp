@@ -1379,14 +1379,8 @@ static void cmd_groups_all(int fd, uint32_t id) {
 
 // ── uplink.get ────────────────────────────────────────────────────────
 //
-// The SPA asks this before rendering a device's Options tab. Without it the
-// call rejects and the tab shows "Couldn't load RainMaker status" with a Retry
-// button -- on every device, forever, on a SKU that has no RainMaker by design
-// (tools/check_sku_invariants.sh makes that a build failure, not a convention).
-//
-// Answering "none" is the truthful answer and makes the SPA render its correct
-// "RainMaker bridging is off" copy instead of an error. There is deliberately
-// no uplink.set: there is nothing here to switch to.
+// Always "none": this hub has no RainMaker uplink and never had an uplink.set.
+// Pages before 2026-12 ask; the command stays until API 2.0 (docs/API_CONTRACT.md).
 // ota.update {url, allow_older?} — see ota_update.h. Replies at once; progress
 // follows as ota.start / ota.progress / ota.complete events (target "self").
 static void cmd_ota_update(int fd, uint32_t id, JsonDocument& doc) {
