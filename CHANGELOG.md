@@ -47,7 +47,7 @@ contents become the release-tag annotation at `just release`.
 - **"Rule saved" means it is saved.** Creating, changing, deleting or switching a rule answered OK before the rule was in
   flash, so with the settings store full the change was gone after a restart. The hub now waits for the write, 2 seconds
   at most, and otherwise answers with the reason: a new rule is not added, any other change works until a restart while
-  the hub goes on trying to save it.
+  the hub goes on trying to save it. Pressing Save again then saves, and does not say that somebody else changed the rule.
 - **Installing the Zigbee radio again (ESP32-P4) no longer wipes the hub.** The release had the radio installer as one
   image for offset 0, which also cleared the rules, the password and the settings. It now has only the installer's app
   (`-app.bin`), which is written next to the hub's own bootloader, partition table and otadata.

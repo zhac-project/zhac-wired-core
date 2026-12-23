@@ -558,6 +558,17 @@ static void test_rule_update() {
       h_rule_update(1, 3, q2);
       CHECK(one() == R"({"id":3,"ok":false,"err":"changed"})" && g_upd.size() == 1, "stale base: changed, nothing written"); }
 
+    // A save that flash refused leaves the new text in force until a restart: the second Save still names the old base,
+    // and nobody else has edited.
+    g_store[0] = mk_rule(3, "porch", "ON a#b=3 DO log c ENDON");
+    { JsonDocument q = upd_req(3, "ON a#b=3 DO log c ENDON", FP_PLAIN);
+      h_rule_update(1, 13, q);
+      CHECK(one() == R"({"id":13,"ok":true})" && g_upd.size() == 2, "the text the hub has already: saved, no conflict");
+      JsonDocument q2 = upd_req(3, "ON a#b=3 DO log c END", FP_PLAIN);
+      h_rule_update(1, 14, q2);
+      CHECK(one() == R"({"id":14,"ok":false,"err":"changed"})" && g_upd.size() == 2, "a part of it is another text: changed"); }
+    g_upd.pop_back();
+
     // a Cyrillic text with quotes: the fingerprint is over the UTF-8 bytes
     { JsonDocument q = upd_req(4, "ON a#b=5 DO log c ENDON", FP_CYR);
       h_rule_update(1, 4, q);

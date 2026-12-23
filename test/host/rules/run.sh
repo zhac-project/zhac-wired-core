@@ -70,7 +70,7 @@ case "${MUTANT:-}" in
     no_sort)          mutate ws_slice.inc 's/^\( *\)std::sort(.*$/\1;/' ;;
     cursor_lt)        mutate ws_slice.inc 's/slots\[i\]\.rule_id <= after/slots[i].rule_id < after/' ;;
     no_budget)        mutate ws_slice.inc 's/used + rn + 1 > kRemotePageBudget/used + rn + 1 > 1000000/' ;;
-    no_base)          mutate ws_slice.inc 's/std::strcmp(fp, base) == 0;/true;/' ;;
+    no_base)          mutate ws_slice.inc 's/std::strcmp(fp, base) == 0));/true));/' ;;
     no_clamp)         mutate ws_slice.inc 's/cur->src_len <= sizeof(cur->src) ? cur->src_len : sizeof(cur->src)/cur->src_len/' ;;
     list_cut)         mutate ws_slice.inc 's/fd != REMOTE_VIRTUAL_FD/false/' ;;
     no_lock)          mutate ws_slice.inc 's/^    EditLock lock(g_edit_mutex);.*$//' ;;

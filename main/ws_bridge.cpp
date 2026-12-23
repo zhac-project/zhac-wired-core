@@ -1689,9 +1689,11 @@ static void cmd_rule_update(int fd, uint32_t id, JsonDocument& doc) {
     if (const char* base = doc["args"]["base"] | (const char*)nullptr) {
         auto* cur = new (std::nothrow) RuleSlot{};
         char fp[65] = "";
-        const bool same = cur && rule_store_load(rid, cur) &&
-            sha256_hex(cur->src, cur->src_len <= sizeof(cur->src) ? cur->src_len : sizeof(cur->src), fp) &&
-            std::strcmp(fp, base) == 0;
+        const bool have = cur && rule_store_load(rid, cur);
+        const size_t n = !have ? 0 : cur->src_len <= sizeof(cur->src) ? cur->src_len : sizeof(cur->src);
+        // The text being sent is there already when flash refused the save before this one: no conflict.
+        const bool same = have && ((n == std::strlen(dsl) && std::memcmp(cur->src, dsl, n) == 0) ||
+                                   (sha256_hex(cur->src, n, fp) && std::strcmp(fp, base) == 0));
         delete cur;
         if (!same) { send_err(fd, id, "changed"); return; }
     }
