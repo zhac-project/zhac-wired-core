@@ -34,6 +34,10 @@ contents become the release-tag annotation at `just release`.
   name, which took the place of the real one. It now carries the device's `device.list` row. And the list a remote client
   reads left out `offline`, `local` and `weak`, so after a reconnect a dead plug looked online; its rows are now the same
   as the hub page's.
+- **A password change that fails halfway no longer locks you out.** The password was stored as two records; when the
+  settings store was full or the power went between them, the hub took neither the old nor the new password after the
+  next restart. Now one of the two always works. A password set before stays, and the hub still has its password if it
+  goes back to older firmware.
 - **"Download backup" and the Rules page leave out no rule.** The hub cut its rule list at 16 KB without saying so. Rules
   with long texts reach that at about 27 of the 64 a hub can hold, so a backup lacked the rest, and a restore could
   create a second copy of a rule it did not see. The page now gets every rule. Take a new backup if you have more long

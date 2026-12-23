@@ -97,10 +97,16 @@ esp_err_t nvs_get_blob(nvs_handle_t, const char* k, void* out, size_t* len) {
     auto it = g_nvs.find(k); if (it == g_nvs.end() || it->second.size() > *len) return ESP_FAIL;
     memcpy(out, it->second.data(), it->second.size()); *len = it->second.size(); return ESP_OK;
 }
+static int g_steps_left = -1;     // >= 0: after so many blob writes and erases the store takes no more (or the power went)
+static bool step() { return g_steps_left < 0 || (g_steps_left > 0 && g_steps_left--); }
 esp_err_t nvs_set_blob(nvs_handle_t, const char* k, const void* v, size_t len) {
+    if (!step()) return ESP_FAIL;
     g_nvs[k] = std::string(static_cast<const char*>(v), len); return ESP_OK;
 }
-esp_err_t nvs_erase_key(nvs_handle_t, const char* k) { return g_nvs.erase(k) ? ESP_OK : ESP_FAIL; }
+esp_err_t nvs_erase_key(nvs_handle_t, const char* k) {
+    if (!step()) return ESP_FAIL;
+    return g_nvs.erase(k) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+}
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void nvs_close(nvs_handle_t) {}
 
@@ -384,6 +390,58 @@ int main() {
     boot();
     expect("  a reboot brings the saved off back: the owner was told it would", !auth_enabled());
 
+
+    // ── a password change the store takes only a part of (it is full, or the power goes): after the restart the hub
+    //    takes a password, the new one if the page was told so, else the old one. Never none ──
+    auth_set_enabled(true);
+    auto change = [&](const std::string& from, const std::string& to) {
+        g_now_us += 61 * 1000000LL;   // the wrong passwords of the turn before are forgiven
+        return post("/api/auth/password", 66, "{\"current\":\"" + from + "\",\"new\":\"" + to + "\"}", "application/json", current_token());
+    };
+    // A hub from before the one record: its password is in two, and the first change is where it moves over.
+    std::map<std::string, std::string> before = g_nvs;
+    if (before.count("pw")) {
+        before["pw_salt"] = before["pw"].substr(0, 16);
+        before["pw_hash"] = before["pw"].substr(16);
+        before.erase("pw");
+    }
+    for (const bool moved : {false, true}) {
+        for (int steps = 0; steps <= 5; steps++) {
+            g_nvs = before;
+            boot();
+            std::string from = "hunter2hunter2";
+            expect("the password stored in two records still signs in", login(66, from.c_str()) == "200 OK");
+            if (moved) {
+                expect("  a change", change(from, "second-password") == "200 OK");
+                from = "second-password";
+            }
+            g_steps_left = steps;
+            const bool said_ok = change(from, "third-password") == "200 OK";
+            expect("  before the restart the hub takes the one it says it has",
+                   login(67, said_ok ? "third-password" : from.c_str()) == "200 OK");
+            g_steps_left = -1;
+            boot();
+            g_now_us += 61 * 1000000LL;
+            const bool now_new = login(68, "third-password") == "200 OK", now_old = login(68, from.c_str()) == "200 OK";
+            expect("  and after it too", said_ok ? now_new && !now_old : !now_new && now_old);
+            if (steps == 5) {
+                expect("  a store with room takes the change", said_ok);
+                expect("  firmware from before the one record finds the same password",
+                       g_nvs["pw_salt"].size() == 16 && g_nvs["pw_salt"] + g_nvs["pw_hash"] == g_nvs["pw"]);
+            }
+        }
+    }
+    // Older firmware changes the password in the two records only. Back on this one, that is the password.
+    boot();
+    const std::string salt3 = g_nvs["pw_salt"], hash3 = g_nvs["pw_hash"];
+    expect("one more change", change("third-password", "fourth-password") == "200 OK");
+    g_nvs["pw_salt"] = salt3;
+    g_nvs["pw_hash"] = hash3;
+    boot();
+    expect("  a password changed by older firmware since is the one that counts",
+           login(69, "third-password") == "200 OK" && login(69, "fourth-password") != "200 OK");
+    g_nvs = before;
+    boot();
 
     // ── link-button pairing (R7) ──
     // A request lasts a minute and the failures of the tests above have long left their window.
