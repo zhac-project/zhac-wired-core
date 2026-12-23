@@ -390,7 +390,9 @@ struct Confirm {
     AlarmOutput out;
 };
 constexpr uint32_t kConfirmS[3] = {15, 60, 300};
-EXT_RAM_BSS_ATTR Confirm s_confirm[kAlarmMaxOutputs];   // 3.6 KB: PSRAM (the filter reads it in the reporting task)
+// One per device and kind. A save empties it, so at most: what that save left to stop, the boot stop, the outputs of now.
+constexpr uint8_t kConfirmMax = 3 * kAlarmMaxOutputs;
+EXT_RAM_BSS_ATTR Confirm s_confirm[kConfirmMax];   // 11 KB: PSRAM (the filter reads it in the reporting task)
 uint32_t s_confirm_gen = 0;
 uint32_t s_cfg_gen = 0;   // a save's count: a command the task planned under an older config is not tracked
 
@@ -413,7 +415,7 @@ void track(const AlarmOutput& o, bool on, uint16_t secs, Sent r, uint32_t cfg_ge
         if (c.used && c.out.ieee == o.ieee && c.out.kind == o.kind) { slot = &c; break; }
         if (!c.used && !slot) slot = &c;
     }
-    if (!slot) return;   // ponytail: one entry per output and as many entries as outputs: cannot be full
+    if (!slot) return;   // cannot be (kConfirmMax)
     if (!report && r == Sent::TAKEN) {
         slot->used = false;
         return;
@@ -483,7 +485,7 @@ struct Pass {
     uint8_t      n_resend;
     uint32_t     confirm_in;
     uint32_t     cfg_gen;   // s_cfg_gen at this look: track() drops what a save overtook
-    struct { AlarmOutput out; bool on, tell; uint16_t secs; uint32_t gen; char profile[kAlarmNameMax]; } resend[kAlarmMaxOutputs];
+    struct { AlarmOutput out; bool on, tell; uint16_t secs; uint32_t gen; char profile[kAlarmNameMax]; } resend[kConfirmMax];
 };
 
 // One more output command of the pass (the caller holds s_mu). They stay in the order of the config's outputs, so
@@ -757,8 +759,10 @@ void run(const Pass& p, bool boot_due) {
         AlarmOutput o{};
         o.ieee  = p.orphans[i].ieee;
         o.kind  = p.orphans[i].kind;
-        o.value = p.orphans[i].value;
-        drive(o, p.orphans[i].keep, 0);
+        // Always a stop: one is sent again whatever the profiles do meanwhile. It sends the opposite of `value`, so
+        // a switch left as set, whose value goes out once more, is turned round.
+        o.value = p.orphans[i].value != p.orphans[i].keep;
+        track(o, false, 0, drive(o, false, 0), p.cfg_gen);
     }
     for (uint8_t i = 0; i < p.n_act; i++)   // each command waits for its device to show it (R03)
         track(p.acts[i].out, p.acts[i].on, p.acts[i].secs, drive(p.acts[i].out, p.acts[i].on, p.acts[i].secs), p.cfg_gen);

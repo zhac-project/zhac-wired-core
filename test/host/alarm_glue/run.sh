@@ -12,7 +12,7 @@
 #   MUTANT=<name> sh run.sh    same, after breaking ONE line in the work copy of alarm.cpp (never in the repo), to
 #                              show the harness can fail: cfg_overwritten | no_orphans | no_keep_follow | st_ignored |
 #                              cloud_one_name | replaces_any | seed_overwrites | filter_passes | no_resend |
-#                              no_confirm | disarm_resends | stale_resend
+#                              no_confirm | disarm_resends | stale_resend | stop_once
 # Needs the sibling zhac-components checkout next to this repo (ZHAC_COMPONENTS overrides) and g++.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
@@ -43,6 +43,7 @@ case "${MUTANT:-}" in
     no_confirm)      mutate 's/if (c.used \&\& c.report \&\& v == c.want \&\& c.out.ieee == z.ieee \&\& !std::strcmp(z.key, out_key(c.out.kind))) c.used = false;/(void)c, (void)v;/' ;;   # a report confirms nothing (R03)
     stale_resend)    mutate 's/if (!resend_current(r.gen)) continue;/if (false \&\& !resend_current(r.gen)) continue;/' ;;   # a resend follows the newer command (final review #1)
     disarm_resends)  mutate 's/if (c.on \&\& s_panel->at(c.out.profile).state == AlarmState::DISARMED) {/if (false) {/' ;;   # a disarm leaves the alarm's commands to be sent again (R03)
+    stop_once)       mutate 's/track(o, false, 0, drive(o, false, 0), p.cfg_gen);/drive(o, false, 0);/' ;;   # the boot stop goes out once, unchecked
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 

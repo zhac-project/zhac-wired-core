@@ -23,6 +23,10 @@ contents become the release-tag annotation at `just release`.
   over the endpoints it knew when the device did not answer, and saved that: a Hue bulb (endpoint 11) that was off at the
   wall got every later command on an endpoint it does not have, until a Re-interview with the bulb on. What the device
   does not answer now stays as it was. Not tested on hardware yet.
+- **After a restart during an alarm the valve closes and the siren stops, also when the device is not back yet.** A minute
+  after the restart the hub sent each output its stop (a water valve its "close") once and looked no further, so one that
+  was still out of reach stayed open or on. It now waits for the device to show it and sends again after 15 s, 60 s and
+  5 minutes, as for every other alarm command; so do the stops for outputs that a settings save took out of a profile.
 - **"Download backup" and the Rules page leave out no rule.** The hub cut its rule list at 16 KB without saying so. Rules
   with long texts reach that at about 27 of the 64 a hub can hold, so a backup lacked the rest, and a restore could
   create a second copy of a rule it did not see. The page now gets every rule. Take a new backup if you have more long
