@@ -199,21 +199,6 @@ void device_options_forget(uint64_t ieee) {
     if (nvs_erase_key(h, key) == ESP_OK) nvs_commit(h);
 }
 
-size_t device_options_get_json(uint64_t ieee, char* out, size_t cap) {
-    if (!out || cap == 0) return 0;
-    out[0] = '\0';
-    nvs_handle_t h = opts_nvs();
-    if (!h) return 0;
-    char key[16];
-    key_for(ieee, key);
-    size_t sz = cap;
-    if (nvs_get_str(h, key, out, &sz) != ESP_OK) {
-        out[0] = '\0';
-        return 0;
-    }
-    return sz > 0 ? sz - 1 : 0;   // nvs_get_str size includes the NUL
-}
-
 // Move records saved under the old hex keys (review F19) to the new ones,
 // once. The owner is found among the devices in the pool; a key two devices
 // shared cannot be told apart and is dropped, as is one of a device that is

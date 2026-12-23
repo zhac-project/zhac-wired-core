@@ -1,15 +1,8 @@
 # SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Two components are conspicuously absent from REQUIRES and must stay absent:
-#
-#   esp_wifi     -- this SKU is Ethernet-only. tools/check_no_rainmaker.sh
-#                   makes that a build failure rather than a convention.
-#   znp_driver / zigbee_mgr / zigbee_backend / ezsp_*
-#                -- no radio in Phase 0. Phase 1 brings exactly one backend,
-#                   esp_zigbee_backend over ot_rcp. The protocol-neutral
-#                   device pool comes from components/zigbee_mgr instead;
-#                   see that component's CMakeLists for why.
+# esp_wifi is absent from REQUIRES and must stay absent: the default images are
+# Ethernet-only. tools/check_sku_invariants.sh makes that a build failure.
 # Ethernet is split into target-neutral plumbing (eth_common.cpp) plus exactly
 # one board/PHY implementation of board_eth_new() -- see main/board_eth.h.
 # Selecting it here rather than with #if inside a shared file means a build for
@@ -122,10 +115,6 @@ idf_component_register(
         esp_driver_i2s
         mdns
         # -- local components/ --------------------------------------------
-        hap_master
-        hap_slave
-        mono_bridge
-        zigbee_mgr
         esp_zigbee_backend
         # Must be required EXPLICITLY. With set(COMPONENTS main) a component
         # that nothing requires is not built -- and a component that is not
@@ -135,8 +124,8 @@ idf_component_register(
         # asserts it.
         espcoredump
         # -- zhac-components ----------------------------------------------
-        hap_protocol
         zap_common
+        zigbee_mgr
         event_bus
         metrics
         zap_store

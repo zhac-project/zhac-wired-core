@@ -53,7 +53,7 @@ case "${MUTANT:-}" in
     level_token_ignored)  mutate sys_state.cpp 's/const bool linked = cloud_token_stored();/const bool linked = true;/' ;;
     level_no_repair)      mutate system_apply_settings.inc 's/const bool saved = sys_set_remote_level(want);/const bool saved = want == was || sys_set_remote_level(want);/' ;;
     level_hook_full)      mutate remote_hooks.inc 's/{ return static_cast<remote_level_t>(sys_remote_level()); }/{ return REMOTE_LEVEL_FULL; }/' ;;
-    auth_unsaved_ok)      mutate system_apply_settings.inc 's/!sys_set_auth_enabled(\(.*\))) return false;/(sys_set_auth_enabled(\1), false)) return false;/' ;;
+    auth_unsaved_ok)      mutate system_apply_settings.inc 's/!auth_set_enabled(\(.*\))) return false;/(auth_set_enabled(\1), false)) return false;/' ;;
     alarm_hook_on)        mutate remote_hooks.inc 's/{ return sys_remote_alarm(); }/{ return true; }/' ;;
     mqtt_unchecked)       mutate system_apply_settings.inc 's/if (!mqtt_glue_check_settings(doc)) return false;/(void)0;/' ;;   # a refused MQTT field (R19)
     tz_late)              mutate system_apply_settings.inc 's/if (doc\["timezone"\].is<const char\*>() \&\& !sys_timezone_ok(doc\["timezone"\].as<const char\*>())) return false;/(void)0;/' ;;   # timezone checked after MQTT applied (R19)
@@ -65,7 +65,7 @@ esac
 
 cd "$W"
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-FLAGS="-DCONFIG_ZHAC_ESP_ZIGBEE=1 -std=c++20 -g -fsanitize=address,undefined -Wall -Wextra -I. -I$AJ -I$NC -I$RCD/include -I$ZB"
+FLAGS="-std=c++20 -g -fsanitize=address,undefined -Wall -Wextra -I. -I$AJ -I$NC -I$RCD/include -I$ZB"
 g++ $FLAGS -c sys_state.cpp -o sys_state.o
 g++ $FLAGS -c log_cloud_core.cpp -o log_cloud_core.o
 g++ $FLAGS -c slice_tu.cpp -o slice_tu.o

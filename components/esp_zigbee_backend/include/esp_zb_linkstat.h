@@ -12,11 +12,8 @@
 // a hook, a copy of one entry in a reader); nothing allocates per frame. The table (~200 x 224 B) is allocated once, in
 // PSRAM, by the first poll or pairing; until then, and when that fails, everything below is a no-op that reports
 // nothing.
-//
-// Without the Zigbee backend (CONFIG_ZHAC_ESP_ZIGBEE off) every call is an inline no-op.
 #pragma once
 
-#include "sdkconfig.h"
 #include "zb_link_stats.h"
 
 #include <cstdint>
@@ -33,8 +30,6 @@ struct LinkView {
     zblink::Sum s;                // the 24 hour window
     uint8_t  flags;               // zblink::Flag bits at the current thresholds
 };
-
-#if CONFIG_ZHAC_ESP_ZIGBEE
 
 // Zigbee task. A frame with a reading (rssi < 0) came from `ieee`.
 void esp_zb_linkstat_rx(uint64_t ieee, int8_t rssi);
@@ -56,16 +51,3 @@ bool esp_zb_linkstat_get(uint64_t ieee, LinkView* out);
 uint8_t esp_zb_linkstat_flags(uint64_t ieee);
 // Any task. The limits the flags use; main pushes them at boot and after a save.
 void esp_zb_linkstat_set_thresholds(const zblink::Thresholds& t);
-
-#else  // no Zigbee backend: nothing is ever heard
-
-inline void esp_zb_linkstat_rx(uint64_t, int8_t) {}
-inline void esp_zb_linkstat_delivery(uint64_t, bool) {}
-inline void esp_zb_linkstat_rejoin(uint64_t) {}
-inline void esp_zb_linkstat_joined(uint64_t) {}
-inline void esp_zb_linkstat_poll(int64_t) {}
-inline bool esp_zb_linkstat_get(uint64_t, LinkView*) { return false; }
-inline uint8_t esp_zb_linkstat_flags(uint64_t) { return 0; }
-inline void esp_zb_linkstat_set_thresholds(const zblink::Thresholds&) {}
-
-#endif

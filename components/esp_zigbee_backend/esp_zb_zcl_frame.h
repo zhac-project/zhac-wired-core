@@ -24,10 +24,6 @@ namespace zhc_zcl {
 //   0    = discrete type; the field is OMITTED entirely
 //   1..4 = analog, width matches the type
 //   0xFF = unsupported -> caller must fail rather than truncate
-//
-// Table matches zhac-components' ZNP path (zcl_commands.cpp) so both radios
-// put identical bytes on air -- a precondition for the design doc's §6.6
-// parity requirement.
 inline uint8_t change_width(uint8_t t) {
     switch (t) {
         case 0x10:                                      // Bool
@@ -213,8 +209,7 @@ inline int configure_report_status(const uint8_t* zcl, size_t len, uint8_t tsn, 
     return 0;   // only the failed records are listed, and ours is not one
 }
 
-// IAS Zone (0x0500) enrollment, the ZNP path's handshake (zigbee_mgr.cpp
-// zcl_maybe_respond_ias_enroll): a sensor that is not enrolled sends Zone
+// IAS Zone (0x0500) enrollment: a sensor that is not enrolled sends Zone
 // Enroll Request (cluster command 0x01) and stays silent until it gets a Zone
 // Enroll Response; a few also want IAS_CIE_Address (0x0010) written first.
 inline bool is_zone_enroll_request(uint16_t cluster, const uint8_t* zcl, size_t len) {

@@ -1098,6 +1098,8 @@ static void texts() {
     alarm_text(AlarmText::REFUSED, "Away", "Bathroom window", 0, t, sizeof(t)); CHECK(std::strcmp(t, "Not armed (Away): Bathroom window is open") == 0, "refused, one");
     alarm_text(AlarmText::REFUSED, "Away", "Bathroom window", 2, t, sizeof(t)); CHECK(std::strcmp(t, "Not armed (Away): Bathroom window and 2 more are open") == 0, "refused, more");
     alarm_text(AlarmText::ARMED, "Night", "", 0, t, sizeof(t)); CHECK(std::strcmp(t, "Armed (Night)") == 0, "armed");
+    alarm_text(AlarmText::ARMED, "Away", "Front door", 0, t, sizeof(t)); CHECK(std::strcmp(t, "Armed (Away), but Front door is offline") == 0, "armed, one sensor silent");
+    alarm_text(AlarmText::ARMED, "Away", "Front door", 2, t, sizeof(t)); CHECK(std::strcmp(t, "Armed (Away), but Front door and 2 more are offline") == 0, "armed, more silent");
     alarm_text(AlarmText::DISARMED, "Fire", "", 0, t, sizeof(t)); CHECK(std::strcmp(t, "Disarmed (Fire)") == 0, "disarmed");
     alarm_text(AlarmText::RESTARTED, "", "", 0, t, sizeof(t)); CHECK(std::strcmp(t, "The hub restarted during an alarm") == 0, "restarted");
     char cut[15];   // "Датчик " is 13 bytes; the 14 that fit would end inside the next Cyrillic letter

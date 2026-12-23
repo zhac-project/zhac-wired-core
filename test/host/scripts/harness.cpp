@@ -8,6 +8,7 @@
 // zhac-wired-core/main/ws_bridge.cpp and api_scripts.cpp (see run.sh) against a fake script store, the real
 // remote_xfer staging slot, and the real Lua 5.5 syntax check. Every reply is checked as strict JSON and strict
 // UTF-8 by code that is NOT the hub's JsonWriter / utf8_seq. Exit code = number of mismatches.
+#include "remote_allow.h"
 #include "stubs.h"
 #include "expect.h"   // FP_BIG_CYR, FP_BIG_CTL: sha256sum of the generated texts (run.sh)
 #include "rest.h"
@@ -91,6 +92,16 @@ static bool name_ok(const char* n) {
     }
     return true;
 }
+// The relay's hooks (remote_allow.h): no case here goes through the cloud gate, so each refuses.
+extern "C" bool remote_scripts_allowed(void) { return false; }
+extern "C" remote_level_t remote_level_now(void) { return REMOTE_LEVEL_VIEW; }
+extern "C" bool remote_alarm_allowed(void) { return false; }
+extern "C" uint64_t remote_alarm_ieee(void) { return 0; }
+extern "C" size_t remote_alarm_name(char*, size_t) { return 0; }
+extern "C" bool remote_group_has(uint16_t, uint64_t) { return true; }
+extern "C" bool remote_alarm_arm_replaces(const char*) { return true; }
+extern "C" size_t remote_rule_text(uint16_t, char*, size_t) { return 0; }
+
 extern "C" uint16_t lua_script_cache_list(LuaScriptEntry* out, uint16_t max) {
     uint16_t n = 0;
     for (const auto& kv : g_fs) {

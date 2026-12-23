@@ -117,7 +117,6 @@ bool auth_enabled() { return false; }
 static bool g_auth_saved = true;   // what auth.cpp answers: NVS saved the switch (review 2026-12-16 R06)
 static int  g_auth_sets = 0;
 bool auth_set_enabled(bool) { g_auth_sets++; return g_auth_saved; }
-size_t auth_token_copy(char*, size_t) { return 0; }
 bool auth_rotate_token(char*, size_t) { return false; }
 static bool g_mqtt_valid = true, g_mqtt_saved = true;   // what mqtt_glue's check and apply answer (R19)
 static int  g_mqtt_applies = 0, g_ntp_sets = 0;
@@ -140,6 +139,13 @@ char log_sinks_get_ws_level() { return 'I'; }
 // R8: the weak-link limits the settings push to the link statistics.
 static std::vector<zblink::Thresholds> g_linkstat_set;
 void esp_zb_linkstat_set_thresholds(const zblink::Thresholds& t) { g_linkstat_set.push_back(t); }
+
+// The rest of the relay's hooks (remote_allow.h): these cases need no Alarm device, group or stored rule.
+extern "C" uint64_t remote_alarm_ieee(void) { return 0; }
+extern "C" size_t remote_alarm_name(char*, size_t) { return 0; }
+extern "C" bool remote_group_has(uint16_t, uint64_t) { return true; }
+extern "C" bool remote_alarm_arm_replaces(const char*) { return true; }
+extern "C" size_t remote_rule_text(uint16_t, char*, size_t) { return 0; }
 
 // ---- the cases -------------------------------------------------------------------------------------------
 static const char* kKey = "sys_cfg/remote_scripts";

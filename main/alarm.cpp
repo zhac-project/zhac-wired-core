@@ -189,12 +189,34 @@ void seed_one(const ShadowAttr& a, void* ctx) {
         s.v[s.n++] = {key, ch, key_active(key, a.int_val)};
 }
 
+// Deleted, or removed and only its record kept: it reports nothing either way. Not under s_mu (the pool's lock).
+bool gone(uint64_t ieee) {
+    zigbee_pool_lock();
+    const ZapDevice* d = pool_find_by_ieee(ieee);
+    const bool g = !d || zap_dev_is_removed(d);
+    zigbee_pool_unlock();
+    return g;
+}
+
+// Nobody hears it: gone, offline, or its stored time is older than the adapter's limit for a battery sensor. The
+// adapter counts a silence from the hub's start, so after a restart a dead sensor passes for one that is there.
+bool unheard(uint64_t ieee) {
+    constexpr uint32_t kSilentS = 48 * 3600;
+    const uint32_t now = wall_s();
+    zigbee_pool_lock();
+    const ZapDevice* d = pool_find_by_ieee(ieee);
+    const bool old = d && d->protocol == PROTO_ZIGBEE && d->last_seen && d->last_seen < now && now - d->last_seen >= kSilentS;
+    zigbee_pool_unlock();
+    return old || gone(ieee) || zhac_adapter_device_offline(ieee);
+}
+
 // Never under s_mu: the shadow's lock is not taken under it. Read in place, with no copy (review M2): a restart short of
 // memory still knows each door. A sensor the shadow holds nothing for starts unknown, and its first report counts as an
 // event: fail secure, a false alarm rather than a missed one.
 void read_seeds(Seed* s, uint8_t n) {
     for (uint8_t i = 0; i < n; i++) {
         s[i].n = 0;
+        if (gone(s[i].ieee)) continue;   // a removed door last seen open must not block arming for good
         if (!device_shadow_visit_attrs(s[i].ieee, seed_one, &s[i]))
             ESP_LOGW(TAG, "sensor 0x%016" PRIX64 ": no last values in the shadow; its first report counts", s[i].ieee);
     }
@@ -230,12 +252,29 @@ void act(F&& f) {
     wake();
 }
 
+// A door that was open when it was removed must not block arming for good: its last values go. Done at an arm and not
+// when the sensor leaves, for one that drops off often joins again by itself, still open.
+void forget_gone() {
+    for (uint8_t i = 0;; i++) {
+        uint64_t ieee;
+        {
+            Lock l;
+            if (i >= s_cfg->n_sensors) return;
+            ieee = s_cfg->sensors[i].ieee;
+        }
+        if (!gone(ieee)) continue;
+        Lock l;
+        if (const int slot = alarm_cfg_sensor(*s_cfg, ieee); slot >= 0) s_panel->forget(static_cast<uint8_t>(slot));
+    }
+}
+
 // Arm one profile: by id, or with no id the intrusion profile of `role`. OPEN: the open contact sensors go
 // to `open` (room for kAlarmMaxSensors) when given. `tell`: such a refusal is notified, for a keypad, a button,
 // a rule, Lua, MQTT or Home Assistant: nobody there sees it, and leaving the house unguarded is what an alarm is for.
 AlarmReply arm(const char* id, AlarmRole role, bool force, bool tell, uint64_t* open, uint8_t* n_open) {
     AlarmReply r = AlarmReply::NO_PROFILE;
     Refusal ref{};
+    forget_gone();
     const uint32_t now = mono_s();
     act([&] {
         const int p = id ? alarm_cfg_profile(*s_cfg, id) : alarm_cfg_role(*s_cfg, role);
@@ -687,6 +726,22 @@ void save_states(const Pass& p) {
     }
 }
 
+// How many sensors of the profile nobody hears, the first one's name in `first`.
+unsigned silent_sensors(const char* profile, char (&first)[32]) {
+    uint64_t ieee[kAlarmMaxSensors];
+    uint8_t n = 0;
+    {
+        Lock l;
+        const int p = alarm_cfg_profile(*s_cfg, profile);   // by id: a save may have moved it since the look
+        for (uint8_t i = 0; p >= 0 && i < s_cfg->n_sensors; i++)
+            if (s_cfg->sensors[i].profiles >> p & 1) ieee[n++] = s_cfg->sensors[i].ieee;
+    }
+    unsigned quiet = 0;
+    for (uint8_t i = 0; i < n; i++)
+        if (unheard(ieee[i]) && !quiet++) name_of(ieee[i], first);
+    return quiet;
+}
+
 void tell_changes(const Pass& p) {
     char dev[32], msg[128];
     for (uint8_t i = 0; i < p.n_ch; i++) {
@@ -699,11 +754,13 @@ void tell_changes(const Pass& p) {
             alarm_text(p.panic[i] ? AlarmText::PANIC : AlarmText::TRIGGERED, pr.name, dev, 0, msg, sizeof(msg));
             notify("alarm", c.cause, nullptr, msg);
         }
-        if (!pr.notify_arm) continue;
         if (c.to == AlarmState::ARMED && (c.from == AlarmState::DISARMED || c.from == AlarmState::ARMING)) {
-            alarm_text(AlarmText::ARMED, pr.name, nullptr, 0, msg, sizeof(msg));
+            // A sensor nobody hears does not guard: told whatever notify_arm says, as a refused arm is.
+            const unsigned quiet = silent_sensors(pr.id, dev);
+            if (!pr.notify_arm && !quiet) continue;
+            alarm_text(AlarmText::ARMED, pr.name, quiet ? dev : nullptr, quiet ? quiet - 1 : 0, msg, sizeof(msg));
             notify("alarm_armed", 0, pr.id, msg);
-        } else if (c.to == AlarmState::DISARMED && c.from != c.to && c.by_command) {   // not for a profile another one replaced
+        } else if (pr.notify_arm && c.to == AlarmState::DISARMED && c.from != c.to && c.by_command) {   // not for a profile another one replaced
             alarm_text(AlarmText::DISARMED, pr.name, nullptr, 0, msg, sizeof(msg));
             notify("alarm_disarmed", 0, pr.id, msg);
         }

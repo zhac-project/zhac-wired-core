@@ -75,10 +75,10 @@ void api_status_fill_metrics(JsonObject d) {
 
 // What the sign-in page needs before anyone has signed in.
 static void fill_auth(JsonObject doc) {
-    doc["auth_enabled"]    = sys_auth_enabled();
+    doc["auth_enabled"]    = auth_enabled();
     // Drives the web UI's one-time "set admin password" card. Discloses only
     // that no password exists yet -- the same fact /api/auth/setup makes true.
-    doc["auth_setup_required"] = sys_auth_enabled() && !auth_password_is_set();
+    doc["auth_setup_required"] = auth_enabled() && !auth_password_is_set();
     doc["auth_setup_secs_left"] = auth_setup_secs_left();   // 0 = closed; power-cycle the hub to reopen
     if (auth_storage_error()) doc["auth_storage_error"] = true;   // sign-in forced on, serial token only
     doc["pair_button"] = pair_button_present();   // the setup card may offer "press the button on the hub"
@@ -151,15 +151,10 @@ void api_status_fill(JsonObject doc) {
     // No `rssi` key: this is copper. Emitting 0 would read as "terrible
     // signal" rather than "not applicable".
 
-    // Zigbee + devices. Sourced from the device_backend registry rather than
-    // zigbee_mgr_crashed(), so this stays correct across the Phase 1 radio
-    // cutover -- see radio_state.h. In Phase 0 no backend is registered, so
-    // both report false and device_count is 0, which is the truth.
+    // Zigbee + devices, from the device_backend registry (radio_state.h).
     doc["zigbee_present"] = radio_present();
     doc["zigbee_ok"]      = radio_ok();
-#if CONFIG_ZHAC_ESP_ZIGBEE
     if (const char* e = esp_zigbee_backend_last_error()) doc["radio_error"] = e;
-#endif
     doc["device_count"]   = pool_count_active();
 
     // MQTT

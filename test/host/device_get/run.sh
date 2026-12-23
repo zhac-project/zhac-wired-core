@@ -52,7 +52,7 @@ export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
 INC="-I. -isystem $C/arduinojson/src -I$R -I$C/ws_server/include -I$C/device_shadow/test/host/stubs"
 INC="$INC -I$Z/zhac-wired-core/components/esp_zigbee_backend/include"   # esp_zb_linkstat.h, zb_link_stats.h (R8)
 for c in device_shadow zap_common zhc_adapter zigbee_mgr event_bus; do INC="$INC -I$C/$c/include"; done
-FLAGS="-DCONFIG_ZHAC_ESP_ZIGBEE=1 -std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Wno-maybe-uninitialized $INC"
+FLAGS="-std=gnu++23 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Wno-maybe-uninitialized $INC"
 g++ $FLAGS -c slice_tu.cpp -o slice_tu.o
 g++ $FLAGS -c harness.cpp -o harness.o
 g++ $FLAGS -c "$R/ota_feed_core.cpp" -o ota_feed_core.o   # R10: feed_for, the table's helpers

@@ -15,15 +15,8 @@
 // zhc_adapter owns the policy: `zhac_adapter_configure()` resolves the
 // PreparedDefinition and walks its `bindings[]`, `reports[]` and
 // `config_steps[]`, firing one registered transport per entry. This file is
-// only those transports. That is the same split the ZNP path uses
-// (zhc_configure_bridge.cpp), so every one of the 6,235 definitions gets
-// identical treatment on both radios -- which is the entire point of §6.6's
-// parity requirement.
-//
-// The difference from the ZNP bridge is that it delegates to zcl_commands.cpp,
-// which builds ZNP AF_DATA_REQUEST frames. Here the ZCL frames are built
-// directly and handed to esp_zb_af_send(), because APS is the only transport
-// this backend has.
+// only those transports. The ZCL frames are built here and handed to
+// esp_zb_af_send(), because APS is the only transport this backend has.
 //
 // BLOCKING IS INTENTIONAL
 // -----------------------
@@ -33,8 +26,6 @@
 // semaphore is safe and keeps the step walker's contract intact. One static
 // wait slot is sufficient for the same reason the interview has one.
 #include "sdkconfig.h"
-
-#if CONFIG_ZHAC_ESP_ZIGBEE
 
 #include "esp_zb_interview.h"   // esp_zb_af_send
 #include "esp_zb_lock.h"
@@ -164,11 +155,9 @@ bool do_bind_owned(uint16_t nwk, uint64_t src_ieee, uint8_t src_ep, uint16_t clu
     }
     if (!s_bind_ok && s_bind_status != 0xFF) {
         // The device answered and said no (binding table full, cluster not
-        // there). Retrying cannot change that, and the ZNP path never even
-        // waits for this answer -- so a rejected bind must not abort the
-        // configure that follows (Tuya magic packet, operation-mode write):
-        // that is what made a TS004F knob stay silent on this backend while
-        // it worked on the P4. Warn and carry on.
+        // there). Retrying cannot change that, and a rejected bind must not
+        // abort the configure that follows (Tuya magic packet, operation-mode
+        // write): that once kept a TS004F knob silent. Warn and carry on.
         ESP_LOGW(TAG, "%s 0x%04x ep %u cluster 0x%04x rejected by the device "
                       "(ZDP status 0x%02x) -- continuing",
                  unbind ? "unbind" : "bind", nwk, src_ep, cluster, s_bind_status);
@@ -398,5 +387,3 @@ bool esp_zb_zdo_bind(uint16_t src_nwk, uint64_t src_ieee, uint8_t src_ep,
                      bool unbind) {
     return do_bind(src_nwk, src_ieee, src_ep, cluster, dst_ieee, dst_ep, unbind);
 }
-
-#endif  // CONFIG_ZHAC_ESP_ZIGBEE

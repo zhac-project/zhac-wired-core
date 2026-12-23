@@ -31,11 +31,6 @@
 #    Reached via EXTRA_COMPONENT_DIRS it is simply a local component and the
 #    registry entry is satisfied by name. `REQUIRES arduinojson` still works.
 #
-# NOT here, deliberately: znp_driver, zigbee_mgr, ezsp_*, zigbee_backend.
-# This SKU's radio is esp-zigbee over ot_rcp and arrives in Phase 1; the legacy
-# backends belong to the flagship line. tools/check_no_rainmaker.sh enforces it.
-# The protocol-neutral device pool comes from components/zigbee_pool instead.
-
 dependencies:
   idf:
     version: '>=6.0.0'

@@ -55,6 +55,8 @@ expect CONFIG_MQTT_BUFFERS_ON_EXTERNAL_MEMORY y \
     "MQTT buffers live in PSRAM on every target (A8). Without MQTT_USE_CUSTOM_CONFIG the option is dropped silently."
 expect CONFIG_LUA_ENGINE_INTERNAL_SMALL_THRESHOLD 0 \
     "Every Lua allocation in PSRAM on every target (A7). An old local sdkconfig keeps 512 on the P4."
+expect CONFIG_ZB_ENABLED y \
+    "The Zigbee stack: without it the firmware has no radio code."
 TARGET=$(grep -E '^CONFIG_IDF_TARGET=' "$SDKCONFIG" | cut -d= -f2- | tr -d '"')
 
 # Both targets. Release images and OTA updates assume the table here; an app

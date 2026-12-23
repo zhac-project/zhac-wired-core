@@ -38,8 +38,6 @@
 #include <ctime>
 #include "sdkconfig.h"
 
-#if CONFIG_ZHAC_ESP_ZIGBEE
-
 // The native radio answers a sleepy child's data request with "frame pending" only for children in its pending
 // table, which esp-zigbee-lib fills while a frame is queued for the child. A table smaller than the child limit
 // overflows when enough children have a frame queued at once; the stack then answers every request "pending" and
@@ -359,8 +357,7 @@ static void send_default_response_if_needed(uint16_t nwk, uint8_t src_ep, uint16
 
 static void coordinator_repair_on_frame(uint64_t ieee, uint16_t nwk, ZapDevice& dev);
 
-// IAS Zone auto-enroll, as the ZNP path does (zigbee_mgr.cpp
-// zcl_maybe_respond_ias_enroll): a motion/contact/leak sensor that is not
+// IAS Zone auto-enroll: a motion/contact/leak sensor that is not
 // enrolled sends Zone Enroll Request and reports nothing until it is answered.
 // IAS_CIE_Address goes first for the few (Develco, Heiman) that insist on it;
 // writing it again is harmless. The response as zigbee-herdsman answers the
@@ -1676,17 +1673,13 @@ const char* esp_zigbee_backend_last_error(void) { return s_last_error; }
 // ── DeviceBackend implementation ─────────────────────────────────────────
 
 static bool zb_init() {
-    // The device pool is normally brought up by zigbee_mgr_init(), which is
-    // ZNP-bound and therefore not compiled into this SKU. Nothing else calls
-    // these, so without them pool_add() would write through a null pool and
+    // The device pool. Without these calls pool_add() would write through a null pool and
     // every join would be lost. Order matters: init (allocates in PSRAM) ->
     // snapshot cb (so deferred flushes can read live state) -> restore.
     zigbee_pool_init();
     zap_store_set_snapshot_cb(zigbee_pool_snapshot);
 
-    // Install the decode -> device_shadow sink. Normally done by
-    // zigbee_mgr_init(), which is ZNP-bound and not compiled here. Must happen
-    // BEFORE the radio starts: zhac_adapter_try_decode() drops every key it
+    // Install the decode -> device_shadow sink. Must happen BEFORE the radio starts: zhac_adapter_try_decode() drops every key it
     // decodes if no sink is registered, so any frame arriving in the gap is
     // logged as "matched" and then silently lost.
     zhc_shadow_bridge_register();
@@ -1889,8 +1882,7 @@ static bool zb_init() {
     // the interview calls zhac_adapter_configure() on success.
     esp_zb_configure_register();
     zb_interview_init();
-    // Late-identity enrichment + deferred configure retries. Both are started
-    // by zigbee_mgr_init() on the ZNP path; neither is optional for battery
+    // Late-identity enrichment + deferred configure retries. Neither is optional for battery
     // devices, which routinely sleep through the interview's Basic read and
     // through the first configure attempt.
     zigbee_identity_init();
@@ -1947,7 +1939,7 @@ bool esp_zigbee_backend_network_up(void) {
     return s_running && zb_network_ready();
 }
 
-static bool zb_start_discovery(uint8_t duration_s) {
+bool zigbee_permit_join(uint8_t duration_s) {   // zigbee_mgr.h
     if (!s_running) {
         ESP_LOGW(TAG, "permit_join refused: stack not running");
         return false;
@@ -1970,20 +1962,6 @@ static bool zb_start_discovery(uint8_t duration_s) {
     }
     zb_interview_on_permit_join(duration_s);   // new devices may join the pool now
     ESP_LOGI(TAG, "network open for %us", (unsigned)duration_s);
-    return true;
-}
-
-static bool zb_stop_discovery() {
-    if (!s_running) return false;
-    zb_lock::Guard g;
-    if (!g || !zb_network_ready()) return false;
-    const ezb_err_t e = ezb_bdb_close_network();
-    if (e != 0) {
-        ESP_LOGW(TAG, "close_network failed (%d)", (int)e);
-        return false;
-    }
-    zb_interview_on_permit_join(0);
-    ESP_LOGI(TAG, "network closed");
     return true;
 }
 
@@ -2020,76 +1998,12 @@ static bool zb_backend_remove_device(uint64_t ieee) {
     return zb_interview_forget(ieee);
 }
 
-static bool zb_backend_interview(uint64_t ieee, uint16_t addr_hint) {
-    if (!s_running) return false;
-    // A device already in the pool goes through trigger (which reads its
-    // current short address). An unknown IEEE with a usable hint is admitted
-    // as a fresh join -- that is what the REST "add by address" path wants.
-    if (zb_interview_trigger(ieee)) return true;
-    if (addr_hint == 0) return false;
-    zb_interview_enqueue(ieee, addr_hint, true);   // the owner's add by address: front, like Re-interview
-    return true;
-}
-
-static bool zb_get_device_list(ZapDevice* out, uint16_t max, uint16_t* count_out) {
-    if (!out || !count_out) return false;
-    *count_out = 0;
-    zigbee_pool_lock();
-    const ZapDevice* all = pool_all();
-    const uint16_t n = pool_count();
-    uint16_t w = 0;
-    for (uint16_t i = 0; i < n && w < max; i++) {
-        if (all[i].ieee_addr) out[w++] = all[i];
-    }
-    zigbee_pool_unlock();
-    *count_out = w;
-    return true;
-}
-
-static bool zb_get_device(uint64_t ieee, ZapDevice* out) {
-    return out && zigbee_pool_snapshot(ieee, out);
-}
-
-static bool zb_write_attr(uint64_t ieee, uint8_t ep, const char* key, int32_t val) {
-    // The adapter owns encoding and calls zb_af_send once it has a frame, but
-    // it needs the device's identity to choose a converter and its nwk address
-    // to address the frame -- so read the pool first.
-    ZapDevice dev{};
-    if (!zigbee_pool_snapshot(ieee, &dev)) {
-        ESP_LOGW(TAG, "write_attr: %016llx not in pool", (unsigned long long)ieee);
-        return false;
-    }
-    const uint8_t dst_ep = ep ? ep : dev.endpoints[0];
-    zhac_set_item_t it{};
-    it.key = key;
-    if (val >= 0) { it.kind = ZHAC_VAL_UINT; it.u = static_cast<uint64_t>(val); }
-    else          { it.kind = ZHAC_VAL_INT;  it.i = val; }
-    zhac_set_outcome_t out{};
-    zhac_adapter_send_message(ieee, dev.model_id[0] ? dev.model_id : nullptr,
-                              dev.manufacturer_name[0] ? dev.manufacturer_name : nullptr,
-                              dev.nwk_addr, dst_ep, &it, 1,
-                              ZHAC_TRANSITION_UNSET, &out);   // a raw write: no fade
-    return out.status != ZHAC_SET_FAILED;
-}
-
 static DeviceBackend s_backend = {
-    .protocol        = PROTO_ZIGBEE,
-    .name            = "Zigbee",
-    .init            = zb_init,
-    // No poll: the stack owns TaskZigbee and its own transport threads.
-    .poll            = nullptr,
-    .is_running      = zb_is_running,
-    .start_discovery = zb_start_discovery,
-    .stop_discovery  = zb_stop_discovery,
-    // remove / rename still need ZDO round-trips this backend does not issue
-    // yet; nullptr stays honest for those.
-    .interview       = zb_backend_interview,
-    .write_attr      = zb_write_attr,
-    .read_attr       = nullptr,
-    .get_device_list = zb_get_device_list,
-    .get_device      = zb_get_device,
-    .remove_device   = zb_backend_remove_device,
-    .rename_device   = nullptr,
+    .protocol      = PROTO_ZIGBEE,
+    .name          = "Zigbee",
+    .init          = zb_init,
+    .is_running    = zb_is_running,
+    .remove_device = zb_backend_remove_device,
 };
 
 bool esp_zigbee_backend_register(void) {
@@ -2102,10 +2016,7 @@ bool esp_zigbee_backend_register(void) {
 }
 
 // ── Radio entry points the control surface calls directly ────────────────
-// These replace components/zigbee_mgr/radio_stubs.cpp, which is dropped from
-// the build when CONFIG_ZHAC_ESP_ZIGBEE is set. Same signatures as the
-// sibling zigbee_mgr declares in zigbee_mgr.h.
-bool zigbee_permit_join(uint8_t duration_s) { return zb_start_discovery(duration_s); }
+// Declared in zhac-components zigbee_mgr.h.
 
 // The network's address, not the radio's factory one (ZR-01); 0 before the
 // stack is up, which bind and enrol treat as "not yet".
@@ -2148,17 +2059,3 @@ bool zigbee_force_recommission() {
                   "erased and a new one formed at the restart", (unsigned)n);
     return true;
 }
-
-#else   // !CONFIG_ZHAC_ESP_ZIGBEE
-
-// Radio disabled at build time. The refusals for the six radio entry points
-// come from components/zigbee_mgr/radio_stubs.cpp instead.
-#include "esp_log.h"
-bool esp_zigbee_backend_register(void) {
-    ESP_LOGW("esp_zb", "built without CONFIG_ZHAC_ESP_ZIGBEE -- no radio backend");
-    return false;
-}
-int64_t esp_zigbee_backend_heartbeat_us(void) { return 0; }   // no stack to watch
-InstallCodeAdd esp_zb_add_install_code(uint64_t, const uint8_t*, size_t) { return InstallCodeAdd::FAILED; }   // no stack
-
-#endif  // CONFIG_ZHAC_ESP_ZIGBEE

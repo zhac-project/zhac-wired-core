@@ -13,8 +13,6 @@
 
 #include "sdkconfig.h"
 
-#if CONFIG_ZHAC_ESP_ZIGBEE
-
 #include "esp_zb_lock.h"
 #include "esp_zb_lqi.h"
 #include "esp_zb_netmap.h"
@@ -367,5 +365,3 @@ char* esp_zb_netmap_passive_json(size_t* len, bool* busy) {
     heap_caps_free(known);
     return out;
 }
-
-#endif  // CONFIG_ZHAC_ESP_ZIGBEE

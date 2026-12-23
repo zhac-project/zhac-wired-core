@@ -1,11 +1,8 @@
 # SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# zhac-wired-core — single-chip ZHAC firmware (ESP32-P4 + wired Ethernet).
-# Sibling repos are read-only inputs; the bridge shim under components/
-# overrides hap_master and hap_slave so the SPI-bridge symbols become
-# local function calls. Local components/ wins by ESP-IDF's "first match
-# by name" rule.
+# zhac-wired-core — the ZHAC hub firmware (ESP32-S31, or ESP32-P4 with an
+# ESP32-C6 radio; wired Ethernet). Sibling repos are read-only inputs.
 cmake_minimum_required(VERSION 3.22)
 
 # Shared components: ONLY zhac-components, with a three-way fallback.
@@ -42,23 +39,11 @@ endif()
 # Build ONLY what main actually requires, transitively.
 #
 # Without this, ESP-IDF compiles every component it discovers on
-# EXTRA_COMPONENT_DIRS -- which silently included znp_driver, zigbee_mgr,
-# ezsp_* and tg_gw in this firmware. They happened to compile for esp32p4 so
-# nobody noticed; on esp32s31 znp_driver fails outright (GPIO_NUM_29 does not
-# exist there, and IDF v6.1 added a uart_config_t field its initialiser omits).
-#
-# So this line is not a build-time optimisation, it is what actually ENFORCES
-# the "no legacy radio backend" property that tools/check_sku_invariants.sh
-# only ever checked by grepping our own sources. A component that is never
-# compiled cannot be linked in by accident.
+# EXTRA_COMPONENT_DIRS. A component that is never compiled cannot be linked in
+# by accident; tools/check_sku_invariants.sh asserts the resulting graph.
 set(COMPONENTS main)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# This SKU has no S3 to forward MQTT to: link mqtt_gw's real client (see
-# zhac-components/components/mqtt_gw/CMakeLists.txt). After project.cmake,
-# which defines idf_build_set_property; before project(), which expands
-# the components that read it.
-idf_build_set_property(ZHAC_MQTT_GW_LOCAL_CLIENT 1)
 project(zhac-wired-core)
 
 # The web UI (www-spa dist/) is packed into the app image by main/CMakeLists.txt

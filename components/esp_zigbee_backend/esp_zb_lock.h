@@ -13,7 +13,7 @@
 //   * callbacks (on_apsde_indication, on_app_signal, ZDO/bind results) run on
 //     the stack task with the lock already held by the mainloop, so a guard
 //     taken there must be a no-op. task_zigbee records its handle for that.
-//   * several paths nest (zb_start_discovery -> zb_network_ready -> getters),
+//   * several paths nest (zigbee_permit_join -> zb_network_ready -> getters),
 //     so the guard is re-entrant per task through an owner/depth pair kept
 //     here, independent of whether the lib's mutex happens to be recursive.
 // Acquisition is bounded: a stack task wedged inside a callback must surface

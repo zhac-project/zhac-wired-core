@@ -628,12 +628,6 @@ bool auth_set_enabled(bool en) {
     return e == ESP_OK;
 }
 
-size_t auth_token_copy(char* out, size_t cap) {
-    if (!out || !cap) return 0;
-    snprintf(out, cap, "%s", s_token);
-    return strlen(out);
-}
-
 bool auth_rotate_token(char* out, size_t cap) {
     if (cap < 33) return false;
     char fresh[33];

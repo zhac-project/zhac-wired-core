@@ -42,9 +42,10 @@ spec() {
                        INC="-I$R/main -I$R/components/esp_zigbee_backend/include -isystem $C/arduinojson/src -I$C/zap_common/include -I$C/ws_server/include" ;;
         ws_json)       SRC="$H/ws_json.cpp $R/main/alarm_core.cpp $R/main/user_io_config.cpp"
                        INC="-I$R/main -isystem $C/arduinojson/src -I$C/ws_server/include -I$C/zap_common/include" ;;
-        # dsl_parse's only symbol outside libc is expr_compile: the simple_rules host stubs have no .cpp to link;
+        # the parser's only symbols outside libc are expr_compile and cron_parse: the host stubs have no .cpp to link;
         # quiet/ puts a silent esp_log.h before the stubs' (which prints every warning)
-        rules)         SRC="$H/rules.cpp $C/simple_rules/dsl_parser.cpp $C/simple_rules/expr_eval.cpp"
+        rules)         SRC="$H/rules.cpp $C/simple_rules/dsl_parser.cpp $C/simple_rules/expr_eval.cpp
+                            $C/cron_parser/cron_parser.cpp"
                        INC="-I$H/quiet -I$C/simple_rules/test/host/stubs -I$C/simple_rules/include -I$C/event_bus/include -I$C/rule_store/include
                             -I$C/zap_common/include -I$C/zigbee_mgr/include -I$C/device_shadow/include -I$C/zhc_adapter/include
                             -I$C/device_cmd/include -I$C/mqtt_gw/include -I$C/cron_parser/include" ;;

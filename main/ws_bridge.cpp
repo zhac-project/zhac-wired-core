@@ -599,7 +599,7 @@ static void cmd_device_configure(int fd, uint32_t id, JsonDocument& doc) {
 // Basic strings when no def matches. The SPA's device table reads `vendor`,
 // NOT `manufacturer` — omitting it left the Manufacturer column showing "—"
 // for every device; `manufacturer` stays the raw Basic 0x0004 value, which
-// the detail tab reads. Same contract as hap_json's device_list encoder.
+// the detail tab reads.
 static void device_row(JsonObject o, const ZapDevice& d) {
     // char* (not const char*) makes ArduinoJson copy a string; the pool rows
     // and the buffers here do not outlive the document.
@@ -1232,10 +1232,8 @@ static void radio_job_post(const RadioJob& j) {
 
 // ── device.bind ──────────────────────────────────────────────────────
 //
-// SPA's BindTab calls this with `{ ieee, src_ep, cluster, unbind?:bool }`.
-// Destination defaults to the coordinator (`zigbee_mgr_coordinator_ieee()`
-// on EP 1). Unbind variant sends ZDO Unbind_req (cmd 0x22) instead of
-// Bind_req (cmd 0x21).
+// `{ ieee, src_ep, cluster, unbind?:bool }`: the device reports this cluster to the hub (EP 1), or stops with
+// `unbind`. The hub is the only target: a request that names another one (`dst_ieee`) is refused.
 static void cmd_device_bind(int fd, uint32_t id, JsonDocument& doc) {
     const char* ieee_s = doc["args"]["ieee"]    | (const char*)nullptr;
     const int   src_ep = doc["args"]["src_ep"]  | -1;
@@ -1248,6 +1246,10 @@ static void cmd_device_bind(int fd, uint32_t id, JsonDocument& doc) {
     if (ieee == 0) { send_err(fd, id, "bad ieee"); return; }
     const uint64_t coord = zigbee_mgr_coordinator_ieee();
     if (coord == 0) { send_err(fd, id, "coordinator ieee unknown"); return; }
+    if (JsonVariant dst = doc["args"]["dst_ieee"]; !dst.isNull()) {
+        const char* s = dst | (const char*)nullptr;
+        if (!s || parse_ieee(s) != coord) { send_err(fd, id, "a device can be bound only to the hub"); return; }
+    }
 
     zigbee_pool_lock();
     ZapDevice* dev = pool_find_by_ieee(ieee);
@@ -1295,8 +1297,6 @@ static void cmd_remote_disconnect(int fd, uint32_t id, JsonDocument& doc) {
 // membership without waking every device. The device's table is authoritative,
 // which is what `refresh` reconciles against.
 //
-// Unlike net-core, which reaches the radio over a HAP roundtrip to the P4,
-// this SKU calls the backend in-process.
 static uint64_t dgm_arg_ieee(JsonDocument& doc) {
     const char* s = doc["args"]["ieee"] | (const char*)nullptr;
     return s ? parse_ieee(s) : 0;
@@ -1379,14 +1379,8 @@ static void cmd_groups_all(int fd, uint32_t id) {
 
 // ── uplink.get ────────────────────────────────────────────────────────
 //
-// The SPA asks this before rendering a device's Options tab. Without it the
-// call rejects and the tab shows "Couldn't load RainMaker status" with a Retry
-// button -- on every device, forever, on a SKU that has no RainMaker by design
-// (tools/check_sku_invariants.sh makes that a build failure, not a convention).
-//
-// Answering "none" is the truthful answer and makes the SPA render its correct
-// "RainMaker bridging is off" copy instead of an error. There is deliberately
-// no uplink.set: there is nothing here to switch to.
+// Always "none": this hub has no RainMaker uplink and never had an uplink.set.
+// Pages before 2026-12 ask; the command stays until API 2.0 (docs/API_CONTRACT.md).
 // ota.update {url, allow_older?} — see ota_update.h. Replies at once; progress
 // follows as ota.start / ota.progress / ota.complete events (target "self").
 static void cmd_ota_update(int fd, uint32_t id, JsonDocument& doc) {
@@ -2397,10 +2391,7 @@ extern "C" void dispatch_envelope_for_remote(int fd, JsonDocument& doc) {
 }
 
 // The relay passes script.write / run / reload and system.restart only while this hub's own page has
-// "Allow script changes from the cloud" on (spec 2026-10-05 §3.1). Overrides remote_client's weak
-// default (false). Both overrides must stay in THIS object: it also defines dispatch_envelope_for_remote,
-// which remote_client.cpp calls, so the linker always pulls it in. A strong definition in an object
-// nothing references is never extracted from its archive, and the weak default silently wins.
+// "Allow script changes from the cloud" on (spec 2026-10-05 §3.1).
 extern "C" bool remote_scripts_allowed(void) { return sys_remote_scripts(); }
 // "Cloud control" and "Allow the cloud to disarm the alarm" (review 2026-11-26 HL-03, HL-02), read for every cloud
 // command, so a change on the hub page applies to the next one. One line each: test/host/switch cuts them out.
@@ -2445,8 +2436,7 @@ extern "C" size_t remote_rule_text(uint16_t id, char* out, size_t cap) {
     return n;
 }
 
-// remote.auth's extra fields (§3.6): the caps and the switch. Overrides remote_client's weak default
-// (none), which dual-chip and mono keep, so the cloud treats those as read-only.
+// remote.auth's extra fields (§3.6): the caps and the switch.
 extern "C" size_t remote_hello_extra(char* out, size_t cap) {
     int n = snprintf(out, cap, ",\"caps\":%s,\"remote_scripts\":%s,\"log_to_cloud\":\"%s\"", kRemoteCapsJson,
                      sys_remote_scripts() ? "true" : "false", log_level_now());
@@ -2611,7 +2601,7 @@ void ws_bridge_install() {
     event_bus_subscribe(EventType::ZCL_ATTR,    on_zcl_attr);
     // Command-driven optimistic changes ride the same forwarder → WS + relay so
     // no-report devices reflect in the SPA + cloud. The rule engine ignores it
-    // (subscribes to ZCL_ATTR only). Mirrors main-core hap_dispatch.
+    // (subscribes to ZCL_ATTR only).
     event_bus_subscribe(EventType::SHADOW_OPTIMISTIC, on_zcl_attr);
     event_bus_subscribe(EventType::ATTR_REMOVED, on_attr_removed, nullptr, 32);   // one Re-interview can drop many
     event_bus_subscribe(EventType::DEVICE_JOIN, on_device_join);
