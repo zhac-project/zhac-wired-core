@@ -11,6 +11,22 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A light no longer stays on because the hub restarted.** Motion that was on at the restart now ends after the sensor's
+  own interval, and rules that wait for it run (zhac-components). The page's motion light recipe uses the light's own off
+  timer, which survives a restart (www-spa).
+- **Arming names a silent sensor.** The notice says "Armed (Away), but Front door is offline"; until now a door sensor with
+  a dead battery was guarded in name only. A sensor removed while its door was open no longer refuses every arm.
+- **Rules that could never run are refused when they are saved**, with the reason (zhac-components). Rules that are
+  already stored stay as they are.
+- **`device.bind` refuses a target other than the hub.** It used to answer OK and bind the device to the hub.
+
+### Removed
+
+- The leftovers of the two-chip hub (`hap_master`, `hap_slave`, `mono_bridge`, the local copy of `zigbee_mgr`), the build
+  option for a hub without a radio (`ZHAC_ESP_ZIGBEE`) and helper functions nobody called. The API is unchanged.
+
 ## [v2026122301] - 2026-12-23
 
 Fixes from an audit of the hub, its page and the device definitions. Both boards.
