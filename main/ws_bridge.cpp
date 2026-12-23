@@ -581,140 +581,99 @@ static void cmd_device_configure(int fd, uint32_t id, JsonDocument& doc) {
 // ── device.list ──────────────────────────────────────────────────────
 //
 // Device summaries — metadata only; the SPA pulls attrs via device.get
-// when the user opens a row. Two reply shapes, identical rows:
-//   * local SPA: the whole list as one bare array in pool order, built as
-//     a document in PSRAM and sent in one buffer sized to it: the old fixed
-//     8 KB buffer silently dropped every device past ~22 (the pool holds
-//     200), and strings from the radio pasted in with %s let one quote or
-//     control byte break the whole list (review F30).
+// when the user opens a row. Two reply shapes, identical rows (device_row):
+//   * local SPA: the whole list as one bare array in pool order.
 //   * cloud (REMOTE_VIRTUAL_FD), or any caller that passes `cursor`: one
 //     page {"items":[...],"next_cursor":"0x…"} of at most 8 KB, in IEEE
 //     order (devlist_page.h). The cloud link carries 8 KB per frame
 //     (remote_client) and the cloud's reconcile follows next_cursor,
 //     which is left out on the last page.
+// Built as a document in PSRAM and sent in one buffer sized to it: strings
+// from the radio pasted in with %s let one quote or control byte break the
+// whole list (review F30).
 
-// One row. Friendly labels come from the matched definition ("Tuya" /
-// "TS0203"), falling back to the device's own Basic strings when no def
-// matches. The SPA's device table reads `vendor`, NOT `manufacturer` —
-// omitting it left the Manufacturer column showing "—" for every device
-// even though the raw string was right there in the row. `manufacturer`
-// stays as the raw Basic 0x0004 value, which the detail tab reads. Same
-// contract as hap_json's device_list encoder. Strings are JSON-escaped
-// (devlist_row): one `"` in a device name used to make the whole list
-// invalid, and the cloud's reconcile then stored no device at all.
-// Returns snprintf's length: <= 0 or >= cap means the row did not fit.
-static int format_device_row(const ZapDevice& d, bool first, char* row, size_t cap) {
+// One device as a list row and the device.added / device.renamed pushes
+// carry it: the page and remote clients lay a push over the row they hold, so
+// all of them take their fields from here. Friendly labels come from the
+// matched definition ("Tuya" / "TS0203"), falling back to the device's own
+// Basic strings when no def matches. The SPA's device table reads `vendor`,
+// NOT `manufacturer` — omitting it left the Manufacturer column showing "—"
+// for every device; `manufacturer` stays the raw Basic 0x0004 value, which
+// the detail tab reads. Same contract as hap_json's device_list encoder.
+static void device_row(JsonObject o, const ZapDevice& d) {
+    // char* (not const char*) makes ArduinoJson copy a string; the pool rows
+    // and the buffers here do not outlive the document.
+    auto copy = [](const char* s) { return const_cast<char*>(s); };
     char vendor_buf[kDeviceLabelCap] = {};
     char model_buf[kDeviceLabelCap]  = {};
     zhac_adapter_resolve_labels(d.model_id, d.manufacturer_name,
                                 vendor_buf, sizeof(vendor_buf),
                                 model_buf,  sizeof(model_buf), d.ieee_addr);
-    const char* vendor_out = vendor_buf[0] ? vendor_buf : d.manufacturer_name;
-    const char* model_out   = model_buf[0]  ? model_buf  : d.model_id;
-    return devlist_row({d.ieee_addr, d.nwk_addr, d.friendly_name, model_out,
-                        d.manufacturer_name, vendor_out, d.model_id, model_buf[0] != 0,
-                        (int64_t)d.last_seen, d.link_quality, d.battery_pct,
-                        d.endpoint_count},
-                       first, row, cap);
+    char ieee[24];
+    snprintf(ieee, sizeof(ieee), "0x%016" PRIX64, d.ieee_addr);
+    o["ieee"]         = copy(ieee);
+    o["nwk"]          = d.nwk_addr;
+    o["friendly"]     = copy(d.friendly_name);
+    o["name"]         = copy(d.friendly_name);
+    o["model"]        = copy(model_buf[0] ? model_buf : d.model_id);
+    o["manufacturer"] = copy(d.manufacturer_name);
+    o["vendor"]       = copy(vendor_buf[0] ? vendor_buf : d.manufacturer_name);
+    o["model_id"]     = copy(d.model_id);
+    o["known"]        = model_buf[0] != '\0';
+    o["last_seen"]    = (int64_t)d.last_seen;
+    if (zhac_adapter_device_offline(d.ieee_addr)) o["offline"] = true;   // meter lock is a leaf: safe under the pool's
+    o["lqi"]          = d.link_quality;
+    o["battery"]      = d.battery_pct;
+    o["ep_count"]     = d.endpoint_count;
+    if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Alarm, Hub Sound: UIs hide the Zigbee buttons
+    else if (const uint8_t weak = esp_zb_linkstat_flags(d.ieee_addr)) link_add_weak(o, weak);   // R8: only when there is one
 }
 
-// One cloud page: the devices after IEEE `after` (0 = the first page). Not inlined: once the compiler pulled this 1.3 KB
-// frame into dispatch_envelope (R4 grew cmd_device_get and tipped its inlining budget), every command's stack grew by
-// 576 B (-fstack-usage: 864 -> 1440).
-__attribute__((noinline)) static void cmd_device_list_page(int fd, uint32_t id, uint64_t after) {
-    constexpr size_t kCap  = 8 * 1024;   // remote_client's per-frame cap
-    constexpr size_t kTail = 48;         // `],"next_cursor":"0x0123456789ABCDEF"}}`
-    char* buf = (char*)heap_caps_malloc(kCap, MALLOC_CAP_SPIRAM);
-    if (!buf) { send_err(fd, id, "oom"); return; }
-    int pos = snprintf(buf, kCap,
-                       "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"items\":[", id);
-    bool first = true, more = false;
-    uint64_t last = after;
-    int skipped = 0;
-
+// One page: the devices after IEEE `after` (0 = the first page).
+static void device_list_page(JsonObject data, uint64_t after) {
+    constexpr size_t kCap      = 8 * 1024;   // remote_client's per-frame cap
+    constexpr size_t kEnvelope = 96;         // `{"id":4294967295,"ok":true,"data":{"items":[` + `],"next_cursor":"0x…"}}`
+    JsonArray items = data["items"].to<JsonArray>();
+    size_t used = kEnvelope;
     zigbee_pool_lock();
     ZapDevice* pool = pool_all();
     const uint16_t cnt = pool_count();
-    for (;;) {
+    for (uint64_t last = after;;) {
         const int i = devlist_next(cnt, last,
             [pool](size_t k) { return pool[k].ieee_addr; },
             [pool](size_t k) { return !zap_dev_is_removed(&pool[k]); });
         if (i < 0) break;
-        char row[kDevlistRowCap];
-        const int rn = format_device_row(pool[i], first, row, sizeof(row));
-        if (rn <= 0 || rn >= (int)sizeof(row)) {   // bounded fields make this unreachable;
-            skipped++;                             // step past it rather than re-send the
-            last = pool[i].ieee_addr;              // same cursor forever
-            continue;
+        JsonObject row = items.add<JsonObject>();
+        device_row(row, pool[i]);
+        used += measureJson(row) + 1;   // and its comma
+        if (used >= kCap) {
+            items.remove(items.size() - 1);
+            char cursor[24];
+            snprintf(cursor, sizeof(cursor), "0x%016" PRIX64, last);
+            data["next_cursor"] = cursor;
+            break;
         }
-        if ((size_t)(pos + rn) + kTail >= kCap) { more = true; break; }
-        std::memcpy(buf + pos, row, rn);
-        pos += rn;
-        first = false;
         last = pool[i].ieee_addr;
     }
     zigbee_pool_unlock();
-    if (skipped) ESP_LOGW(TAG, "device.list: %d row(s) did not fit and were skipped", skipped);
-
-    pos += more ? snprintf(buf + pos, kCap - pos,
-                           "],\"next_cursor\":\"0x%016" PRIX64 "\"}}", last)
-                : snprintf(buf + pos, kCap - pos, "]}}");
-    ws_server_reply(fd, buf, pos);
-    heap_caps_free(buf);
 }
 
 static void cmd_device_list(int fd, uint32_t id, JsonDocument& doc) {
     const char* cursor = doc["args"]["cursor"] | (const char*)nullptr;
-    if (fd == REMOTE_VIRTUAL_FD || cursor) {
-        cmd_device_list_page(fd, id, cursor ? parse_ieee(cursor) : 0);
-        return;
-    }
-
-    // char* (not const char*) makes ArduinoJson copy a string; the pool rows
-    // and the label buffers below do not outlive this loop.
-    auto copy = [](const char* s) { return const_cast<char*>(s); };
     JsonDocument env(psram_json());
     env["id"] = id;
     env["ok"] = true;
-    JsonArray rows = env["data"].to<JsonArray>();
-
-    zigbee_pool_lock();
-    ZapDevice* pool = pool_all();
-    const uint16_t cnt = pool_count();
-    for (uint16_t i = 0; i < cnt; i++) {
-        const ZapDevice& d = pool[i];
-        if (zap_dev_is_removed(&d)) continue;
-        // Friendly labels from the matched definition ("Tuya" / "TS0203"),
-        // falling back to the device's own Basic strings when no def matches.
-        // The SPA's device table reads `vendor`, NOT `manufacturer`;
-        // `manufacturer` stays the raw Basic 0x0004 value, which the detail
-        // tab reads. Same contract as hap_json's device_list encoder.
-        char vendor_buf[kDeviceLabelCap] = {};
-        char model_buf[kDeviceLabelCap]  = {};
-        zhac_adapter_resolve_labels(d.model_id, d.manufacturer_name,
-                                    vendor_buf, sizeof(vendor_buf),
-                                    model_buf,  sizeof(model_buf), d.ieee_addr);
-        char ieee[24];
-        snprintf(ieee, sizeof(ieee), "0x%016" PRIX64, d.ieee_addr);
-        JsonObject o = rows.add<JsonObject>();
-        o["ieee"]         = copy(ieee);
-        o["nwk"]          = d.nwk_addr;
-        o["friendly"]     = copy(d.friendly_name);
-        o["name"]         = copy(d.friendly_name);
-        o["model"]        = copy(model_buf[0] ? model_buf : d.model_id);
-        o["manufacturer"] = copy(d.manufacturer_name);
-        o["vendor"]       = copy(vendor_buf[0] ? vendor_buf : d.manufacturer_name);
-        o["model_id"]     = copy(d.model_id);
-        o["known"]        = model_buf[0] != '\0';
-        o["last_seen"]    = (int64_t)d.last_seen;
-        if (zhac_adapter_device_offline(d.ieee_addr)) o["offline"] = true;   // meter lock is a leaf: safe here
-        o["lqi"]          = d.link_quality;
-        o["battery"]      = d.battery_pct;
-        o["ep_count"]     = d.endpoint_count;
-        if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Alarm, Hub Sound: UIs hide the Zigbee buttons
-        else if (const uint8_t weak = esp_zb_linkstat_flags(d.ieee_addr)) link_add_weak(o, weak);   // R8: only when there is one
+    if (fd == REMOTE_VIRTUAL_FD || cursor) {
+        device_list_page(env["data"].to<JsonObject>(), cursor ? parse_ieee(cursor) : 0);
+    } else {
+        JsonArray rows = env["data"].to<JsonArray>();
+        zigbee_pool_lock();
+        ZapDevice* pool = pool_all();
+        const uint16_t cnt = pool_count();
+        for (uint16_t i = 0; i < cnt; i++)
+            if (!zap_dev_is_removed(&pool[i])) device_row(rows.add<JsonObject>(), pool[i]);
+        zigbee_pool_unlock();
     }
-    zigbee_pool_unlock();
 
     const size_t cap = measureJson(env) + 1;
     char* buf = env.overflowed() ? nullptr : (char*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
@@ -1552,6 +1511,15 @@ void ws_push(const char* event, JsonDocument& data) {
         return;
     }
     push_event(event, buf, n);
+}
+
+void ws_push_device(const char* event, uint64_t ieee) {
+    if (!push_listeners()) return;
+    ZapDevice d;
+    if (!zigbee_pool_snapshot(ieee, &d) || zap_dev_is_removed(&d)) return;
+    JsonDocument row(psram_json());
+    device_row(row.to<JsonObject>(), d);
+    if (!row.overflowed()) ws_push(event, row);
 }
 
 // What this firmware supports for remote editing (spec 2026-10-05 §3.6): rules.v1 = paged rule.list,
@@ -2560,20 +2528,9 @@ static void on_attr_removed(const Event& e) {
 }
 
 static void on_device_join(const Event& e) {
-    if (!push_listeners()) return;
-    // DEVICE_JOIN payload starts with ieee + friendly name; encode the
-    // standard layout used by zigbee_mgr.
-    struct __attribute__((packed)) JoinPayload {
-        uint64_t ieee;
-        char     friendly[30];
-    };
-    const auto& j = *reinterpret_cast<const JoinPayload*>(e.data);
-    char buf[192];
-    const int n = snprintf(buf, sizeof(buf),
-                     "{\"ieee\":\"0x%016" PRIX64 "\",\"friendly\":\"%.*s\",\"name\":\"%.*s\"}",
-                     j.ieee, (int)sizeof(j.friendly), j.friendly,
-                     (int)sizeof(j.friendly), j.friendly);
-    if (n > 0 && (size_t)n < sizeof(buf)) push_event("device.added", buf, (size_t)n);
+    uint64_t ieee = 0;
+    std::memcpy(&ieee, e.data, sizeof(ieee));
+    ws_push_device("device.added", ieee);
 }
 
 static void on_device_leave(const Event& e) {

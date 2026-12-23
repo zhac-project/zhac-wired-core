@@ -157,6 +157,7 @@
     {"name": "attr.removed", "reach": "both"},
     {"name": "device.added", "reach": "both"},
     {"name": "device.removed", "reach": "both"},
+    {"name": "device.renamed", "reach": "both"},
     {"name": "group.added", "reach": "both"},
     {"name": "group.deleted", "reach": "both"},
     {"name": "group.updated", "reach": "both"},

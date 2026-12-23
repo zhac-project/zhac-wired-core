@@ -23,6 +23,10 @@ bool ws_bridge_attr_set(uint64_t ieee, const char* key, JsonVariantConst v, cons
 // data is the payload that becomes {"event": event, "data": data}.
 void ws_push(const char* event, JsonDocument& data);
 
+// device.added / device.renamed: the device's device.list row to the page and the remote link. Nothing when the hub no longer
+// has the device. Takes the pool lock: not to be called under it.
+void ws_push_device(const char* event, uint64_t ieee);
+
 // hub.caps {caps, remote_scripts} to the open hub-page tabs and the cloud relay: what this firmware
 // supports for remote editing, and the script switch (spec 2026-10-05 §3.6). Sent when the switch changes.
 void ws_push_hub_caps();

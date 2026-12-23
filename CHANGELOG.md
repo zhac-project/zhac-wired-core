@@ -16,6 +16,8 @@ contents become the release-tag annotation at `just release`.
 - **Push `attr.removed` `{ieee, key}`: the hub dropped a stored value.** Re-interview, a deleted safety profile and a
   renamed or removed Hub I/O pin take a value away, but a client learnt it only by asking for the device again. API
   version 1.1.
+- **Push `device.renamed`: a new device name reaches the other open pages and the remote link at once.** Until now they
+  kept the old name until they read the whole list again. It carries the device's `device.list` row. API version 1.1.
 
 ### Fixed
 
@@ -27,6 +29,11 @@ contents become the release-tag annotation at `just release`.
   after the restart the hub sent each output its stop (a water valve its "close") once and looked no further, so one that
   was still out of reach stayed open or on. It now waits for the device to show it and sends again after 15 s, 60 s and
   5 minutes, as for every other alarm command; so do the stops for outputs that a settings save took out of a profile.
+- **A device that comes back keeps its name for remote clients, and an offline one stays offline.** The push
+  `device.added`, sent every time a known device announces itself (each mains lamp after a power cut), carried an empty
+  name, which took the place of the real one. It now carries the device's `device.list` row. And the list a remote client
+  reads left out `offline`, `local` and `weak`, so after a reconnect a dead plug looked online; its rows are now the same
+  as the hub page's.
 - **"Download backup" and the Rules page leave out no rule.** The hub cut its rule list at 16 KB without saying so. Rules
   with long texts reach that at about 27 of the 64 a hub can hold, so a backup lacked the rest, and a restore could
   create a second copy of a rule it did not see. The page now gets every rule. Take a new backup if you have more long

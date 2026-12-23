@@ -341,11 +341,13 @@ extern "C" void app_main() {
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
     if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");
-    // What follows a device rename, in one place: rules re-resolve names and
-    // Home Assistant sees the new one (device_cmd cannot call either itself).
+    // What follows a device rename, in one place: rules re-resolve names, and
+    // Home Assistant, the other open pages and the remote link see the new one
+    // (device_cmd cannot call any of them itself).
     device_cmd_set_changed_hook([](uint64_t ieee) {
         simple_rules_reload();
         ha_bridge_device_changed(ieee);
+        ws_push_device("device.renamed", ieee);
     });
     // And what a hard remove must take with it from this core's own stores: the
     // device's options and its group-mirror rows (review PB-08).
