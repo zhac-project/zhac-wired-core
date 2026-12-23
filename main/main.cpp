@@ -73,6 +73,7 @@
 #endif
 #include "sys_diag.h"
 #include "dgm_store.h"
+#include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 #include "event_bus.h"
 #include "log_ring.h"
@@ -467,6 +468,7 @@ extern "C" void app_main() {
     sound_start();     // I2S, the codec, the amplifier pin (low) and the render task
     alarm_start();     // watch sensors and keypads, publish the panel state, start its task
     device_timer_start();   // watch on/off reports and leaves (its task, started by init, restores the timers once the stack is up)
+    zhc_shadow_resume_timers();   // motion that was on when the hub restarted still ends (rules and alarm listen by now)
 
     // Start the pump LAST: every service its subscribers reach (ws_server,
     // remote_client, mqtt) is initialised, so a drained event cannot call into
