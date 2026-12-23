@@ -11,6 +11,29 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026122301] - 2026-12-23
+
+Fixes from an audit of the hub, its page and the device definitions. Both boards.
+Sibling changes: embedded-zhc, zhac-components, www-spa and zhac-docs CHANGELOG.md.
+
+### Summary
+
+- **Sensors that stayed silent now report** (embedded-zhc): 37 models of door, leak, smoke and motion sensors, sirens and
+  doorbell buttons, among them IKEA PARASOLL and BADRING. **Breaking:** most of them called the value `alarm`; it is now `contact`, `water_leak`,
+  `smoke` or `occupancy`, as in Zigbee2MQTT. Rules, scripts and automations that used `alarm` need the new name.
+- **Device settings take `true` / `false` and `1` / `0` alike** (embedded-zhc); `1` / `0` did nothing on 186 settings of
+  71 models. **Breaking on a few devices:** on 52 settings `1` / `0` did something else than the page's switch, and
+  `system_mode` of several thermostats is now a word (`heat`), not a number. The models are in embedded-zhc's
+  CHANGELOG.md.
+- **Fourteen Tuya and Moes devices get their real controls** (embedded-zhc). **Breaking:** raw `dp_<number>` values have
+  names now. Re-interview such a device once after the update.
+- **Moes BHT-002:** the weekly schedule is a table on the device page (www-spa).
+- **Rules:** "Rule saved" means it is in flash; a rule timer over 71 minutes no longer fires early.
+- **Sleeping devices and Re-interview:** a setting sent to a sleeping valve is no longer lost to its old value, and a
+  Re-interview of a device that is off no longer breaks it.
+- **Report throttle** holds the last value of each key instead of dropping it.
+- **Installing the Zigbee radio again (ESP32-P4) no longer wipes the hub.**
+
 ### Added
 
 - **Push `attr.removed` `{ieee, key}`: the hub dropped a stored value.** Re-interview, a deleted safety profile and a
