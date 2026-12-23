@@ -420,14 +420,26 @@ int main() {
             expect("  before the restart the hub takes the one it says it has",
                    login(67, said_ok ? "third-password" : from.c_str()) == "200 OK");
             g_steps_left = -1;
+            const std::map<std::string, std::string> stored = g_nvs;
             boot();
             g_now_us += 61 * 1000000LL;
             const bool now_new = login(68, "third-password") == "200 OK", now_old = login(68, from.c_str()) == "200 OK";
             expect("  and after it too", said_ok ? now_new && !now_old : !now_new && now_old);
-            if (steps == 5) {
-                expect("  a store with room takes the change", said_ok);
-                expect("  firmware from before the one record finds the same password",
-                       g_nvs["pw_salt"].size() == 16 && g_nvs["pw_salt"] + g_nvs["pw_hash"] == g_nvs["pw"]);
+            if (steps == 5) expect("  a store with room takes the change", said_ok);
+            // What the change left out for firmware from before the one record, a restart writes, however often it is cut
+            // off too: a hub that goes back must not stand there with no password.
+            const std::string is = now_new ? "third-password" : from;
+            for (int cut = 0; cut <= 3; cut++) {
+                g_nvs = stored;
+                g_steps_left = cut;
+                boot();
+                g_steps_left = -1;
+                g_now_us += 61 * 1000000LL;
+                expect("  a restart cut off too: the same password", login(68, is.c_str()) == "200 OK");
+                boot();
+                g_nvs.erase("pw");
+                boot();
+                expect("  firmware from before the one record finds the same password", login(68, is.c_str()) == "200 OK");
             }
         }
     }

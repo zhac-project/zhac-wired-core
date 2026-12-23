@@ -40,7 +40,7 @@ contents become the release-tag annotation at `just release`.
 - **A password change that fails halfway no longer locks you out.** The password was stored as two records; when the
   settings store was full or the power went between them, the hub took neither the old nor the new password after the
   next restart. Now one of the two always works. A password set before stays, and the hub still has its password if it
-  goes back to older firmware.
+  goes back to older firmware; what a power cut kept from being written for that, the next start writes.
 - **Settings that could not be saved are no longer answered "OK".** The timezone, the metrics switches and the set-up
   access point switch applied until the next restart and then silently went back when the settings store was full. The
   page now gets an error, as for the other settings.

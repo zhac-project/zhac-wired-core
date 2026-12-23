@@ -222,6 +222,19 @@ bool kdf(const char* pw, const uint8_t salt[16], uint8_t out[32]) {
     return true;
 }
 
+// Takes the pair's salt away: from here on "pw" counts.
+esp_err_t pair_drop(nvs_handle_t h) {
+    const esp_err_t e = nvs_erase_key(h, "pw_salt");
+    return e == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : e;
+}
+
+// The pair for older firmware, after pair_drop. Not told when it fails: this firmware has "pw", and the next boot
+// writes the pair again.
+void pair_store(nvs_handle_t h, const uint8_t* rec) {
+    if (nvs_set_blob(h, "pw_hash", rec + kSaltLen, kHashLen) == ESP_OK &&
+        nvs_set_blob(h, "pw_salt", rec, kSaltLen) == ESP_OK) nvs_commit(h);
+}
+
 bool password_store(const char* pw) {
     const size_t n = pw ? strlen(pw) : 0;
     if (n < kPwMin || n > kPwMax) return false;
@@ -231,11 +244,9 @@ bool password_store(const char* pw) {
     nvs_handle_t h;
     if (nvs_open("zhac_auth", NVS_READWRITE, &h) != ESP_OK) return false;
     esp_err_t e = nvs_set_blob(h, "pw", rec, sizeof(rec));
-    if (e == ESP_OK) e = nvs_erase_key(h, "pw_salt");   // from here on "pw" counts
-    if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    if (e == ESP_OK) e = pair_drop(h);
     if (e == ESP_OK) e = nvs_commit(h);
-    if (e == ESP_OK && nvs_set_blob(h, "pw_hash", rec + kSaltLen, kHashLen) == ESP_OK &&
-        nvs_set_blob(h, "pw_salt", rec, kSaltLen) == ESP_OK) nvs_commit(h);   // only older firmware misses them
+    if (e == ESP_OK) pair_store(h, rec);
     nvs_close(h);
     if (e != ESP_OK) return false;
     memcpy(s_pw, rec, sizeof(rec));
@@ -551,9 +562,12 @@ void auth_init() {
         nvs_commit(h);
     }
     size_t n = sizeof(s_pw), sl = kSaltLen, hl = kHashLen;
-    s_pw_set = (nvs_get_blob(h, "pw_salt", s_pw, &sl) == ESP_OK && sl == kSaltLen &&
-                nvs_get_blob(h, "pw_hash", s_pw + kSaltLen, &hl) == ESP_OK && hl == kHashLen) ||
-               (nvs_get_blob(h, "pw", s_pw, &n) == ESP_OK && n == sizeof(s_pw));
+    s_pw_set = nvs_get_blob(h, "pw_salt", s_pw, &sl) == ESP_OK && sl == kSaltLen &&
+               nvs_get_blob(h, "pw_hash", s_pw + kSaltLen, &hl) == ESP_OK && hl == kHashLen;
+    if (!s_pw_set && nvs_get_blob(h, "pw", s_pw, &n) == ESP_OK && n == sizeof(s_pw)) {
+        s_pw_set = true;
+        if (pair_drop(h) == ESP_OK) pair_store(h, s_pw);   // cut off, or no room, when the password was stored
+    }
     uint8_t show = 0;   // a password lockout asked for the token (note_lockout)
     if (nvs_get_u8(h, "show_tok", &show) == ESP_OK && nvs_erase_key(h, "show_tok") == ESP_OK) nvs_commit(h);
     nvs_close(h);
