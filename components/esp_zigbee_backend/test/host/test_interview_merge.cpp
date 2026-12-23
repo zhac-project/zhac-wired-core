@@ -88,6 +88,47 @@ int main() {
         expect("an empty address is filled", live.nwk_addr == 0x1111);
     }
 
+    {   // Re-interview of a Hue bulb (endpoints 11 and 242) that is off at the wall: every query times out.
+        ZapDevice bulb = before();
+        bulb.endpoint_count = 2; bulb.endpoints[0] = 11; bulb.endpoints[1] = 242;
+        bulb.clusters[0][0] = 0x0006; bulb.clusters_out[0][0] = 0x0019; bulb.clusters_out[1][0] = 0x0021;
+        std::strcpy(bulb.model_id, "9290022166");
+
+        ZapDevice work = bulb;
+        interview_endpoints(&work, false, nullptr, 0);
+        ZapDevice live = bulb;
+        interview_merge(&live, work);
+        expect("no answer: the endpoints stay", live.endpoint_count == 2 && live.endpoints[0] == 11 && live.endpoints[1] == 242);
+        expect("  and their clusters", live.clusters[0][0] == 0x0006 && live.clusters_out[0][0] == 0x0019 &&
+                                       live.clusters_out[1][0] == 0x0021);
+
+        // The list came, in another order and with a new endpoint; only the new one's descriptor was read.
+        const uint8_t eps[] = {242, 11, 12};
+        const uint16_t in[] = {0x0000, 0x0300};
+        work = bulb;
+        interview_endpoints(&work, true, eps, 3);
+        interview_clusters(&work, 2, in, 2, nullptr, 0);
+        expect("the device's list replaces the old one", work.endpoint_count == 3 && work.endpoints[0] == 242 &&
+                                                         work.endpoints[1] == 11 && work.endpoints[2] == 12);
+        expect("  an endpoint whose descriptor failed keeps its clusters", work.clusters[1][0] == 0x0006 &&
+               work.clusters_out[1][0] == 0x0019 && work.clusters[0][0] == 0 && work.clusters_out[0][0] == 0x0021);
+        expect("  a new one gets what was read", work.clusters[2][1] == 0x0300 && work.clusters_out[2][0] == 0);
+
+        // A descriptor that was read replaces the whole list of its endpoint, and an endpoint that went takes its own along.
+        const uint8_t one[] = {11};
+        const uint16_t now_in[] = {0x0008};
+        work = bulb;
+        interview_endpoints(&work, true, one, 1);
+        interview_clusters(&work, 0, now_in, 1, nullptr, 0);
+        expect("a descriptor that was read replaces the clusters", work.clusters[0][0] == 0x0008 && work.clusters_out[0][0] == 0);
+        expect("an endpoint that is gone leaves nothing", work.endpoint_count == 1 && work.endpoints[1] == 0 &&
+                                                          work.clusters_out[1][0] == 0);
+
+        ZapDevice fresh = before();   // a new device that sleeps through the query
+        interview_endpoints(&fresh, false, nullptr, 0);
+        expect("nothing known and no answer: endpoint 1", fresh.endpoint_count == 1 && fresh.endpoints[0] == 1);
+    }
+
     {   // C11: back after leaving (factory reset, paired again): configured again, and an IAS zone re-enrolled at its
         // next frame -- its CIE address went with the reset, and the identity is known, so no interview runs.
         ZapDevice d{};
