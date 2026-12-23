@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "alarm.h"        // alarm_command_seen
 #include "auth.h"
 #include "http_body.h"
 #include "api_groups.h"
@@ -152,7 +153,10 @@ static bool groupcast_collection(const GrpRecord& r, uint8_t cmd) {
         ep[i]   = r.members[i].ep;
     }
     const uint16_t gid = dgm_group_of(ieee, ep, r.member_count);
-    return gid && esp_zb_groupcast_onoff(gid, cmd);
+    if (!gid) return false;
+    const DevCmdValue v = device_cmd_int(cmd);   // 2 (Toggle) is neither on nor off
+    for (uint8_t i = 0; i < r.member_count; i++) alarm_command_seen(ieee[i], "state", v);
+    return esp_zb_groupcast_onoff(gid, cmd);
 }
 
 size_t group_cmd(const char* body, size_t len, char* out, size_t cap) {

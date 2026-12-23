@@ -12,7 +12,8 @@
 #   MUTANT=<name> sh run.sh    same, after breaking ONE line in the work copy of alarm.cpp (never in the repo), to
 #                              show the harness can fail: cfg_overwritten | no_orphans | no_keep_follow | st_ignored |
 #                              cloud_one_name | replaces_any | seed_overwrites | filter_passes | no_resend |
-#                              no_confirm | disarm_resends | stale_resend | stop_once
+#                              no_confirm | disarm_resends | stale_resend | stop_once | undoes_owner |
+#                              save_drops_stops
 # Needs the sibling zhac-components checkout next to this repo (ZHAC_COMPONENTS overrides) and g++.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
@@ -39,11 +40,13 @@ case "${MUTANT:-}" in
     replaces_any)    mutate 's/if (i != p \&\& s_cfg->profiles\[i\].cls == AlarmClass::INTRUSION \&\& s_panel/if (i != p \&\& s_panel/' ;;   # an armed water profile would refuse the cloud's arm of Night
     seed_overwrites) mutate 's/if (slot >= 0 \&\& (skip >> slot \& 1)) continue;/(void)skip;/' ;;   # the boot's older seed overwrites a newer report (R04)
     filter_passes)   mutate 's/if (slot >= 0 \&\& (z.val_type == VAL_BOOL || z.val_type == VAL_INT)) {/if (false) {/' ;;   # the queue alone carries sensor reports (R04)
-    no_resend)       mutate 's/if (drive(r.out, r.on, r.secs) == Sent::TAKEN) resend_taken(r.gen);/(void)r.gen;/' ;;   # nothing is sent again (R03)
+    no_resend)       mutate 's/if (drive(r.out, r.on, r.secs) == Sent::TAKEN) send_taken(r.gen);/(void)r.gen;/' ;;   # nothing is sent again (R03)
     no_confirm)      mutate 's/if (c.used \&\& c.report \&\& v == c.want \&\& c.out.ieee == z.ieee \&\& !std::strcmp(z.key, out_key(c.out.kind))) c.used = false;/(void)c, (void)v;/' ;;   # a report confirms nothing (R03)
     stale_resend)    mutate 's/if (!resend_current(r.gen)) continue;/if (false \&\& !resend_current(r.gen)) continue;/' ;;   # a resend follows the newer command (final review #1)
-    disarm_resends)  mutate 's/if (c.on \&\& s_panel->at(c.out.profile).state == AlarmState::DISARMED) {/if (false) {/' ;;   # a disarm leaves the alarm's commands to be sent again (R03)
-    stop_once)       mutate 's/track(o, false, 0, drive(o, false, 0), p.cfg_gen);/drive(o, false, 0);/' ;;   # the boot stop goes out once, unchecked
+    disarm_resends)  mutate 's/if (c.tries == 3 || (c.on \&\& s_panel->at(c.out.profile).state == AlarmState::DISARMED)) {/if (c.tries == 3) {/; s/return !c.on || s_panel->at(c.out.profile).state != AlarmState::DISARMED;/return true;/' ;;   # a disarm leaves the alarm's commands to be sent again (R03)
+    stop_once)       mutate 's/command(o, false, 0, p.cfg_gen);/drive(o, false, 0);/' ;;   # the boot stop goes out once, unchecked
+    undoes_owner)    mutate 's/if (c.used \&\& !c.on \&\& on != c.want \&\& c.out.ieee == ieee/if (false \&\& on != c.want \&\& c.out.ieee == ieee/' ;;   # a stop is sent again over the owner's newer command
+    save_drops_stops) mutate 's/if (c.on || kept_other(c.out.ieee, c.out.kind, c.want)) c.used = false;/c.used = false;/' ;;   # a save ends the resends of a stop
     *) echo "unknown MUTANT" >&2; exit 98 ;;
 esac
 

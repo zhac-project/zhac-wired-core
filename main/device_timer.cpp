@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
+#include "alarm.h"        // alarm_command_seen
 #include "device_cmd.h"
 #include "device_shadow.h"
 #include "device_timer_core.h"
@@ -119,6 +120,7 @@ bool saved_now() {
 }
 
 bool pre_hook(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v, DevCmdResult* out) {
+    alarm_command_seen(ieee, key, *v);   // the hook has one slot: the alarm hears of every command from here
     if (t_own) return false;   // the glue's own ON or OFF: send it as it is
     dtimer::Gang g{ieee, {}};
     dtimer::Kind kind;

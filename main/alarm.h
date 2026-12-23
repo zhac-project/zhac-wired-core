@@ -12,6 +12,7 @@
 #include <ArduinoJson.h>
 
 #include "alarm_core.h"
+#include "device_cmd.h"
 
 // The Alarm device: locally administered IEEE ("ZHACAL"), protocol PROTO_LOCAL.
 constexpr uint64_t kAlarmIeee = 0x025A484143414C00ULL;
@@ -42,6 +43,10 @@ AlarmReply alarm_silence(const char* id);
 // alert "Set to <value> from the cloud (<key>) by <by>" (kind alarm_changed_by_cloud), Telegram and the log, as for
 // the alarm's own notifications. Takes no lock.
 void alarm_cloud_changed(const char* key, const char* value, const char* by);
+// A command somebody sends a device (the page, a rule, Lua, MQTT, a timer, a group), before it goes out: one that
+// switches an output the other way ends the stop that waits for it. Called for every one, the alarm's own too: from
+// device_cmd's pre-hook (device_timer.cpp has the one slot), and by a groupcast, which does not pass device_cmd.
+void alarm_command_seen(uint64_t ieee, const char* key, const DevCmdValue& v);
 // True when arming profile `id` would stop another one: an intrusion profile while another intrusion profile is
 // armed or arming (AlarmPanel::arm stops them). With the cloud's alarm switch off such an arm is refused (final
 // review 2026-11-27 Critical 1). False for an unknown id, which arms nothing.

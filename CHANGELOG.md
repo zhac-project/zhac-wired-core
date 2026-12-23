@@ -29,6 +29,9 @@ contents become the release-tag annotation at `just release`.
   after the restart the hub sent each output its stop (a water valve its "close") once and looked no further, so one that
   was still out of reach stayed open or on. It now waits for the device to show it and sends again after 15 s, 60 s and
   5 minutes, as for every other alarm command; so do the stops for outputs that a settings save took out of a profile.
+  It stops doing so when somebody switches the output the other way from the hub (a page, a rule, MQTT, a group), so a
+  valve you open again stays open. One opened at its own button within those 5 minutes can still be closed again. Another
+  restart in that time ends the repeats.
 - **A device that comes back keeps its name for remote clients, and an offline one stays offline.** The push
   `device.added`, sent every time a known device announces itself (each mains lamp after a power cut), carried an empty
   name, which took the place of the real one. It now carries the device's `device.list` row. And the list a remote client
