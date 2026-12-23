@@ -8,6 +8,8 @@
 typedef void* TaskHandle_t;
 typedef void (*TaskFunction_t)(void*);
 inline BaseType_t xTaskCreate(TaskFunction_t, const char*, unsigned, void*, unsigned, TaskHandle_t* h) { *h = reinterpret_cast<void*>(1); return pdPASS; }
+inline thread_local TaskHandle_t g_current_task = nullptr;   // the alarm's thread sets its own (run_task)
+inline TaskHandle_t xTaskGetCurrentTaskHandle() { return g_current_task; }
 inline void xTaskNotifyGive(TaskHandle_t) { g_notified++; }
 // The task waits: woken at once when notified; else the whole wait passes while the test lets it sleep, or as much of
 // it as the test's seconds (run_secs) have left; else the test gets control back until it runs the task again.

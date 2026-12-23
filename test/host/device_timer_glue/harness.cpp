@@ -616,14 +616,21 @@ static void glue_device_leave_keeps_off() {
     CHECK(h::starts("send") == 0 && h::records() == 0, "hard remove: the on and the off both go");
 }
 
-// N2: without the task nothing would ever fire, so the hook goes: an on_for must not switch a device on for good.
+// N2: without the task nothing would ever fire, so the timers' hook goes: an on_for must not switch a device on for
+// good. The alarm still hears of every command.
 static void glue_no_task_no_hook() {
     cur = __func__;
     g_start_failure = nullptr;
     g_task_fail = true;
     device_timer_init();   // the task starts with the hook (final review #3)
     g_task_fail = false;
-    CHECK(!h::pre, "the task did not start: the hook is cleared");
+    h::fresh();
+    g_seen.clear();
+    write(PLUG, "on_for", device_cmd_int(30));
+    CHECK(h::cnt("send plug:on_for=30") == 1 && h::cnt("send plug:state=true") == 0,
+          "the task did not start: on_for is not the hook's, and switches nothing on");
+    write(PLUG, "state", device_cmd_bool(true));
+    CHECK(std::count(g_seen.begin(), g_seen.end(), "plug:state=true") == 1, "the alarm hears of a command all the same");
     CHECK(g_start_failure && std::strstr(g_start_failure, "timer"), "and it is noted for status and the health check (R13)");
     g_start_failure = nullptr;
 }

@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 
@@ -143,6 +144,7 @@ void run_task(int sleeps = 0) {
                 std::unique_lock<std::mutex> l(turn_mu);
                 turn_cv.wait(l, [] { return task_turn; });
             }
+            g_current_task = s_task;
             alarm_task(nullptr);
         }).detach();
     }
@@ -341,7 +343,12 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t, const char* key, const 
     else std::snprintf(b, sizeof(b), "cmd:%" PRIx64 ":%s=%d", ieee, key, v->kind == DEVCMD_BOOL ? v->b : static_cast<int>(v->i));
     h::trace(b);
     g_all_cmds.push_back(b);
-    if (h::on_cmd) { auto f = h::on_cmd; h::on_cmd = nullptr; f(); }
+    if (h::on_cmd) {   // another task's turn
+        auto f = std::exchange(h::on_cmd, nullptr);
+        const TaskHandle_t me = std::exchange(g_current_task, nullptr);
+        f();
+        g_current_task = me;
+    }
     if (ieee == h::refuse_ieee && h::refuse_n > 0) { h::refuse_n--; return DEVCMD_NO_MEMORY; }
     return DEVCMD_OK;
 }
@@ -1553,6 +1560,65 @@ int restart_flow() {
         alarm_command_seen(0x10, "warning", device_cmd_str("emergency,high,1,60"));
         run_secs(400);
         CHECK(cnt("cmd:10:warning=0") == 1, "started by hand: not silenced");
+    });
+    // Before the stop is sent at all: opened in the first minute, with a disarm after it or without.
+    for (const bool disarm : {false, true}) {
+        g_nvs = cut;
+        boot_run([&] {
+            h::boot();
+            run_secs(30);
+            alarm_command_seen(0x12, "state", opens[0]);
+            if (disarm) CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms");
+            run_secs(400);
+            CHECK(cnt("cmd:12:state=0") == 0, "opened 30 s after the restart: not closed at the minute, nor by a disarm");
+            CHECK(cnt("cmd:10:warning=0") == 1, "the siren beside it is stopped all the same");
+        });
+    }
+    g_nvs = cut;
+    boot_run([&] {
+        h::boot();
+        run_secs(30);
+        alarm_command_seen(0x12, "state", device_cmd_bool(false));
+        emit(0x12, "state", 1);
+        run_secs(33);
+        CHECK(cnt("cmd:12:state=0") == 1, "closed by hand, or a report that says open: the stop is sent at the minute");
+    });
+    // While the same pass sends another output its stop: the boot stop's, and an alarm's end.
+    for (const bool boot : {true, false}) {
+        g_nvs = sounding;
+        if (!boot) g_nvs["st2"] = R"({"v":1,"l":[0,0],"p":[["flood",2,1]]})";
+        std::string two = relay;
+        two.replace(two.find(R"("outputs":[)"), 11, R"("outputs":[{"ieee":"0x10","kind":"warning","mode":"emergency","level":"high","strobe":true},)");
+        g_nvs["cfg2"] = packed(two.c_str());
+        boot_run([&] {
+            h::boot();
+            run_task();
+            if (!boot) {
+                emit(0x3, "water_leak", 1);
+                run_task();
+                CHECK(cnt("cmd:12:state=1") == 1, "the leak switches the relay on");
+            }
+            h::on_cmd = [&] { alarm_command_seen(0x12, "state", opens[0]); };
+            if (!boot) CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms");
+            run_secs(400);
+            CHECK(cnt("cmd:10:warning=0") == 1, "the siren is stopped first");
+            CHECK(cnt("cmd:12:state=0") == 0, "the relay switched on meanwhile: not switched off");
+        });
+    }
+    // A save's stop, before the task gets to it.
+    g_nvs = sounding;
+    g_nvs["st2"] = R"({"v":1,"l":[0,0],"p":[["flood",2,1]]})";
+    boot_run([&] {
+        h::boot();
+        run_task();
+        emit(0x3, "water_leak", 1);
+        run_task();
+        CHECK(alarm_silence("flood") == AlarmReply::OK, "flood silenced");
+        std::string why;
+        CHECK(h::save(siren.c_str(), &why), why.c_str());
+        alarm_command_seen(0x12, "state", opens[0]);
+        run_secs(400);
+        CHECK(cnt("cmd:12:state=1") == 1 && cnt("cmd:12:state=0") == 0, "switched on after the save: its stop is not sent");
     });
     // What does not end it: the same command from somebody else, another key or device, and a report that says open (a
     // valve that is back late looks the same).
