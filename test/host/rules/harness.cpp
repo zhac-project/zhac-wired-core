@@ -26,6 +26,8 @@ void   h_rule_list(int fd, uint32_t id, JsonDocument& doc);
 void   h_rule_create(int fd, uint32_t id, JsonDocument& doc);
 void   h_rule_update(int fd, uint32_t id, JsonDocument& doc);
 void   h_rule_check(int fd, uint32_t id, JsonDocument& doc);
+void   h_rule_enable(int fd, uint32_t id, JsonDocument& doc);
+void   h_rule_delete(int fd, uint32_t id, JsonDocument& doc);
 size_t h_page_budget();
 void   h_rule_changed(uint16_t id, uint8_t change);
 
@@ -79,7 +81,7 @@ bool rule_store_load(uint16_t rule_id, RuleSlot* out) {
     return found;
 }
 
-static bool g_add_ok = true, g_upd_ok = true, g_check_ok = true;
+static bool g_add_ok = true, g_upd_ok = true, g_check_ok = true, g_change_ok = true;
 static std::string g_last_err, g_check_msg;
 static uint16_t g_new_id = 0;
 struct Upd { uint16_t id; std::string name, dsl; };
@@ -104,6 +106,8 @@ bool simple_rules_update(uint16_t id, const char* name, const char* dsl) {
     }
     return true;
 }
+bool simple_rules_enable(uint16_t, bool) { return g_change_ok; }
+bool simple_rules_delete(uint16_t) { return g_change_ok; }
 bool simple_rules_check(const char*, char* err, size_t cap) {
     g_check_calls++;
     if (err && cap) err[0] = '\0';
@@ -182,7 +186,7 @@ static void reset() {
     g_store.clear();
     g_upd.clear();
     g_alloc_calls = g_alloc_fail_at = g_add_calls = g_check_calls = 0;
-    g_add_ok = g_upd_ok = g_check_ok = true;
+    g_add_ok = g_upd_ok = g_check_ok = g_change_ok = true;
     g_last_err.clear(); g_check_msg.clear();
     g_new_id = 0;
     g_psa_fail = false;
@@ -631,6 +635,28 @@ static void test_rule_update() {
       CHECK(one() == R"({"id":18,"ok":true})" && g_upd.size() == 1 && g_upd[0].dsl == "ON a#b=7 DO log c ENDON", "the save runs with the new text"); }
 }
 
+// ---- rule.enable, rule.delete: a change flash did not take is not "rule not found" -----------------------
+static void test_rule_enable_delete() {
+    for (auto* op : {h_rule_enable, h_rule_delete}) {
+        reset();
+        JsonDocument q;
+        q["args"]["id"] = 3;
+        q["args"]["enabled"] = true;
+        op(1, 1, q);
+        CHECK(one() == R"({"id":1,"ok":true})", "saved: ok");
+        g_change_ok = false;
+        for (const char* why : {"rule not found", "Not saved: the hub's storage is full or did not answer. The change works "
+                                "until a restart; the hub tries to save it again every minute."}) {
+            g_last_err = why;
+            op(1, 2, q);
+            CHECK(one() == std::string(R"({"id":2,"ok":false,"err":")") + why + "\"}", "refused: the reason, whole");
+        }
+        JsonDocument none;
+        op(1, 3, none);
+        CHECK(one() == R"({"id":3,"ok":false,"err":"missing id"})", "no id");
+    }
+}
+
 // ---- rule.check -----------------------------------------------------------------------------------------
 static void test_rule_check() {
     reset();
@@ -759,6 +785,7 @@ int main() {
     test_rule_list_oom();
     test_rule_create();
     test_rule_update();
+    test_rule_enable_delete();
     test_rule_check();
     test_rule_events();
     if (g_bad) printf("%d MISMATCHES\n", g_bad);

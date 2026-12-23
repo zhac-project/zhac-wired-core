@@ -31,6 +31,8 @@ bool h_sha256_hex(const void* data, size_t len, char out[65]) { return sha256_he
 void h_rule_list(int fd, uint32_t id, JsonDocument& doc) { cmd_rule_list(fd, id, doc); }
 void h_rule_create(int fd, uint32_t id, JsonDocument& doc) { cmd_rule_create(fd, id, doc); }
 void h_rule_update(int fd, uint32_t id, JsonDocument& doc) { cmd_rule_update(fd, id, doc); }
+void h_rule_enable(int fd, uint32_t id, JsonDocument& doc) { cmd_rule_enable(fd, id, doc); }
+void h_rule_delete(int fd, uint32_t id, JsonDocument& doc) { cmd_rule_delete(fd, id, doc); }
 void h_rule_check(int fd, uint32_t id, JsonDocument& doc) { cmd_rule_check(fd, id, doc); }
 size_t h_page_budget() { return kRemotePageBudget; }
 void h_rule_changed(uint16_t id, uint8_t change) {

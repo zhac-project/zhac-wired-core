@@ -41,6 +41,10 @@ contents become the release-tag annotation at `just release`.
 - **Settings that could not be saved are no longer answered "OK".** The timezone, the metrics switches and the set-up
   access point switch applied until the next restart and then silently went back when the settings store was full. The
   page now gets an error, as for the other settings.
+- **"Rule saved" means it is saved.** Creating, changing, deleting or switching a rule answered OK before the rule was in
+  flash, so with the settings store full the change was gone after a restart. The hub now waits for the write, 2 seconds
+  at most, and otherwise answers with the reason: a new rule is not added, any other change works until a restart while
+  the hub goes on trying to save it.
 - **"Download backup" and the Rules page leave out no rule.** The hub cut its rule list at 16 KB without saying so. Rules
   with long texts reach that at about 27 of the 64 a hub can hold, so a backup lacked the rest, and a restore could
   create a second copy of a rule it did not see. The page now gets every rule. Take a new backup if you have more long

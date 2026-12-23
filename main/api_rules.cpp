@@ -57,6 +57,14 @@ static JsonDocument dsl_error_doc() {
     return d;
 }
 
+// DELETE and enable refused: the rule is not there, or flash did not take the change.
+static esp_err_t send_change_refused(httpd_req_t* req) {
+    const char* why = dsl_last_error();
+    httpd_resp_send_err(req, std::strcmp(why, "rule not found") == 0 ? HTTPD_404_NOT_FOUND
+                                                                     : HTTPD_500_INTERNAL_SERVER_ERROR, why);
+    return ESP_FAIL;
+}
+
 static esp_err_t send_json(httpd_req_t* req, const char* status, const JsonDocument& doc) {
     const size_t cap = measureJson(doc) + 1;
     char* buf = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
@@ -181,15 +189,12 @@ static esp_err_t handle_rules_item(httpd_req_t* req) {
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json"); return ESP_FAIL;
         }
         bool en = doc["enabled"] | false;
-        bool ok;
-        {
-            EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
-            ok = simple_rules_enable(id, en);
-        }
+        EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
+        bool ok = simple_rules_enable(id, en);
         httpd_resp_set_type(req, "application/json");
         return ok
             ? httpd_resp_sendstr(req, "{\"ok\":true}")
-            : (httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "rule not found"), ESP_FAIL);
+            : send_change_refused(req);
     }
 
     // PUT /api/rules/<id>
@@ -219,7 +224,7 @@ static esp_err_t handle_rules_item(httpd_req_t* req) {
         httpd_resp_set_type(req, "application/json");
         return ok
             ? httpd_resp_sendstr(req, "{\"ok\":true}")
-            : (httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "rule not found"), ESP_FAIL);
+            : send_change_refused(req);
     }
 
     httpd_resp_send_err(req, HTTPD_405_METHOD_NOT_ALLOWED, "use PUT/DELETE");

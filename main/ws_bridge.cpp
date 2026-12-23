@@ -1720,14 +1720,14 @@ static void cmd_rule_enable(int fd, uint32_t id, JsonDocument& doc) {
     bool en = doc["args"]["enabled"] | false;
     if (!rid) { send_err(fd, id, "missing id"); return; }
     bool ok = simple_rules_enable(rid, en);
-    reply_ok_or_err(fd, id, ok, "rule not found");
+    reply_ok_or_err(fd, id, ok, dsl_last_error());
 }
 static void cmd_rule_delete(int fd, uint32_t id, JsonDocument& doc) {
     EditLock lock(g_edit_mutex);   // compare and write as one step (edit_lock.h)
     uint16_t rid = doc["args"]["id"] | (uint16_t)0;
     if (!rid) { send_err(fd, id, "missing id"); return; }
     bool ok = simple_rules_delete(rid);
-    reply_ok_or_err(fd, id, ok, "rule not found");
+    reply_ok_or_err(fd, id, ok, dsl_last_error());
 }
 // rules.status: per-rule run counters (RAM, reset on reboot) for the Rules page,
 // data [{id, last_fired, runs, last_skip, ago}]. Kept out of rule.list and the
