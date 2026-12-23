@@ -86,10 +86,11 @@ std::map<std::pair<uint64_t, std::string>, int> vals;     // the shadow's last s
 std::map<std::string, std::string> alarm_attrs;           // the Alarm device in the shadow
 device_cmd_local_fn   local_cmd_fn = nullptr;
 zhac_local_exposes_fn local_exposes_fn = nullptr;
-EventHandler on_event, on_leave;
+EventHandler on_event;
 EventFilter  filter;
 ZapDevice    alarm_dev{}, sensor_dev{};
 std::vector<uint64_t> offline, removed;   // sensors nobody hears; ones only a removed record is left of
+std::map<uint64_t, uint32_t> last_seen;   // the pool's stored time a sensor was heard; none = 0
 bool         have_alarm_dev = false;
 int          fails = 0, checks = 0;
 std::function<void()> on_cmd;   // run once inside the next output command: what happens while it blocks
@@ -273,6 +274,8 @@ ZapDevice* pool_find_by_ieee(uint64_t ieee) {
     if (!h::devs.count(ieee)) return nullptr;
     h::sensor_dev = ZapDevice{};
     h::sensor_dev.ieee_addr = ieee;
+    h::sensor_dev.protocol = PROTO_ZIGBEE;
+    if (const auto it = h::last_seen.find(ieee); it != h::last_seen.end()) h::sensor_dev.last_seen = it->second;
     if (h::has(h::removed, ieee)) zap_dev_mark_removed(&h::sensor_dev);
     return &h::sensor_dev;
 }
@@ -391,9 +394,8 @@ void event_bus_publish(const Event& e) {
     else std::abort();
 }
 void sys_note_start_failure(const char* what) { if (!h::start_failure) h::start_failure = what; }
-EventSubHandle event_bus_subscribe(EventType type, EventHandler cb, EventFilter f, uint8_t) {
+EventSubHandle event_bus_subscribe(EventType, EventHandler cb, EventFilter f, uint8_t) {
     if (h::sub_fails) return EVENT_SUB_INVALID;
-    if (type == EventType::DEVICE_LEAVE) { h::on_leave = cb; return 2; }
     h::reads_before_sub = h::seed_reads;
     h::on_event = cb;
     h::filter = f;
@@ -761,13 +763,6 @@ int main_flow() {
     emit(0x1, "contact", 0);
     CHECK(alarm_arm("night", false, open, &n_open) == AlarmReply::OPEN, "an open door refuses");
     h::removed = {0x1};
-    {
-        Event e{};
-        e.type = EventType::DEVICE_LEAVE;
-        const uint64_t door = 0x1;
-        std::memcpy(e.data, &door, sizeof(door));
-        h::on_leave(e);
-    }
     g_trace.clear();
     CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK, "removed, it refuses no more");
     run_task();
@@ -785,6 +780,24 @@ int main_flow() {
     }
     emit(0x1, "contact", 1);
     run_task();
+
+    // ── The adapter counts a silence from the hub's start: a sensor that was silent before it is told by its stored time ──
+    const uint32_t wall = static_cast<uint32_t>(time(nullptr));
+    h::last_seen = {{0x1, wall - 49 * 3600}, {0x2, wall - 47 * 3600}};
+    g_trace.clear();
+    CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK, "armed after a restart");
+    run_task();
+    CHECK(idx("Armed (Away), but Front door is offline at ") >= 0, "a door last heard 49 hours ago is told, one heard 47 hours ago is not");
+    alarm_disarm("");
+    run_task();
+    h::last_seen = {{0x1, wall + 60}};   // the clock was put back since
+    g_trace.clear();
+    alarm_arm("away", false, open, &n_open);
+    run_task();
+    CHECK(idx("offline") < 0, "a time ahead of the clock says nothing");
+    alarm_disarm("");
+    run_task();
+    h::last_seen = {};
 
     // ── More refusals than the queue holds: the rest is logged, nothing breaks ──
     emit(0x1, "contact", 0);
