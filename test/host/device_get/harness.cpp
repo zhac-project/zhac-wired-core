@@ -92,7 +92,13 @@ bool device_shadow_text(uint64_t, const char* key, const char* str_val, ShadowTe
     out->len = n;
     return true;
 }
-bool device_shadow_get_config(uint64_t, DeviceConfig*) { return false; }
+static uint32_t g_throttle_ms = 0;   // 0 = the device has no shadow entry, so no config
+bool device_shadow_get_config(uint64_t, DeviceConfig* out) {
+    if (!g_throttle_ms) return false;
+    *out = DeviceConfig{};
+    out->throttle_ms = g_throttle_ms;
+    return true;
+}
 uint16_t device_shadow_get_no_occupancy_since(uint64_t) { return 0; }
 uint16_t device_shadow_get_transition_ds(uint64_t) { return 0xFFFF; }
 
@@ -350,6 +356,15 @@ int main() {
         g_label_model.clear();
         g_label_vendor.clear();
         g_attrs = keep;
+    }
+
+    // The report throttle in force, so the page's Options tab shows what was saved; 0 = off, also with no config yet.
+    {
+        JsonDocument d;
+        CHECK(!deserializeJson(d, get()) && d["data"]["throttle_ms"] == 0, "no throttle: 0");
+        g_throttle_ms = 3600000;
+        CHECK(!deserializeJson(d, get()) && d["data"]["throttle_ms"] == 3600000, "a saved throttle comes back");
+        g_throttle_ms = 0;
     }
 
     // R4: support status. The classifier and the device log are fakes (above); what is checked is the document.

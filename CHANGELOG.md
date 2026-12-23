@@ -21,6 +21,8 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **The device page shows the saved Report throttle.** `device.get` left `throttle_ms` out, so the box was empty after a
+  reload although the hub had stored the value and used it. The throttle itself no longer drops values (zhac-components).
 - **Re-interview of a device that is asleep or switched off no longer breaks it.** The hub put "endpoint 1, no clusters"
   over the endpoints it knew when the device did not answer, and saved that: a Hue bulb (endpoint 11) that was off at the
   wall got every later command on an endpoint it does not have, until a Re-interview with the bulb on. What the device

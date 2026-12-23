@@ -893,11 +893,14 @@ static void cmd_device_get(int fd, uint32_t id, JsonDocument& doc) {
     // "No motion" interval (z2m option occupancy_timeout), only for sensors
     // whose def offers one: the def's default and the interval in force (the
     // user's choice once made via device.options.set, else that default).
-    if (const uint16_t occ_def = zhac_adapter_occupancy_timeout_default(model_cp, manu_cp)) {
+    {
         DeviceConfig cfg{};
         device_shadow_get_config(ieee_cp, &cfg);   // no entry yet: nothing chosen
-        D["occupancy_timeout"]         = device_shadow_occupancy_effective(cfg, occ_def);
-        D["occupancy_timeout_default"] = occ_def;
+        if (const uint16_t occ_def = zhac_adapter_occupancy_timeout_default(model_cp, manu_cp)) {
+            D["occupancy_timeout"]         = device_shadow_occupancy_effective(cfg, occ_def);
+            D["occupancy_timeout_default"] = occ_def;
+        }
+        D["throttle_ms"] = cfg.throttle_ms;   // at most one update per this many ms, 0 = off
     }
     // "No motion since" (z2m option no_occupancy_since), any motion sensor;
     // 0 = off. The web UI shows it for devices that report occupancy.
