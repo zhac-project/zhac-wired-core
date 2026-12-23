@@ -189,12 +189,22 @@ void seed_one(const ShadowAttr& a, void* ctx) {
         s.v[s.n++] = {key, ch, key_active(key, a.int_val)};
 }
 
+// Deleted, or removed and only its record kept: it reports nothing either way. Not under s_mu (the pool's lock).
+bool gone(uint64_t ieee) {
+    zigbee_pool_lock();
+    const ZapDevice* d = pool_find_by_ieee(ieee);
+    const bool g = !d || zap_dev_is_removed(d);
+    zigbee_pool_unlock();
+    return g;
+}
+
 // Never under s_mu: the shadow's lock is not taken under it. Read in place, with no copy (review M2): a restart short of
 // memory still knows each door. A sensor the shadow holds nothing for starts unknown, and its first report counts as an
 // event: fail secure, a false alarm rather than a missed one.
 void read_seeds(Seed* s, uint8_t n) {
     for (uint8_t i = 0; i < n; i++) {
         s[i].n = 0;
+        if (gone(s[i].ieee)) continue;   // a removed door last seen open must not block arming for good
         if (!device_shadow_visit_attrs(s[i].ieee, seed_one, &s[i]))
             ESP_LOGW(TAG, "sensor 0x%016" PRIX64 ": no last values in the shadow; its first report counts", s[i].ieee);
     }
@@ -687,6 +697,22 @@ void save_states(const Pass& p) {
     }
 }
 
+// How many sensors of the profile are offline or gone, the first one's name in `first`.
+unsigned silent_sensors(const char* profile, char (&first)[32]) {
+    uint64_t ieee[kAlarmMaxSensors];
+    uint8_t n = 0;
+    {
+        Lock l;
+        const int p = alarm_cfg_profile(*s_cfg, profile);   // by id: a save may have moved it since the look
+        for (uint8_t i = 0; p >= 0 && i < s_cfg->n_sensors; i++)
+            if (s_cfg->sensors[i].profiles >> p & 1) ieee[n++] = s_cfg->sensors[i].ieee;
+    }
+    unsigned quiet = 0;
+    for (uint8_t i = 0; i < n; i++)
+        if ((zhac_adapter_device_offline(ieee[i]) || gone(ieee[i])) && !quiet++) name_of(ieee[i], first);
+    return quiet;
+}
+
 void tell_changes(const Pass& p) {
     char dev[32], msg[128];
     for (uint8_t i = 0; i < p.n_ch; i++) {
@@ -699,11 +725,13 @@ void tell_changes(const Pass& p) {
             alarm_text(p.panic[i] ? AlarmText::PANIC : AlarmText::TRIGGERED, pr.name, dev, 0, msg, sizeof(msg));
             notify("alarm", c.cause, nullptr, msg);
         }
-        if (!pr.notify_arm) continue;
         if (c.to == AlarmState::ARMED && (c.from == AlarmState::DISARMED || c.from == AlarmState::ARMING)) {
-            alarm_text(AlarmText::ARMED, pr.name, nullptr, 0, msg, sizeof(msg));
+            // A sensor nobody hears does not guard: told whatever notify_arm says, as a refused arm is.
+            const unsigned quiet = silent_sensors(pr.id, dev);
+            if (!pr.notify_arm && !quiet) continue;
+            alarm_text(AlarmText::ARMED, pr.name, quiet ? dev : nullptr, quiet ? quiet - 1 : 0, msg, sizeof(msg));
             notify("alarm_armed", 0, pr.id, msg);
-        } else if (c.to == AlarmState::DISARMED && c.from != c.to && c.by_command) {   // not for a profile another one replaced
+        } else if (pr.notify_arm && c.to == AlarmState::DISARMED && c.from != c.to && c.by_command) {   // not for a profile another one replaced
             alarm_text(AlarmText::DISARMED, pr.name, nullptr, 0, msg, sizeof(msg));
             notify("alarm_disarmed", 0, pr.id, msg);
         }
@@ -963,6 +991,14 @@ void on_keypad(const ZclAttrEvent& z) {
     std::memset(&in, 0, sizeof(in));
 }
 
+// Removed on a page or gone by itself: its last values go, so a door last seen open does not block arming for good.
+void on_leave(const Event& e) {
+    uint64_t ieee;
+    std::memcpy(&ieee, e.data, sizeof(ieee));
+    Lock l;
+    if (const int slot = alarm_cfg_sensor(*s_cfg, ieee); slot >= 0) s_panel->forget(static_cast<uint8_t>(slot));
+}
+
 void on_attr(const Event& e) {
     const auto& z = *reinterpret_cast<const ZclAttrEvent*>(e.data);
     // The panel has the value already (attr_filter). A door's or a hazard's change is what a restart seeds the panel
@@ -1212,7 +1248,8 @@ void alarm_attach_device() {
 void alarm_start() {
     // Subscribed first: a report that comes while the seeds are read is queued for the event pump, which app_main
     // starts after this returns, so it lands after the seeds instead of between the read and the subscription, lost.
-    if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID) {
+    const bool leaves = event_bus_subscribe(EventType::DEVICE_LEAVE, on_leave, nullptr, 4) != EVENT_SUB_INVALID;
+    if (event_bus_subscribe(EventType::ZCL_ATTR, on_attr, attr_filter) == EVENT_SUB_INVALID || !leaves) {
         ESP_LOGE(TAG, "not subscribed: sensors and keypads are not watched");
         sys_note_start_failure("alarm: not subscribed to sensor reports");   // status + health check (R13)
     }

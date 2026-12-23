@@ -137,6 +137,7 @@ public:
     // A report; CONTACT: active = open. True when it changed the value kept for a contact or a hazard (motion keeps
     // none): what a restart seeds the panel with, so the glue has the shadow write it to flash at once.
     bool sensor(uint8_t slot, AlarmKey key, bool active, uint32_t now, uint8_t channel = 0);
+    void forget(uint8_t slot);   // its device left the hub: the last values go, the config keeps its row
     // `open`: the profile's sensor slots whose contact is open now (set for OPEN and for a forced arm).
     // Arming an intrusion profile disarms the other intrusion profiles (not counted as disarms).
     AlarmArmResult arm(uint8_t profile, bool force, uint32_t now, uint64_t* open);
@@ -244,7 +245,7 @@ uint8_t alarm_events(const AlarmConfig& c, const AlarmChange* ch, uint8_t n, con
                      char out[][kAlarmEventMax], uint8_t cap);
 
 enum class AlarmText : uint8_t { TRIGGERED, PANIC, REFUSED, ARMED, DISARMED, RESTARTED };
-// The spec's notification texts without the time. Never ends inside a UTF-8 character. Returns the length.
+// The spec's notification texts without the time. ARMED with a `device`: it (and `more`) is offline, so not watched. Never ends inside a UTF-8 character. Returns the length.
 size_t alarm_text(AlarmText t, const char* profile, const char* device, unsigned more, char* out, size_t cap);
 
 struct AlarmDrive { uint64_t ieee; int8_t output; uint16_t secs; };   // output: index into cfg.outputs, -1 = nothing sounds

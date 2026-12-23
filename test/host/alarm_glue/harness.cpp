@@ -10,6 +10,7 @@
 // restart, chains of boots on one flash (boot_run: each boot in a child process), for power cuts and restarts.
 #include "alarm.cpp"
 
+#include <algorithm>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -85,9 +86,10 @@ std::map<std::pair<uint64_t, std::string>, int> vals;     // the shadow's last s
 std::map<std::string, std::string> alarm_attrs;           // the Alarm device in the shadow
 device_cmd_local_fn   local_cmd_fn = nullptr;
 zhac_local_exposes_fn local_exposes_fn = nullptr;
-EventHandler on_event;
+EventHandler on_event, on_leave;
 EventFilter  filter;
-ZapDevice    alarm_dev{};
+ZapDevice    alarm_dev{}, sensor_dev{};
+std::vector<uint64_t> offline, removed;   // sensors nobody hears; ones only a removed record is left of
 bool         have_alarm_dev = false;
 int          fails = 0, checks = 0;
 std::function<void()> on_cmd;   // run once inside the next output command: what happens while it blocks
@@ -102,6 +104,7 @@ uint64_t refuse_ieee = 0;   // device_cmd_set_attr refuses this device's next `r
 int      refuse_n = 0;
 
 void trace(const std::string& s) { g_trace.push_back(s); }
+bool has(const std::vector<uint64_t>& v, uint64_t x) { return std::find(v.begin(), v.end(), x) != v.end(); }
 int idx(const char* sub, size_t from = 0) {
     for (size_t i = from; i < g_trace.size(); i++) if (g_trace[i].find(sub) != std::string::npos) return static_cast<int>(i);
     return -1;
@@ -193,6 +196,13 @@ bool save(const char* json, std::string* why = nullptr) {
     if (why) *why = err;
     return ok;
 }
+std::string config() {
+    JsonDocument d;
+    alarm_config_json(d.to<JsonObject>());
+    std::string s;
+    serializeJson(d, s);
+    return s;
+}
 void boot() {
     seed_reads = 0;
     reads_before_sub = -1;
@@ -258,7 +268,15 @@ void boot_run(const std::function<void()>& f) {
 // ── The fakes ──
 void zigbee_pool_lock() { OUTSIDE_LOCK("zigbee_pool_lock"); }
 void zigbee_pool_unlock() {}
-ZapDevice* pool_find_by_ieee(uint64_t ieee) { return ieee == kAlarmIeee && h::have_alarm_dev ? &h::alarm_dev : nullptr; }
+ZapDevice* pool_find_by_ieee(uint64_t ieee) {
+    if (ieee == kAlarmIeee) return h::have_alarm_dev ? &h::alarm_dev : nullptr;
+    if (!h::devs.count(ieee)) return nullptr;
+    h::sensor_dev = ZapDevice{};
+    h::sensor_dev.ieee_addr = ieee;
+    if (h::has(h::removed, ieee)) zap_dev_mark_removed(&h::sensor_dev);
+    return &h::sensor_dev;
+}
+bool zhac_adapter_device_offline(uint64_t ieee) { OUTSIDE_LOCK("zhac_adapter_device_offline"); return h::has(h::offline, ieee); }
 ZapDevice* pool_add() { h::have_alarm_dev = true; return &h::alarm_dev; }
 bool zigbee_pool_snapshot(uint64_t ieee, ZapDevice* out) {
     OUTSIDE_LOCK("zigbee_pool_snapshot");
@@ -373,8 +391,9 @@ void event_bus_publish(const Event& e) {
     else std::abort();
 }
 void sys_note_start_failure(const char* what) { if (!h::start_failure) h::start_failure = what; }
-EventSubHandle event_bus_subscribe(EventType, EventHandler cb, EventFilter f, uint8_t) {
+EventSubHandle event_bus_subscribe(EventType type, EventHandler cb, EventFilter f, uint8_t) {
     if (h::sub_fails) return EVENT_SUB_INVALID;
+    if (type == EventType::DEVICE_LEAVE) { h::on_leave = cb; return 2; }
     h::reads_before_sub = h::seed_reads;
     h::on_event = cb;
     h::filter = f;
@@ -715,6 +734,56 @@ int main_flow() {
     CHECK(h::alarm_attrs["away"] == "armed" && g_nvs["st"] == std::string("\2\2", 2) && g_nvs["st2"].find("[\"away\",2,1]") != std::string::npos,
           "after the next pass, both records say armed, as the hub is");
     alarm_disarm("");
+    run_task();
+
+    // ── Arming tells which sensors nobody hears, and still arms; a removed door last seen open blocks nothing ──
+    g_trace.clear();
+    h::offline = {0x1};
+    CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK, "a silent door does not refuse the arm");
+    run_task();
+    CHECK(idx("Armed (Away), but Front door is offline at ") >= 0, "but the notice names it");
+    alarm_disarm("");
+    run_task();
+    g_trace.clear();
+    CHECK(alarm_arm("night", false, open, &n_open) == AlarmReply::OK, "night, which does not tell when it is armed");
+    run_task(30);
+    CHECK(idx("Armed (Night), but Front door is offline at ") >= 0, "a silent sensor is told there too, when the delay is over");
+    alarm_disarm("");
+    run_task();
+    CHECK(cnt("Disarmed (Night)") == 0, "its disarm is not");
+    h::offline = {};
+    g_trace.clear();
+    CHECK(alarm_arm("night", false, open, &n_open) == AlarmReply::OK, "armed with every sensor heard");
+    run_task(30);
+    CHECK(h::alarm_attrs["night"] == "armed" && cnt("Armed (Night)") == 0, "then nothing is told, as the profile asks");
+    alarm_disarm("");
+    run_task();
+    emit(0x1, "contact", 0);
+    CHECK(alarm_arm("night", false, open, &n_open) == AlarmReply::OPEN, "an open door refuses");
+    h::removed = {0x1};
+    {
+        Event e{};
+        e.type = EventType::DEVICE_LEAVE;
+        const uint64_t door = 0x1;
+        std::memcpy(e.data, &door, sizeof(door));
+        h::on_leave(e);
+    }
+    g_trace.clear();
+    CHECK(alarm_arm("away", false, open, &n_open) == AlarmReply::OK, "removed, it refuses no more");
+    run_task();
+    CHECK(idx("Armed (Away), but Front door is offline at ") >= 0, "and is told as not watched");
+    alarm_disarm("");
+    run_task();
+    CHECK(h::config().find("0000000000000001") != std::string::npos, "its row stays in the settings");
+    {   // what a restart and a save read back from the shadow, which still says open
+        Seed door{0x1, 0, {}};
+        read_seeds(&door, 1);
+        CHECK(door.n == 0, "a removed door's last value is not taken again");
+        h::removed = {};
+        read_seeds(&door, 1);
+        CHECK(door.n == 1 && door.v[0].active, "one that is there is");
+    }
+    emit(0x1, "contact", 1);
     run_task();
 
     // ── More refusals than the queue holds: the rest is logged, nothing breaks ──

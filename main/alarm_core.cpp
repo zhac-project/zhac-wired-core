@@ -965,6 +965,10 @@ void AlarmPanel::stop(uint8_t p) {
     check_due_[p] = false;
 }
 
+void AlarmPanel::forget(uint8_t slot) {
+    if (slot < kAlarmMaxSensors) last_[slot] = {};
+}
+
 AlarmArmResult AlarmPanel::arm(uint8_t p, bool force, uint32_t now, uint64_t* open) {
     if (open) *open = 0;
     if (p >= cfg_->n_profiles) return AlarmArmResult::BUSY;   // not a profile: the caller checks ids first
@@ -1180,7 +1184,11 @@ size_t alarm_text(AlarmText t, const char* profile, const char* device, unsigned
         w = more ? std::snprintf(out, cap, "Not armed (%s): %s and %u more are open", profile, device, more)
                  : std::snprintf(out, cap, "Not armed (%s): %s is open", profile, device);
         break;
-    case AlarmText::ARMED:     w = std::snprintf(out, cap, "Armed (%s)", profile); break;
+    case AlarmText::ARMED:
+        w = !device[0] ? std::snprintf(out, cap, "Armed (%s)", profile)
+            : more     ? std::snprintf(out, cap, "Armed (%s), but %s and %u more are offline", profile, device, more)
+                       : std::snprintf(out, cap, "Armed (%s), but %s is offline", profile, device);
+        break;
     case AlarmText::DISARMED:  w = std::snprintf(out, cap, "Disarmed (%s)", profile); break;
     case AlarmText::RESTARTED: w = std::snprintf(out, cap, "The hub restarted during an alarm"); break;
     }
