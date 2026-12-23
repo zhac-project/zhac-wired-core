@@ -28,6 +28,8 @@ static constexpr uint16_t ZAP_MAX_RULES = 256;
 void* heap_caps_malloc(size_t size, uint32_t caps);
 void  heap_caps_free(void* p);
 
+#define REMOTE_VIRTUAL_FD ((int)(-32768))   // remote_client.h: the cloud relay's "socket"
+
 // the reply sink: every frame the code under test sends
 void ws_server_reply(int fd, const char* buf, size_t len);
 

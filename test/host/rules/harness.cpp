@@ -337,21 +337,29 @@ static void test_rule_list_bare() {
     CHECK(one().rfind("{\"id\":5,\"ok\":true,\"data\":[", 0) == 0, "cursor:null answers the bare array");
 }
 
-static void test_rule_list_bare_cap() {
+// The hub page reads the bare array for its Rules page, "Download backup" and a restore: every rule, whatever it
+// weighs (it was cut at 16 KB without a word). The cloud link without a cursor keeps that cut.
+static void test_rule_list_bare_whole() {
     reset();
     for (unsigned i = 1; i <= 256; i++) g_store.push_back(mk_rule((uint16_t)(257 - i), "rule", std::string(499, 'x')));   // reversed
     JsonDocument q;
-    q["id"] = 6; q["cmd"] = "rule.list";
-    h_rule_list(1, 6, q);
-    const std::string r = one();
-    JsonDocument d;
-    CHECK(r.size() <= 16 * 1024, "bare array stays within 16 KB: %zu", r.size());
-    if (parse(r, d)) {
+    q["id"] = 4294967295u; q["cmd"] = "rule.list";
+    for (const int fd : {1, REMOTE_VIRTUAL_FD}) {
+        h_rule_list(fd, 4294967295u, q);
+        const std::string r = one();
+        JsonDocument d;
+        if (!parse(r, d)) continue;
         JsonArrayConst a = d["data"].as<JsonArrayConst>();
-        CHECK(a.size() >= 20 && a.size() < 256, "%zu rows fit", a.size());
+        if (fd == 1) CHECK(a.size() == 256, "%zu of 256 rules", a.size());
+        else CHECK(r.size() <= 16 * 1024 && a.size() >= 20 && a.size() < 256, "cloud link: %zu rows, %zu bytes", a.size(), r.size());
         unsigned want = 1;
         for (JsonVariantConst row : a) CHECK(row["id"].as<unsigned>() == want++, "rows are the lowest ids, in order");
     }
+    reset();   // the heaviest rows: every byte escapes to six
+    for (uint16_t id = 1; id <= 256; id++) g_store.push_back(mk_rule(id, std::string(23, '\x01'), std::string(499, '\x02')));
+    h_rule_list(1, 7, q);
+    JsonDocument d;
+    if (parse(one(), d)) CHECK(d["data"].size() == 256, "%zu of 256 worst-case rules", d["data"].size());
 }
 
 static void test_rule_list_paged() {
@@ -744,7 +752,7 @@ int main() {
     test_reply_ok_or_err();
     test_sha256_hex();
     test_rule_list_bare();
-    test_rule_list_bare_cap();
+    test_rule_list_bare_whole();
     test_rule_list_paged();
     test_rule_list_worst_rows();
     test_rule_list_corrupt_slot();

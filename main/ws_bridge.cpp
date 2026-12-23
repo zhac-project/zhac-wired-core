@@ -1627,30 +1627,39 @@ static size_t rule_row_json(const RuleSlot& s, char* out, size_t cap) {
 
 // rule.list. With `cursor` (spec 2026-10-05 §3.4; "0" = from the start): {"items":[rows by id, after the
 // cursor, at most 6,144 bytes of rows], "next_cursor":"<last id>"}, no next_cursor on the last page. Rows
-// are sorted by id, so a deleted rule never shifts the next page. Without a cursor: the bare array the
-// hub page and older clouds read, cut near 16 KB as it always was.
+// are sorted by id, so a deleted rule never shifts the next page. Without a cursor: the bare array. The hub
+// page gets every rule in it, because its backup saves that list; an older cloud gets it cut near 16 KB.
 static void cmd_rule_list(int fd, uint32_t id, JsonDocument& doc) {
     constexpr size_t kRowCap  = kRuleRowCap;
-    constexpr size_t kListCap = 16 * 1024;
+    size_t cap = 16 * 1024;
     auto* slots = (RuleSlot*)heap_caps_malloc(sizeof(RuleSlot) * ZAP_MAX_RULES, MALLOC_CAP_SPIRAM);
     char* row   = (char*)heap_caps_malloc(kRowCap, MALLOC_CAP_SPIRAM);
-    char* buf   = (char*)heap_caps_malloc(kListCap, MALLOC_CAP_SPIRAM);
-    if (!slots || !row || !buf) {
-        heap_caps_free(slots); heap_caps_free(row); heap_caps_free(buf);
+    if (!slots || !row) {
+        heap_caps_free(slots); heap_caps_free(row);
         send_err(fd, id, "oom");
         return;
     }
     const uint16_t cnt = rule_store_load_all(slots, ZAP_MAX_RULES);
     std::sort(slots, slots + cnt, [](const RuleSlot& a, const RuleSlot& b) { return a.rule_id < b.rule_id; });
     JsonVariantConst cur = doc["args"]["cursor"];
-    JsonWriter w(buf, kListCap);
+    if (cur.isNull() && fd != REMOTE_VIRTUAL_FD) {   // sized first, so nothing is left out
+        cap = 64;
+        for (uint16_t i = 0; i < cnt; i++) cap += rule_row_json(slots[i], row, kRowCap) + 1;
+    }
+    char* buf = (char*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        heap_caps_free(slots); heap_caps_free(row);
+        send_err(fd, id, "oom");
+        return;
+    }
+    JsonWriter w(buf, cap);
     if (cur.isNull()) {
         w.fmt("{\"id\":%" PRIu32 ",\"ok\":true,\"data\":[", id);
         uint16_t rows = 0;
         for (uint16_t i = 0; i < cnt; i++) {
             const size_t rn = rule_row_json(slots[i], row, kRowCap);
             if (!rn) continue;
-            if (w.len() + rn + 4 >= kListCap) break;
+            if (w.len() + rn + 4 >= cap) break;
             if (rows++) w.ch(',');
             w.raw(row, rn);
         }
