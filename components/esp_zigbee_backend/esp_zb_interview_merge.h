@@ -24,8 +24,45 @@ inline bool interview_reads_basic(bool known_identity, int app_version) {
     return !known_identity || app_version < 0;
 }
 
+// The endpoints of the device's answer, or none (`answered` false: asleep, off, out of reach): then what the record has
+// stays, and only a device nothing is known of gets endpoint 1. An endpoint that was there before keeps its clusters
+// until its own descriptor is read (interview_clusters): a re-interview of a lamp that is off must not cost the hub the
+// endpoints it sends commands to.
+inline void interview_endpoints(ZapDevice* work, bool answered, const uint8_t* eps, uint8_t n) {
+    if (!answered) {
+        if (work->endpoint_count == 0) {
+            work->endpoint_count = 1;
+            work->endpoints[0]   = 1;
+        }
+        return;
+    }
+    const ZapDevice old = *work;
+    work->endpoint_count = n < 8 ? n : 8;
+    std::memset(work->endpoints,    0, sizeof(work->endpoints));
+    std::memset(work->clusters,     0, sizeof(work->clusters));
+    std::memset(work->clusters_out, 0, sizeof(work->clusters_out));
+    for (uint8_t i = 0; i < work->endpoint_count; i++) {
+        work->endpoints[i] = eps[i];
+        for (uint8_t o = 0; o < old.endpoint_count && o < 8; o++) {
+            if (old.endpoints[o] != eps[i]) continue;
+            std::memcpy(work->clusters[i],     old.clusters[o],     sizeof(work->clusters[i]));
+            std::memcpy(work->clusters_out[i], old.clusters_out[o], sizeof(work->clusters_out[i]));
+            break;
+        }
+    }
+}
+
+// The clusters endpoint number `i` answered with (at most ZAP_CLUSTERS_PER_EP each).
+inline void interview_clusters(ZapDevice* work, uint8_t i, const uint16_t* in, uint8_t n_in, const uint16_t* out,
+                               uint8_t n_out) {
+    std::memset(work->clusters[i],     0, sizeof(work->clusters[i]));
+    std::memset(work->clusters_out[i], 0, sizeof(work->clusters_out[i]));
+    for (uint8_t c = 0; c < n_in;  c++) work->clusters[i][c]     = in[c];
+    for (uint8_t c = 0; c < n_out; c++) work->clusters_out[i][c] = out[c];
+}
+
 inline void interview_merge(ZapDevice* live, const ZapDevice& iv) {
-    // Topology: this interview just read it.
+    // Topology: what this interview read, the record's own where a query got no answer (interview_endpoints).
     live->device_type       = iv.device_type;
     live->manufacturer_code = iv.manufacturer_code;
     live->endpoint_count    = iv.endpoint_count;

@@ -20,13 +20,14 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 
 int      g_lock_depth = 0;
 int      g_notified = 0;
 int      g_sleeps_left = 0;
-uint64_t g_now_us = 1000000;
+uint64_t g_now_us = 1000000, g_run_until_us = 0;
 bool     g_log = false;
 bool     g_nvs_fail = false;
 std::string g_nvs_fail_key;
@@ -143,10 +144,15 @@ void run_task(int sleeps = 0) {
                 std::unique_lock<std::mutex> l(turn_mu);
                 turn_cv.wait(l, [] { return task_turn; });
             }
+            g_current_task = s_task;
             alarm_task(nullptr);
         }).detach();
     }
     take_turn(false);
+}
+void run_secs(uint32_t s) {   // the task runs for `s` seconds of the fake clock, however long it sleeps at a time
+    g_run_until_us = g_now_us + s * 1000000ull;
+    run_task();
 }
 Event attr_event(uint64_t ieee, const char* key, int v, const char* str, bool more) {
     Event e{};
@@ -331,12 +337,18 @@ bool device_shadow_remove_attr(uint64_t, const char* key) {
 }
 DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t, const char* key, const DevCmdValue* v) {
     OUTSIDE_LOCK("device_cmd_set_attr");
+    alarm_command_seen(ieee, key, *v);   // its pre-hook, which every caller passes
     char b[96];
     if (v->kind == DEVCMD_STR) std::snprintf(b, sizeof(b), "cmd:%" PRIx64 ":%s=%s", ieee, key, v->s);
     else std::snprintf(b, sizeof(b), "cmd:%" PRIx64 ":%s=%d", ieee, key, v->kind == DEVCMD_BOOL ? v->b : static_cast<int>(v->i));
     h::trace(b);
     g_all_cmds.push_back(b);
-    if (h::on_cmd) { auto f = h::on_cmd; h::on_cmd = nullptr; f(); }
+    if (h::on_cmd) {   // another task's turn
+        auto f = std::exchange(h::on_cmd, nullptr);
+        const TaskHandle_t me = std::exchange(g_current_task, nullptr);
+        f();
+        g_current_task = me;
+    }
     if (ieee == h::refuse_ieee && h::refuse_n > 0) { h::refuse_n--; return DEVCMD_NO_MEMORY; }
     return DEVCMD_OK;
 }
@@ -382,7 +394,7 @@ void ws_push(const char* event, JsonDocument& d) {
 
 void host_yield() { h::take_turn(true); }
 
-using h::cnt; using h::idx; using h::pos; using h::run_task; using h::emit;
+using h::cnt; using h::idx; using h::pos; using h::run_task; using h::run_secs; using h::emit;
 
 const char* kCfg = R"({"profiles":[
  {"id":"away","name":"Away","class":"intrusion","role":"away","arm_delay":0,"trigger_delay":5,"siren_time":10,"notify_arm":true,
@@ -978,7 +990,7 @@ int boot_flow(bool legacy) {
           "it lists what sounded, each device once: the siren, and the switch siren or the kept valve");
     if (!legacy) CHECK(h::alarm_attrs["flood"] == "armed" && h::alarm_attrs["night"] == "disarmed", "every profile by its id");
     else CHECK(h::alarm_attrs["home"] == "disarmed" && h::status().find("\"name\":\"Night\"") != std::string::npos, "the stage 1 config as away, home, night");
-    run_task(5);
+    run_secs(5);
     const int told = idx("The hub restarted during an alarm at "), stop = idx("cmd:10:warning=0"), st = pos("nvs:st"), st2 = pos("nvs:st2");
     CHECK(told >= 0 && cnt("\"kind\":\"alarm\"") == 1 && idx("tg:Alarm: The hub restarted during an alarm at ") >= 0, "the restart notice, once");
     CHECK(stop > told && st > stop && st2 > st, "told, stopped, and only then the states written, st first");
@@ -1062,7 +1074,7 @@ int restart_flow() {
         CHECK(h::save(siren.c_str(), &why), why.c_str());
         run_task(38);
         CHECK(cnt("cmd:") == 0, "nothing is stopped before the minute is over");
-        run_task(5);
+        run_secs(5);
         CHECK(idx("The hub restarted during an alarm at ") >= 0 && cnt("cmd:12:state=0") == 1 && cnt("cmd:10:") == 0,
               "a minute after the restart, the relay that was on is switched off, and the siren the save lists is left alone");
     });
@@ -1077,6 +1089,7 @@ int restart_flow() {
         CHECK(alarm_disarm("") == AlarmReply::OK, "disarm, 10 s after the restart");
         run_task();
         CHECK(cnt("cmd:12:state=0") == 1 && cnt("alert:") == 0, "the relay is switched off at once; the notice waits");
+        emit(0x12, "state", 0);
         g_trace.clear();
         run_task(55);
         CHECK(idx("The hub restarted during an alarm at ") >= 0 && cnt("cmd:") == 0, "the notice a minute after the restart; nothing is stopped twice");
@@ -1106,7 +1119,7 @@ int restart_flow() {
         h::boot();
         run_task(58);
         CHECK(cnt("alert:") == 0 && cnt("cmd:") == 0, "nothing in the first minute");
-        run_task(5);
+        run_secs(5);
         CHECK(idx("The hub restarted during an alarm at ") >= 0 && cnt("cmd:12:state=0") == 1 && cnt("cmd:10:") == 0,
               "a minute after the second restart: the notice, and the relay of the first one switched off");
         CHECK(g_nvs.count("bt") == 0, "and the job is done");
@@ -1137,7 +1150,7 @@ int restart_flow() {
         });   // the power goes 30 s after the restart
         boot_run([on] {
             h::boot();
-            run_task(63);
+            run_secs(63);
             CHECK(idx("The hub restarted during an alarm at ") >= 0 && cnt("cmd:12:state=1") == 0 && cnt("cmd:12:state=0") == (on ? 0 : 1),
                   on ? "a minute after the second restart, the relay that the config in force keeps on gets no \"off\""
                      : "a minute after the second restart, the relay that the config in force keeps off is switched off");
@@ -1407,14 +1420,15 @@ int restart_flow() {
 
     // ── Outputs confirmed, sent again, and told when they do not answer (review 2026-12-16 R03): a valve (state) that
     //    reports, a siren (IAS warning) that does not ──
+    const std::string valve_cfg = R"({"profiles":[{"id":"flood","name":"Flood","class":"water","arm_delay":0,"trigger_delay":0,"siren_time":600,
+        "notify_arm":false,"sensors":[{"ieee":"0x3","entry":false}],"outputs":[{"ieee":"0x12","kind":"state","value":"off","keep":true},
+        {"ieee":"0x10","kind":"warning","mode":"emergency","level":"high","strobe":true}]}]})";
     g_nvs.clear();
-    boot_run([] {
+    boot_run([&] {
         h::boot();
         run_task();
         std::string why;
-        CHECK(h::save(R"({"profiles":[{"id":"flood","name":"Flood","class":"water","arm_delay":0,"trigger_delay":0,"siren_time":600,
-            "notify_arm":false,"sensors":[{"ieee":"0x3","entry":false}],"outputs":[{"ieee":"0x12","kind":"state","value":"off","keep":true},
-            {"ieee":"0x10","kind":"warning","mode":"emergency","level":"high","strobe":true}]}]})", &why), why.c_str());
+        CHECK(h::save(valve_cfg.c_str(), &why), why.c_str());
         run_task();
     });
     const std::map<std::string, std::string> flood = g_nvs;
@@ -1473,6 +1487,198 @@ int restart_flow() {
         CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms before the valve reports");
         run_task(30);
         CHECK(cnt("cmd:12:state=0") == 1, "a disarmed profile's valve is not sent its alarm command again");
+    });
+
+    // ── The boot stop is confirmed and sent again like any command: a valve that is not back yet a minute after the
+    //    restart still closes, and the relay of a device that refuses the stop is still switched off. A disarm does not
+    //    end it: both are what the end of an alarm takes ──
+    std::map<std::string, std::string> cut = flood;
+    cut["st2"] = R"({"v":1,"l":[0,0],"p":[["flood",4,1]]})";
+    g_nvs = cut;
+    boot_run([&] {
+        h::boot();
+        run_secs(63);
+        CHECK(cnt("cmd:12:state=0") == 1 && g_nvs.count("bt") == 0, "a minute after the restart the valve is told to close");
+        run_secs(16);
+        CHECK(cnt("cmd:12:state=0") == 2, "it did not report closed: told again after 15 s");
+        CHECK(alarm_disarm("flood") == AlarmReply::OK, "flood is disarmed");
+        run_secs(46);
+        CHECK(cnt("cmd:12:state=0") == 3, "and after 60 s, though the profile is disarmed");
+        emit(0x12, "state", 0);
+        run_secs(300);
+        CHECK(cnt("cmd:12:state=0") == 3 && cnt("cmd:12:state=1") == 0, "it reports closed: not told again, and never told to open");
+    });
+    g_nvs = sounding;
+    boot_run([] {
+        h::boot();
+        h::refuse_ieee = 0x12;
+        h::refuse_n = 2;
+        run_secs(63);
+        CHECK(cnt("cmd:12:state=0") == 1, "the relay's stop is refused");
+        run_secs(16);
+        CHECK(cnt("cmd:12:state=0") == 2, "sent again after 15 s");
+        run_secs(46);
+        CHECK(cnt("cmd:12:state=0") == 3, "and after 60 s");
+        emit(0x12, "state", 0);
+        run_secs(300);
+        CHECK(cnt("cmd:12:state=0") == 3 && cnt("cmd:12:state=1") == 0, "off: done");
+    });
+
+    // ── ... but it does not undo what somebody does after it: the valve was closed already and says nothing, the owner
+    //    fixes the leak and opens it. From the page, by a text (a rule, MQTT, a group), by a toggle ──
+    const DevCmdValue opens[] = {device_cmd_bool(true), device_cmd_int(1), device_cmd_str("ON"), device_cmd_str("TOGGLE")};
+    for (const DevCmdValue& open : opens) {
+        g_nvs = cut;
+        boot_run([&] {
+            h::boot();
+            run_secs(80);
+            CHECK(cnt("cmd:12:state=0") == 2, "the valve does not answer: told twice");
+            CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms");
+            alarm_command_seen(0x12, "state", open);
+            emit(0x12, "state", 1);
+            run_secs(400);
+            CHECK(cnt("cmd:12:state=0") == 2, "and opens the valve: it is not closed again");
+        });
+    }
+    // The same while the hub's first stop is still on its way (a send can take seconds).
+    g_nvs = cut;
+    boot_run([&] {
+        h::boot();
+        h::on_cmd = [&] { alarm_command_seen(0x12, "state", opens[0]); };
+        run_secs(400);
+        CHECK(cnt("cmd:12:state=0") == 1, "opened while the stop was being sent: not closed again");
+    });
+    // A siren that refused its stop, started by hand since.
+    g_nvs = sounding;
+    g_nvs["cfg2"] = packed(siren.c_str());
+    boot_run([&] {
+        h::boot();
+        h::refuse_ieee = 0x10;
+        h::refuse_n = 1;
+        run_secs(63);
+        CHECK(cnt("cmd:10:warning=0") == 1, "the siren's stop is refused");
+        alarm_command_seen(0x10, "warning", device_cmd_str("emergency,high,1,60"));
+        run_secs(400);
+        CHECK(cnt("cmd:10:warning=0") == 1, "started by hand: not silenced");
+    });
+    // Before the stop is sent at all: opened in the first minute, with a disarm after it or without.
+    for (const bool disarm : {false, true}) {
+        g_nvs = cut;
+        boot_run([&] {
+            h::boot();
+            run_secs(30);
+            alarm_command_seen(0x12, "state", opens[0]);
+            if (disarm) CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms");
+            run_secs(400);
+            CHECK(cnt("cmd:12:state=0") == 0, "opened 30 s after the restart: not closed at the minute, nor by a disarm");
+            CHECK(cnt("cmd:10:warning=0") == 1, "the siren beside it is stopped all the same");
+        });
+    }
+    g_nvs = cut;
+    boot_run([&] {
+        h::boot();
+        run_secs(30);
+        alarm_command_seen(0x12, "state", device_cmd_bool(false));
+        emit(0x12, "state", 1);
+        run_secs(33);
+        CHECK(cnt("cmd:12:state=0") == 1, "closed by hand, or a report that says open: the stop is sent at the minute");
+    });
+    // While the same pass sends another output its stop: the boot stop's, and an alarm's end.
+    for (const bool boot : {true, false}) {
+        g_nvs = sounding;
+        if (!boot) g_nvs["st2"] = R"({"v":1,"l":[0,0],"p":[["flood",2,1]]})";
+        std::string two = relay;
+        two.replace(two.find(R"("outputs":[)"), 11, R"("outputs":[{"ieee":"0x10","kind":"warning","mode":"emergency","level":"high","strobe":true},)");
+        g_nvs["cfg2"] = packed(two.c_str());
+        boot_run([&] {
+            h::boot();
+            run_task();
+            if (!boot) {
+                emit(0x3, "water_leak", 1);
+                run_task();
+                CHECK(cnt("cmd:12:state=1") == 1, "the leak switches the relay on");
+            }
+            h::on_cmd = [&] { alarm_command_seen(0x12, "state", opens[0]); };
+            if (!boot) CHECK(alarm_disarm("flood") == AlarmReply::OK, "the owner disarms");
+            run_secs(400);
+            CHECK(cnt("cmd:10:warning=0") == 1, "the siren is stopped first");
+            CHECK(cnt("cmd:12:state=0") == 0, "the relay switched on meanwhile: not switched off");
+        });
+    }
+    // A save's stop, before the task gets to it.
+    g_nvs = sounding;
+    g_nvs["st2"] = R"({"v":1,"l":[0,0],"p":[["flood",2,1]]})";
+    boot_run([&] {
+        h::boot();
+        run_task();
+        emit(0x3, "water_leak", 1);
+        run_task();
+        CHECK(alarm_silence("flood") == AlarmReply::OK, "flood silenced");
+        std::string why;
+        CHECK(h::save(siren.c_str(), &why), why.c_str());
+        alarm_command_seen(0x12, "state", opens[0]);
+        run_secs(400);
+        CHECK(cnt("cmd:12:state=1") == 1 && cnt("cmd:12:state=0") == 0, "switched on after the save: its stop is not sent");
+    });
+    // What does not end it: the same command from somebody else, another key or device, and a report that says open (a
+    // valve that is back late looks the same).
+    g_nvs = cut;
+    boot_run([&] {
+        h::boot();
+        run_secs(63);
+        alarm_command_seen(0x12, "state", device_cmd_bool(false));
+        alarm_command_seen(0x12, "child_lock", device_cmd_bool(true));
+        alarm_command_seen(0x11, "state", device_cmd_bool(true));
+        emit(0x12, "state", 1);
+        run_secs(16);
+        CHECK(cnt("cmd:12:state=0") == 2, "still open and nobody asked for it: closed again");
+    });
+
+    // ── A save does not end it either: a profile renamed two minutes after the restart ──
+    std::string renamed = valve_cfg, other_way = valve_cfg;
+    renamed.replace(renamed.find("\"Flood\""), 7, "\"Water\"");
+    other_way.replace(other_way.find(R"("value":"off")"), 13, R"("value":"on")");
+    for (const bool same : {true, false}) {
+        g_nvs = cut;
+        boot_run([&] {
+            h::boot();
+            run_secs(80);
+            CHECK(cnt("cmd:12:state=0") == 2, "told twice");
+            std::string why;
+            CHECK(h::save(same ? renamed.c_str() : other_way.c_str(), &why), why.c_str());
+            run_secs(400);
+            if (same) CHECK(cnt("cmd:12:state=0") == 4, "the save keeps the stop: told after 60 s and 5 minutes too");
+            else CHECK(cnt("cmd:12:state=0") == 2, "the new config leaves the valve open: it is not closed again");
+        });
+    }
+    // A save while the stop is being sent: still waited for.
+    g_nvs = cut;
+    boot_run([&] {
+        h::boot();
+        h::on_cmd = [&] { h::save(renamed.c_str()); };
+        run_secs(63 + 400);
+        CHECK(cnt("cmd:12:state=0") == 4, "saved while the stop was being sent: told again all the same");
+    });
+
+    // ── So is the stop a save leaves behind: the alarm is silenced and its relay taken out of the profile before the
+    //    task looks, and the relay does not take the stop ──
+    g_nvs = sounding;
+    g_nvs["st2"] = R"({"v":1,"l":[0,0],"p":[["flood",2,1]]})";
+    boot_run([&] {
+        h::boot();
+        run_task();
+        emit(0x3, "water_leak", 1);
+        run_task();
+        CHECK(cnt("cmd:12:state=1") == 1, "the leak switches the relay on");
+        CHECK(alarm_silence("flood") == AlarmReply::OK, "flood silenced");
+        std::string why;
+        CHECK(h::save(siren.c_str(), &why), why.c_str());
+        h::refuse_ieee = 0x12;
+        h::refuse_n = 1;
+        run_task();
+        CHECK(cnt("cmd:12:state=0") == 1, "the save's stop is refused");
+        run_secs(16);
+        CHECK(cnt("cmd:12:state=0") == 2, "and sent again after 15 s");
     });
 
     // ── A resend that a newer command overtook is not sent (review 2026-12-16 round B final review #1): the start's

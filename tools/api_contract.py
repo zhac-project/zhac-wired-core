@@ -40,7 +40,7 @@ REGISTER = {"auth_register_uri": "token", "httpd_register_uri_handler": "public"
 WRAPPERS = {"auth_register_uri"}             # its body registers on the caller's behalf: not a route
 # Functions whose first argument is a push's name, and who hears it: the browsers on the hub (local), the hub's remote
 # link (cloud), or both. ws_server_broadcast sends a ready frame to the browsers: it names no push.
-EMITTERS = {"push_event": "both", "ws_push": "both", "remote_client_publish_event": "cloud",
+EMITTERS = {"push_event": "both", "ws_push": "both", "ws_push_device": "both", "remote_client_publish_event": "cloud",
             "on_netmap_event": "local", "ws_server_broadcast": "local"}
 # An emitter that exists in one file only (a local wrapper that forwards to a shared one), keyed by the file's name.
 FILE_EMITTERS = {"main/ota_update.cpp": {"event": "both"},                          # forwards to ws_push
@@ -60,7 +60,7 @@ SCOPE_COMMANDS = frozenset({"auth", "ping", "status", "net.status", "device.list
                             "rule.delete", "rule.run", "rule.check", "rules.status", "script.list", "script.read",
                             "script.part", "script.write", "script.check", "script.delete", "script.run", "script.reload",
                             "system.restart", "hub.identify"})
-SCOPE_PUSHES = frozenset({"attr.changed", "attr.bulk", "device.added", "device.removed"})
+SCOPE_PUSHES = frozenset({"attr.changed", "attr.bulk", "device.added", "device.removed", "device.renamed"})
 SCHEMA_KEYS = {"commands": ("params", "data", "$comment"), "pushes": ("data", "$comment")}   # a push takes no params
 
 HTTP = r"HTTP_(GET|POST|PUT|DELETE|PATCH)"

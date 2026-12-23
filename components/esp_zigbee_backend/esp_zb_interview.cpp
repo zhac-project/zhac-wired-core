@@ -556,33 +556,25 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
                  (unsigned long long)ieee);
     }
 
-    // 2. Active endpoints. Fatal -- without endpoints there is nothing to read.
-    if (!req_active_ep(nwk)) {
-        // Sleepy battery devices (MiBoxer FUT089Z, Xiaomi sensors) miss the
-        // wake window for this ZDO step even when their ZCL path works. Same
-        // fallback as z2m and the ZNP path: assume endpoint 1 and go on to the
-        // Basic read instead of burning the attempt. Simple_Desc below is
-        // non-fatal already, so an asleep device costs one more timeout.
-        ESP_LOGW(TAG, "%016llx active_ep failed -- assuming endpoint 1",
-                 (unsigned long long)ieee);
-        s_ep_count   = 1;
-        s_ep_list[0] = 1;
+    // 2. Active endpoints. Sleepy battery devices (MiBoxer FUT089Z, Xiaomi sensors) miss the wake window for this ZDO
+    //    step even when their ZCL path works: go on with the endpoints the record has, or, as z2m and the ZNP path do,
+    //    with endpoint 1 when it has none, instead of burning the attempt.
+    const bool got_eps = req_active_ep(nwk);
+    interview_endpoints(&work, got_eps, s_ep_list, s_ep_count);
+    if (!got_eps) {
+        ESP_LOGW(TAG, "%016llx active_ep failed -- going on with %u endpoint(s), first %u",
+                 (unsigned long long)ieee, work.endpoint_count, work.endpoints[0]);
     }
-    work.endpoint_count = s_ep_count;
-    std::memcpy(work.endpoints, s_ep_list, s_ep_count);
-    std::memset(work.clusters, 0, sizeof(work.clusters));
-    std::memset(work.clusters_out, 0, sizeof(work.clusters_out));
 
-    // 3. Simple descriptor per endpoint -> cluster lists.
-    for (uint8_t i = 0; i < s_ep_count && i < 8; i++) {
+    // 3. Simple descriptor per endpoint -> cluster lists. Not fatal: an asleep device costs one more timeout.
+    for (uint8_t i = 0; i < work.endpoint_count && i < 8; i++) {
         const uint8_t ep = work.endpoints[i];
         if (!req_simple_desc(nwk, ep)) {
             ESP_LOGW(TAG, "%016llx ep %u simple_desc failed",
                      (unsigned long long)ieee, ep);
             continue;
         }
-        for (uint8_t c = 0; c < s_n_in;  c++) work.clusters[i][c]     = s_in_clusters[c];
-        for (uint8_t c = 0; c < s_n_out; c++) work.clusters_out[i][c] = s_out_clusters[c];
+        interview_clusters(&work, i, s_in_clusters, s_n_in, s_out_clusters, s_n_out);
 
         // Feeds the adapter's cluster-aware fallback, so standard ZCL devices
         // with no library definition still expose something usable.

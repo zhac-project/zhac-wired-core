@@ -200,6 +200,12 @@ size_t zhac_adapter_onoff_gangs(uint64_t, const char* model, const char*, char (
     return n;
 }
 void device_cmd_set_pre_hook(device_cmd_pre_fn fn) { h::pre = fn; }
+// The alarm hears of every command through this hook: "<device>:<key>=<value>".
+static std::vector<std::string> g_seen;
+void alarm_command_seen(uint64_t ieee, const char* key, const DevCmdValue& v) {
+    OUTSIDE_LOCK("alarm_command_seen");
+    g_seen.push_back(h::name(ieee) + ":" + key + "=" + h::text(v));
+}
 const char* device_cmd_result_str(DevCmdResult r) { return r == DEVCMD_OK ? "ok" : "failed"; }
 DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v) {
     OUTSIDE_LOCK("device_cmd_set_attr");
@@ -413,6 +419,22 @@ static void glue_explicit_ep_write_ignored() {
     CHECK(h::cnt("send plug:state=false") == 2, "the timer's OFF still comes, on time");
 }
 
+// The alarm drops a stop it still waits for when somebody switches the device on: it must hear of every command, a
+// group's and a timer's own too.
+static void glue_alarm_hears_every_command() {
+    cur = __func__;
+    h::fresh();
+    g_seen.clear();
+    write(PLUG, "state", device_cmd_str("ON"));
+    write(PLUG, "state", device_cmd_bool(false), 1);
+    write(PLUG, "on_for", device_cmd_int(1));
+    step(61);
+    auto seen = [](const char* what) { return std::count(g_seen.begin(), g_seen.end(), std::string(what)); };
+    CHECK(seen("plug:state=ON") == 1, "a text write");
+    CHECK(seen("plug:state=true") == 1, "an on_for's ON");
+    CHECK(seen("plug:state=false") == 2, "a group's OFF (its own endpoint) and the timer's fire");
+}
+
 static void glue_own_fire_does_not_cancel() {
     cur = __func__;
     h::fresh();
@@ -594,14 +616,21 @@ static void glue_device_leave_keeps_off() {
     CHECK(h::starts("send") == 0 && h::records() == 0, "hard remove: the on and the off both go");
 }
 
-// N2: without the task nothing would ever fire, so the hook goes: an on_for must not switch a device on for good.
+// N2: without the task nothing would ever fire, so the timers' hook goes: an on_for must not switch a device on for
+// good. The alarm still hears of every command.
 static void glue_no_task_no_hook() {
     cur = __func__;
     g_start_failure = nullptr;
     g_task_fail = true;
     device_timer_init();   // the task starts with the hook (final review #3)
     g_task_fail = false;
-    CHECK(!h::pre, "the task did not start: the hook is cleared");
+    h::fresh();
+    g_seen.clear();
+    write(PLUG, "on_for", device_cmd_int(30));
+    CHECK(h::cnt("send plug:on_for=30") == 1 && h::cnt("send plug:state=true") == 0,
+          "the task did not start: on_for is not the hook's, and switches nothing on");
+    write(PLUG, "state", device_cmd_bool(true));
+    CHECK(std::count(g_seen.begin(), g_seen.end(), "plug:state=true") == 1, "the alarm hears of a command all the same");
     CHECK(g_start_failure && std::strstr(g_start_failure, "timer"), "and it is noted for status and the health check (R13)");
     g_start_failure = nullptr;
 }
@@ -709,6 +738,7 @@ int main(int argc, char**) {
     glue_other_client_off_cancels();
     glue_off_racing_on_for_keeps_off();
     glue_explicit_ep_write_ignored();
+    glue_alarm_hears_every_command();
     glue_own_fire_does_not_cancel();
     glue_idle_publishes_empty_then_removes();
     glue_nvs_roundtrip_restart();

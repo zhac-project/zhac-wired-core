@@ -196,8 +196,12 @@ bool check_request(httpd_req_t* req) {
 // ── Admin password: salted, iterated SHA-256 in NVS (net-core's scheme) ─────
 constexpr int    kKdfRounds = 8192;
 constexpr size_t kPwMin = 8, kPwMax = 63;
-uint8_t s_salt[16];
-uint8_t s_hash[32];
+// Salt, then hash. Stored as one record, "pw", since an NVS write is all or nothing, and again as the two older firmware
+// knows ("pw_salt", "pw_hash"): a hub that goes back to it (an update that fails its trial) must not stand there with no
+// password, free for anyone to set. The two count while both are there, so a password that older firmware changed does
+// too; password_store takes the salt away before it writes them, so a salt and a hash of two passwords never meet.
+constexpr size_t kSaltLen = 16, kHashLen = 32;
+uint8_t s_pw[kSaltLen + kHashLen];
 bool    s_pw_set = false;
 
 bool kdf(const char* pw, const uint8_t salt[16], uint8_t out[32]) {
@@ -218,21 +222,34 @@ bool kdf(const char* pw, const uint8_t salt[16], uint8_t out[32]) {
     return true;
 }
 
+// Takes the pair's salt away: from here on "pw" counts.
+esp_err_t pair_drop(nvs_handle_t h) {
+    const esp_err_t e = nvs_erase_key(h, "pw_salt");
+    return e == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : e;
+}
+
+// The pair for older firmware, after pair_drop. Not told when it fails: this firmware has "pw", and the next boot
+// writes the pair again.
+void pair_store(nvs_handle_t h, const uint8_t* rec) {
+    if (nvs_set_blob(h, "pw_hash", rec + kSaltLen, kHashLen) == ESP_OK &&
+        nvs_set_blob(h, "pw_salt", rec, kSaltLen) == ESP_OK) nvs_commit(h);
+}
+
 bool password_store(const char* pw) {
     const size_t n = pw ? strlen(pw) : 0;
     if (n < kPwMin || n > kPwMax) return false;
-    uint8_t salt[16], hash[32];
-    esp_fill_random(salt, sizeof(salt));
-    if (!kdf(pw, salt, hash)) return false;            // never persist a garbage hash
+    uint8_t rec[sizeof(s_pw)];
+    esp_fill_random(rec, kSaltLen);
+    if (!kdf(pw, rec, rec + kSaltLen)) return false;   // never persist a garbage hash
     nvs_handle_t h;
     if (nvs_open("zhac_auth", NVS_READWRITE, &h) != ESP_OK) return false;
-    esp_err_t e = nvs_set_blob(h, "pw_salt", salt, sizeof(salt));
-    if (e == ESP_OK) e = nvs_set_blob(h, "pw_hash", hash, sizeof(hash));
+    esp_err_t e = nvs_set_blob(h, "pw", rec, sizeof(rec));
+    if (e == ESP_OK) e = pair_drop(h);
     if (e == ESP_OK) e = nvs_commit(h);
+    if (e == ESP_OK) pair_store(h, rec);
     nvs_close(h);
     if (e != ESP_OK) return false;
-    memcpy(s_salt, salt, sizeof(salt));
-    memcpy(s_hash, hash, sizeof(hash));
+    memcpy(s_pw, rec, sizeof(rec));
     const bool was = s_pw_set;
     s_pw_set = true;
     ESP_LOGW(TAG, "admin password %s", was ? "changed" : "set");
@@ -258,10 +275,10 @@ PwCheck password_check(httpd_req_t* req, const char* pw) {
     const uint32_t ip = peer_ipv4(req);
     if (locked(ip) || hub_pw_locked()) return PwCheck::LOCKED;
     uint8_t h[32];
-    bool ok = s_pw_set && pw && pw[0] && kdf(pw, s_salt, h);
+    bool ok = s_pw_set && pw && pw[0] && kdf(pw, s_pw, h);
     if (ok) {
         uint8_t diff = 0;
-        for (int i = 0; i < 32; i++) diff |= h[i] ^ s_hash[i];
+        for (int i = 0; i < 32; i++) diff |= h[i] ^ s_pw[kSaltLen + i];
         ok = diff == 0;
     }
     if (ok) return PwCheck::OK;
@@ -544,9 +561,13 @@ void auth_init() {
         nvs_set_str(h, "token", s_token);
         nvs_commit(h);
     }
-    size_t sl = sizeof(s_salt), hl = sizeof(s_hash);
-    s_pw_set = nvs_get_blob(h, "pw_salt", s_salt, &sl) == ESP_OK && sl == sizeof(s_salt) &&
-               nvs_get_blob(h, "pw_hash", s_hash, &hl) == ESP_OK && hl == sizeof(s_hash);
+    size_t n = sizeof(s_pw), sl = kSaltLen, hl = kHashLen;
+    s_pw_set = nvs_get_blob(h, "pw_salt", s_pw, &sl) == ESP_OK && sl == kSaltLen &&
+               nvs_get_blob(h, "pw_hash", s_pw + kSaltLen, &hl) == ESP_OK && hl == kHashLen;
+    if (!s_pw_set && nvs_get_blob(h, "pw", s_pw, &n) == ESP_OK && n == sizeof(s_pw)) {
+        s_pw_set = true;
+        if (pair_drop(h) == ESP_OK) pair_store(h, s_pw);   // cut off, or no room, when the password was stored
+    }
     uint8_t show = 0;   // a password lockout asked for the token (note_lockout)
     if (nvs_get_u8(h, "show_tok", &show) == ESP_OK && nvs_erase_key(h, "show_tok") == ESP_OK) nvs_commit(h);
     nvs_close(h);

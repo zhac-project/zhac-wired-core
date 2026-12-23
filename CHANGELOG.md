@@ -16,9 +16,42 @@ contents become the release-tag annotation at `just release`.
 - **Push `attr.removed` `{ieee, key}`: the hub dropped a stored value.** Re-interview, a deleted safety profile and a
   renamed or removed Hub I/O pin take a value away, but a client learnt it only by asking for the device again. API
   version 1.1.
+- **Push `device.renamed`: a new device name reaches the other open pages and the remote link at once.** Until now they
+  kept the old name until they read the whole list again. It carries the device's `device.list` row. API version 1.1.
 
 ### Fixed
 
+- **Re-interview of a device that is asleep or switched off no longer breaks it.** The hub put "endpoint 1, no clusters"
+  over the endpoints it knew when the device did not answer, and saved that: a Hue bulb (endpoint 11) that was off at the
+  wall got every later command on an endpoint it does not have, until a Re-interview with the bulb on. What the device
+  does not answer now stays as it was. Not tested on hardware yet.
+- **After a restart during an alarm the valve closes and the siren stops, also when the device is not back yet.** A minute
+  after the restart the hub sent each output its stop (a water valve its "close") once and looked no further, so one that
+  was still out of reach stayed open or on. It now waits for the device to show it and sends again after 15 s, 60 s and
+  5 minutes, as for every other alarm command; so do the stops for outputs that a settings save took out of a profile.
+  It does not do so, or stops doing so, when somebody switches the output the other way from the hub (a page, a rule,
+  MQTT, a group), so a valve you open again stays open. One opened at its own button within those minutes can still be
+  closed again. Another restart ends the repeats, but one within the first minute starts it all over: a valve opened
+  before it is closed again.
+- **A device that comes back keeps its name for remote clients, and an offline one stays offline.** The push
+  `device.added`, sent every time a known device announces itself (each mains lamp after a power cut), carried an empty
+  name, which took the place of the real one. It now carries the device's `device.list` row. And the list a remote client
+  reads left out `offline`, `local` and `weak`, so after a reconnect a dead plug looked online; its rows are now the same
+  as the hub page's.
+- **A password change that fails halfway no longer locks you out.** The password was stored as two records; when the
+  settings store was full or the power went between them, the hub took neither the old nor the new password after the
+  next restart. Now one of the two always works. A password set before stays, and the hub still has its password if it
+  goes back to older firmware; what a power cut kept from being written for that, the next start writes.
+- **Settings that could not be saved are no longer answered "OK".** The timezone, the metrics switches and the set-up
+  access point switch applied until the next restart and then silently went back when the settings store was full. The
+  page now gets an error, as for the other settings.
+- **"Rule saved" means it is saved.** Creating, changing, deleting or switching a rule answered OK before the rule was in
+  flash, so with the settings store full the change was gone after a restart. The hub now waits for the write, 2 seconds
+  at most, and otherwise answers with the reason: a new rule is not added, any other change works until a restart while
+  the hub goes on trying to save it. Pressing Save again then saves, and does not say that somebody else changed the rule.
+- **Installing the Zigbee radio again (ESP32-P4) no longer wipes the hub.** The release had the radio installer as one
+  image for offset 0, which also cleared the rules, the password and the settings. It now has only the installer's app
+  (`-app.bin`), which is written next to the hub's own bootloader, partition table and otadata.
 - **"Download backup" and the Rules page leave out no rule.** The hub cut its rule list at 16 KB without saying so. Rules
   with long texts reach that at about 27 of the 64 a hub can hold, so a backup lacked the rest, and a restore could
   create a second copy of a rule it did not see. The page now gets every rule. Take a new backup if you have more long

@@ -67,20 +67,18 @@ bool system_apply_settings(const char* json, size_t len) {
     if (doc["ntp_server"].is<const char*>() &&
         !ntp_cfg_set_server(doc["ntp_server"].as<const char*>())) return false;
 
-    // System flags (sys_state persists + applies).
-    if (doc["timezone"].is<const char*>() && !sys_set_timezone(doc["timezone"].as<const char*>()))
-        return false;   // not a POSIX TZ string
-    if (doc["metrics_enabled"].is<bool>())
-        sys_set_metrics_enabled(doc["metrics_enabled"].as<bool>());
-    if (doc["metrics_mqtt_interval_s"].is<long>())
-        sys_set_metrics_mqtt_interval_s(doc["metrics_mqtt_interval_s"].as<long>());
-    if (doc["metrics_mqtt_enabled"].is<bool>())
-        sys_set_metrics_mqtt_enabled(doc["metrics_mqtt_enabled"].as<bool>());
+    // System flags (sys_state applies at once, then persists; a failed save answers false, as for auth_enabled below).
+    if (doc["timezone"].is<const char*>() && !sys_set_timezone(doc["timezone"].as<const char*>())) return false;
+    if (doc["metrics_enabled"].is<bool>() && !sys_set_metrics_enabled(doc["metrics_enabled"].as<bool>())) return false;
+    if (doc["metrics_mqtt_interval_s"].is<long>() &&
+        !sys_set_metrics_mqtt_interval_s(doc["metrics_mqtt_interval_s"].as<long>())) return false;
+    const bool stream_saved = !doc["metrics_mqtt_enabled"].is<bool>() ||
+                              sys_set_metrics_mqtt_enabled(doc["metrics_mqtt_enabled"].as<bool>());
     // Starts the publisher task the first time the stream is on; once running
     // it also takes the Home Assistant sensors down when the stream goes off.
     metrics_mqtt_publisher_start();
-    if (doc["ap_disabled"].is<bool>())
-        sys_set_ap_disabled(doc["ap_disabled"].as<bool>());
+    if (!stream_saved) return false;
+    if (doc["ap_disabled"].is<bool>() && !sys_set_ap_disabled(doc["ap_disabled"].as<bool>())) return false;
     // The update lists that are not confirmed yet, IKEA's (plain http) and LEDVANCE's, are off until this says on (R10).
     // A failed save answers false, and the setting stays as it was.
     if (doc["ota_extra_feeds"].is<bool>() && !ota_feed_set_extra_sources(doc["ota_extra_feeds"].as<bool>())) return false;
@@ -231,7 +229,7 @@ static esp_err_t handle_settings_set(httpd_req_t* req) {
     bool ok = system_apply_settings(buf, (size_t)n);
     httpd_resp_set_type(req, "application/json");
     if (ok) return httpd_resp_sendstr(req, "{\"ok\":true}");
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad settings");   // not JSON, or not saved: as settings.set
     return ESP_FAIL;
 }
 

@@ -186,7 +186,7 @@ jobs:
           path: zhac-wired-core/tools/c6-rcp-installer
           command: >-
             pip install -q "idf-component-manager==3.0.3" &&
-            (idf.py build && idf.py merge-bin -o c6-rcp-installer-merged.bin) > installer-build.log 2>&1;
+            idf.py build > installer-build.log 2>&1;
             rc=$?; cat installer-build.log;
             if [ $rc -ne 0 ]; then grep -m8 -iE "error|no space|fatal" installer-build.log | sed "s/^/::error title=installer::/"; fi;
             exit $rc
@@ -266,18 +266,15 @@ jobs:
           cp zhac-wired-core/build.p4rev3x/zhac-wired-p4-rev3x.bin "zhac-wired-p4-rev3x-${GITHUB_REF_NAME}.bin"
           cp zhac-wired-core/build.p4rev3x/zhac-wired-core.bin "zhac-wired-p4-rev3x-${GITHUB_REF_NAME}-ota.bin"
           cp zhac-wired-core/build.rcp/zhac-rcp-c6.bin "zhac-rcp-c6-${GITHUB_REF_NAME}.bin"
-          # C6 radio installer: merged image (flash at 0x0, wipes NVS) and the
-          # app-only image (flash at 0x20000 / ota_0, keeps NVS -- see its own README).
-          # The app-only one must NOT be named -ota.bin: the hub's Firmware page offers
+          # C6 radio installer: the app alone, for 0x20000 (ota_0), next to the hub's bootloader,
+          # partition table and otadata of the same silicon family, which it is built for. No merged
+          # image: that one wiped the hub's NVS each time somebody installed the radio again.
+          # It must NOT be named -ota.bin: the hub's Firmware page offers
           # any -ota.bin that fits its chip, and the copies of that page already on hubs
           # in the field would install this one-off installer (it fits "-p4-" just like
           # zhac-wired-p4-rev1x-<tag>-ota.bin) in place of the hub firmware.
-          cp zhac-wired-core/tools/c6-rcp-installer/build/c6-rcp-installer-merged.bin \
-            "zhac-c6-rcp-installer-p4-rev1x-${GITHUB_REF_NAME}.bin"
           cp zhac-wired-core/tools/c6-rcp-installer/build/c6_rcp_installer.bin \
             "zhac-c6-rcp-installer-p4-rev1x-${GITHUB_REF_NAME}-app.bin"
-          cp zhac-wired-core/tools/c6-rcp-installer/build.rev3x/c6-rcp-installer-merged.bin \
-            "zhac-c6-rcp-installer-p4-rev3x-${GITHUB_REF_NAME}.bin"
           cp zhac-wired-core/tools/c6-rcp-installer/build.rev3x/c6_rcp_installer.bin \
             "zhac-c6-rcp-installer-p4-rev3x-${GITHUB_REF_NAME}-app.bin"
           # What the image was built from: this repo's commit, the IDF, and
@@ -335,15 +332,26 @@ jobs:
           the right one by itself):
           - **v0.x–v1.x**: the \`-p4-rev1x-\` files, as above.
           - **v3.x**: the \`-p4-rev3x-\` files, \`zhac-wired-p4-rev3x-${GITHUB_REF_NAME}.bin\`
-            and \`zhac-c6-rcp-installer-p4-rev3x-${GITHUB_REF_NAME}.bin\`.
+            and \`zhac-c6-rcp-installer-p4-rev3x-${GITHUB_REF_NAME}-app.bin\`.
 
           Then plug in Ethernet and open http://zhac.local.
 
           The ESP32-C6 on the module is the Zigbee radio. On a fresh board it needs
-          \`ot_rcp\` installed **once** first: flash
-          \`zhac-c6-rcp-installer-p4-rev1x-${GITHUB_REF_NAME}.bin\` (\`-rev3x-\` on v3.x) at offset 0 (or the
-          browser flasher's "1. Install the Zigbee radio" button), wait ~30 s, then flash
-          the hub image above. Detail, and the JP1-wire fallback:
+          \`ot_rcp\` installed **once** first: the browser flasher's "1. Install the Zigbee radio"
+          button, or with esptool (\`-rev3x-\` on v3.x):
+
+          \`\`\`sh
+          esptool --chip esp32p4 --port /dev/ttyACM0 write-flash \\
+            0x2000 zhac-wired-p4-rev1x-${GITHUB_REF_NAME}-bootloader.bin \\
+            0xC000 zhac-wired-p4-rev1x-${GITHUB_REF_NAME}-partition-table.bin \\
+            0x1D000 zhac-wired-p4-rev1x-${GITHUB_REF_NAME}-otadata.bin \\
+            0x20000 zhac-c6-rcp-installer-p4-rev1x-${GITHUB_REF_NAME}-app.bin
+          \`\`\`
+
+          Wait ~30 s, then flash the hub: the image above on a new board. A board that already
+          was a hub keeps its devices, rules and settings with the same four-part command and
+          \`zhac-wired-p4-rev1x-${GITHUB_REF_NAME}-ota.bin\` in the last line; the image above
+          **erases** them. Detail, and the JP1-wire fallback:
           https://github.com/zhac-project/zhac-wired-core#zigbee-radio-esp32-c6
 
           Updating a board that already runs ZHAC: the web UI's OTA page lists this

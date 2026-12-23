@@ -95,7 +95,12 @@ bool esp_zb_groupcast_onoff(uint16_t gid, uint8_t c) {
     g_gc += std::to_string(gid) + "/" + std::to_string(c) + ";";
     return g_gc_ok;
 }
+static std::string g_alarm;   // what a groupcast told the alarm (a command per member passes device_cmd's hook instead)
+void alarm_command_seen(uint64_t ieee, const char* key, const DevCmdValue& v) {
+    g_alarm += std::to_string(ieee & 0xF) + ":" + key + "=" + (v.kind == DEVCMD_INT ? std::to_string(v.i) : "?") + ";";
+}
 static std::string cmd(const char* body) {
+    g_alarm.clear();
     char out[128];
     g_sent.clear();
     g_asked.clear();
@@ -176,6 +181,7 @@ int main() {
     std::string res = cmd("{\"id\":7,\"ep\":1,\"cluster\":6,\"cmd\":1}");
     expect("On to a collection that is a native group: one groupcast, no command per member",
            g_gc == "101/1;" && g_sent.empty() && res == "{\"ok\":true,\"sent\":2,\"failed\":0}");
+    expect("  the alarm hears of it for each member", g_alarm == "0:state=1;1:state=1;");
     expect("  the mirror was asked about exactly the members", g_asked == "a4c1380000000000/255,a4c1380000000001/255;");
     cmd("{\"id\":7,\"ep\":1,\"cluster\":6,\"cmd\":0}");
     const std::string off = g_gc;
@@ -192,7 +198,7 @@ int main() {
     g_sleepy = 0xA4C1380000000001ull;
     cmd("{\"id\":7,\"cluster\":6,\"cmd\":1}");
     expect("a member that sleeps (it would miss a groupcast): a command per member",
-           g_gc.empty() && g_sent == "state=ON;state=ON;");
+           g_gc.empty() && g_sent == "state=ON;state=ON;" && g_alarm.empty());
     g_sleepy = 0;
     g_gc_ok = false;
     res = cmd("{\"id\":7,\"cluster\":6,\"cmd\":1}");

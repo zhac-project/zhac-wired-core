@@ -135,17 +135,18 @@ The hub is at **64 of 64** URI handlers with `GET /api/system/coredump`. The nex
 ## 7. `api/schemas.json`, v1
 
 It holds a JSON Schema (2020-12) for the `params` (the frame's `args`) and the reply's `data` of 32 commands, and for the
-`data` of 4 pushes. It is written by hand. The scope is in `tools/api_contract.py` (`SCOPE_COMMANDS`, `SCOPE_PUSHES`):
+`data` of 5 pushes. It is written by hand. The scope is in `tools/api_contract.py` (`SCOPE_COMMANDS`, `SCOPE_PUSHES`):
 
 - the commands and pushes that Home Assistant uses: `auth`, `ping`, `status`, `net.status`, `device.list`,
-  `device.get`, `device.attr.set`, `zigbee.permit_join`, `hub.identify`; `attr.changed`, `attr.bulk`, `device.added`, `device.removed`;
+  `device.get`, `device.attr.set`, `zigbee.permit_join`, `hub.identify`; `attr.changed`, `attr.bulk`, `device.added`, `device.removed`,
+  `device.renamed`;
 - the commands the remote link sends that this hub implements: `group.list`, `rule.*`, `rules.status`, `script.*` and
   `system.restart`.
 
 A schema lists the required fields and their types; unknown fields stay allowed, so a new field is not a breaking
 change. Fields a client may meet or not are properties outside `required`: `device.get`'s `link` (link statistics of a Zigbee
-device the hub holds some for, with `weak`, the names of the weak-link flags that are set), `weak` on a row of the hub's
-own device list (only when something is weak) and `status`'s `link_thresholds` (the limits for those flags, signed in).
+device the hub holds some for, with `weak`, the names of the weak-link flags that are set), `weak` on a `device.list`
+row (only when something is weak) and `status`'s `link_thresholds` (the limits for those flags, signed in).
 The WS command `net.map.passive` (the network drawn from what the hub already knows, nothing sent) is in `api/api.json`
 and outside the schemas: like `net.map.get` it is not relayed from the cloud link.
 

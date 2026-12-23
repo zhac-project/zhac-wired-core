@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
+#include "alarm.h"        // alarm_command_seen
 #include "device_cmd.h"
 #include "device_shadow.h"
 #include "device_timer_core.h"
@@ -119,6 +120,7 @@ bool saved_now() {
 }
 
 bool pre_hook(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v, DevCmdResult* out) {
+    alarm_command_seen(ieee, key, *v);   // the hook has one slot: the alarm hears of every command from here
     if (t_own) return false;   // the glue's own ON or OFF: send it as it is
     dtimer::Gang g{ieee, {}};
     dtimer::Kind kind;
@@ -364,7 +366,11 @@ void device_timer_init() {
     // start before device_timer_start (final review #3). It waits for the stack before it restores anything.
     // Internal RAM (xTaskCreate): it writes NVS, so its stack cannot sit in PSRAM.
     if (xTaskCreate(task, "dtimer", 8192, nullptr, 3, &s_task) != pdPASS) {
-        device_cmd_set_pre_hook(nullptr);   // N2: nothing would fire; the timer keys now answer "no zhc converter"
+        // N2: nothing would fire; the timer keys now answer "no zhc converter". The alarm still hears of every command.
+        device_cmd_set_pre_hook([](uint64_t ieee, uint8_t, const char* key, const DevCmdValue* v, DevCmdResult*) {
+            alarm_command_seen(ieee, key, *v);
+            return false;
+        });
         ESP_LOGE(TAG, "task not started: timers off");
         sys_note_start_failure("device timers: task not started");
     }

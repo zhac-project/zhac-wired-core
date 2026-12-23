@@ -64,8 +64,7 @@ static uint8_t nvs_get_u8(const char* ns, const char* key, uint8_t def) {
     return v;
 }
 
-// ESP_OK once the value is committed, else the first NVS error. The flags below keep ignoring it, as they
-// always did; the cloud settings (remote_scripts, remote_alarm, remote_level, log_cloud) must not.
+// ESP_OK once the value is committed, else the first NVS error.
 static esp_err_t nvs_set_u8_commit(const char* ns, const char* key, uint8_t v) {
     nvs_handle_t h;
     esp_err_t e = nvs_open(ns, NVS_READWRITE, &h);
@@ -179,14 +178,14 @@ void sys_note_start_failure(const char* what) {
 }
 const char* sys_start_failure() { return s_start_failure.load(); }
 
-void sys_set_metrics_enabled(bool en) {
+bool sys_set_metrics_enabled(bool en) {
     s_metrics_enabled = en;
-    nvs_set_u8_commit("sys_cfg", "metrics_en", en ? 1 : 0);
+    return nvs_set_u8_commit("sys_cfg", "metrics_en", en ? 1 : 0) == ESP_OK;
 }
 
-void sys_set_ap_disabled(bool dis) {
+bool sys_set_ap_disabled(bool dis) {
     s_ap_disabled = dis;
-    nvs_set_u8_commit("sys_cfg", "ap_disabled", dis ? 1 : 0);
+    return nvs_set_u8_commit("sys_cfg", "ap_disabled", dis ? 1 : 0) == ESP_OK;
 }
 
 bool sys_set_auth_enabled(bool en) { return auth_set_enabled(en); }
@@ -196,15 +195,15 @@ bool sys_timezone_ok(const char* tz) { return tz && tz_ok(tz); }
 bool sys_set_timezone(const char* tz) {
     if (!tz || !tz_ok(tz)) return false;
     nvs_handle_t h;
+    bool saved = false;
     if (nvs_open("sys_cfg", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_str(h, "timezone", tz);
-        nvs_commit(h);
+        saved = nvs_set_str(h, "timezone", tz) == ESP_OK && nvs_commit(h) == ESP_OK;
         nvs_close(h);
     }
     snprintf(s_tz, sizeof(s_tz), "%s", tz);
     setenv("TZ", tz, 1);
     tzset();
-    return true;
+    return saved;
 }
 
 void sys_get_timezone(char* out, size_t cap) { snprintf(out, cap, "%s", s_tz); }
@@ -212,14 +211,14 @@ void sys_get_timezone(char* out, size_t cap) { snprintf(out, cap, "%s", s_tz); }
 bool sys_metrics_mqtt_enabled()    { return s_metrics_mqtt; }
 int  sys_metrics_mqtt_interval_s() { return s_metrics_mqtt_s; }
 
-void sys_set_metrics_mqtt_enabled(bool en) {
+bool sys_set_metrics_mqtt_enabled(bool en) {
     s_metrics_mqtt = en;
-    nvs_set_u8_commit("sys_cfg", "metrics_mqtt", en ? 1 : 0);
+    return nvs_set_u8_commit("sys_cfg", "metrics_mqtt", en ? 1 : 0) == ESP_OK;
 }
 
-void sys_set_metrics_mqtt_interval_s(long s) {
+bool sys_set_metrics_mqtt_interval_s(long s) {
     s_metrics_mqtt_s = sys_clamp_metrics_interval(s);
-    nvs_set_u8_commit("sys_cfg", "metrics_mqtt_s", static_cast<uint8_t>(s_metrics_mqtt_s));
+    return nvs_set_u8_commit("sys_cfg", "metrics_mqtt_s", static_cast<uint8_t>(s_metrics_mqtt_s)) == ESP_OK;
 }
 
 size_t sys_get_api_token(char* out, size_t cap) { return auth_token_copy(out, cap); }

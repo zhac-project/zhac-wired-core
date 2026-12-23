@@ -230,10 +230,11 @@ before the hub can use it.
 
 **Fresh Guition M3-DEV — two steps:**
 
-1. **Install the Zigbee radio (one time).** Flash
-   `zhac-c6-rcp-installer-p4-rev1x-<version>.bin` (`-rev3x-` on v3.x silicon) at `0x0` (or use the **1. Install the
-   Zigbee radio** button on the
-   [browser flasher](https://zhac.org/flash/)). This is a one-off
+1. **Install the Zigbee radio (one time).** Use the **1. Install the Zigbee radio** button on the
+   [browser flasher](https://zhac.org/flash/), or write
+   `zhac-c6-rcp-installer-p4-rev1x-<version>-app.bin` (`-rev3x-` on v3.x silicon) at `0x20000`, next to
+   the hub's bootloader, partition table and otadata (the command is in the release notes). A hub's
+   devices, rules and settings stay. This is a one-off
    ESP32-P4 app: over the SDIO pins the P4 and C6 already share, it talks to the C6's
    factory ESP-Hosted slave, OTA-writes `ot_rcp` into its inactive slot, resets the C6 and
    checks it answers spinel — no JP1, no wires, no USB-serial adapter needed. Allow 5 to
@@ -245,9 +246,10 @@ before the hub can use it.
    **This is one-way:** afterwards the C6 no longer runs ESP-Hosted, so this tool cannot
    be used again to update the radio later — see "Advanced" below. Running it again on an
    already-installed C6 is safe: it detects spinel and writes nothing.
-2. **Install the hub.** Flash the normal `zhac-wired-p4-rev1x-<version>.bin` image (`-rev3x-` on v3.x), as in
-   [Build from source](#build-from-source) / the browser flasher's **2. Install the hub**
-   button.
+2. **Install the hub.** The browser flasher's **2. Install the hub** button, or on a new board the normal
+   `zhac-wired-p4-rev1x-<version>.bin` image (`-rev3x-` on v3.x) at `0x0`, as in
+   [Build from source](#build-from-source). That image erases a hub's devices, rules and settings; the button
+   keeps them.
 
 Full detail — build commands, the exact byte offsets, and what to do if a step
 fails — is in [`tools/c6-rcp-installer/README.md`](tools/c6-rcp-installer/README.md).

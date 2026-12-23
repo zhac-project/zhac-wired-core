@@ -31,6 +31,7 @@ printf '#pragma once\n#include <cstdlib>\n#define MALLOC_CAP_SPIRAM 0x400\n#defi
   echo '#include "transition_arg.h"'
   echo '#include "zap_common.h"'
   echo '#include "zcl_attribute.h"'   # ATTR_KEY_MAX (group_cmd's key)
+  echo 'void alarm_command_seen(uint64_t ieee, const char* key, const DevCmdValue& v);'
   echo 'bool zigbee_pool_with_device(uint64_t ieee, void (*fn)(ZapDevice* dev, void* ctx), void* ctx);'
   sed -n '/^size_t grp_to_json/,/^}/p' "$R/groups_store.cpp"
   sed -n '/^size_t group_list_json/,/^}/p' "$R/api_groups.cpp"

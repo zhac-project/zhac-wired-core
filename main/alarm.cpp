@@ -80,7 +80,7 @@ uint64_t     s_live = 0, s_persist_due = 0;
 // What ending an output's alarm takes: a stop, or for one left as set (`keep`) its value again. A save lists here the
 // outputs that still followed an alarm under the config it replaced, and the ones left as set of an alarm the task has
 // not acted on; the task drives them before anything by the new config.
-struct Orphan { uint64_t ieee; AlarmOutKind kind; bool value, keep; };
+struct Orphan { uint64_t ieee; AlarmOutKind kind; bool value, keep; };   // ieee 0: somebody switched it the other way since
 Orphan       s_orphans[kAlarmMaxOutputs];
 uint8_t      s_n_orphans = 0;
 uint32_t     s_kept_alarms[kAlarmMaxProfiles];   // by profile: the alarms whose outputs left as set are set or queued
@@ -381,7 +381,8 @@ Sent drive(const AlarmOutput& o, bool on, uint16_t secs) {
 // nothing, so a taken one is done). It is sent again at +15 s, +60 s and +5 min after the first send, as device timers
 // do, then given up; at the +60 s resend the owner is told, once. A newer command for the same device and key takes
 // the place of an older one, so a stale one is never sent again; a disarm drops its profile's starts, a save drops
-// all. Under s_mu: the task fills and sends again, the filter confirms.
+// all starts, and a stop goes when somebody else switches the device the other way (alarm_command_seen). Under s_mu:
+// the task fills and sends again, the filter confirms.
 struct Confirm {
     bool        used, on, report, want;   // report: done when the device shows `want`, else when a send is taken
     uint8_t     tries;                    // resends so far
@@ -390,11 +391,21 @@ struct Confirm {
     AlarmOutput out;
 };
 constexpr uint32_t kConfirmS[3] = {15, 60, 300};
-EXT_RAM_BSS_ATTR Confirm s_confirm[kAlarmMaxOutputs];   // 3.6 KB: PSRAM (the filter reads it in the reporting task)
+// One per device and kind: what a save left to stop, the boot stop, the outputs of now. A second save within the 5
+// minutes that takes out still other outputs can fill it: those stops go out once.
+constexpr uint8_t kConfirmMax = 3 * kAlarmMaxOutputs;
+EXT_RAM_BSS_ATTR Confirm s_confirm[kConfirmMax];   // 11 KB: PSRAM (the filter reads it in the reporting task)
 uint32_t s_confirm_gen = 0;
-uint32_t s_cfg_gen = 0;   // a save's count: a command the task planned under an older config is not tracked
+uint32_t s_cfg_gen = 0;   // a save's count: a start the task planned under an older config is not tracked
 
 const char* out_key(AlarmOutKind k) { return k == AlarmOutKind::WARNING ? "warning" : k == AlarmOutKind::ALARM ? "alarm" : "state"; }
+
+int bool_value(const DevCmdValue& v) {   // 1, 0, or -1 when the command is not an on / off value
+    if (v.kind == DEVCMD_BOOL) return v.b;
+    if (v.kind == DEVCMD_INT) return v.i == 0 ? 0 : v.i == 1 ? 1 : -1;
+    if (v.kind != DEVCMD_STR) return -1;
+    return !strcasecmp(v.s, "on") ? 1 : !strcasecmp(v.s, "off") ? 0 : -1;
+}
 
 int bool_value(const ZclAttrEvent& z) {   // 1, 0, or -1 when the report is not an on / off value
     if (z.val_type == VAL_BOOL || z.val_type == VAL_INT) return z.int_val == 0 ? 0 : z.int_val == 1 ? 1 : -1;
@@ -402,28 +413,39 @@ int bool_value(const ZclAttrEvent& z) {   // 1, 0, or -1 when the report is not 
     return !strncasecmp(z.str_val, "on", 3) ? 1 : !strncasecmp(z.str_val, "off", 4) ? 0 : -1;
 }
 
-// After the task sent an output command, outside the lock. `cfg_gen`: s_cfg_gen when the task planned it.
-void track(const AlarmOutput& o, bool on, uint16_t secs, Sent r, uint32_t cfg_gen) {
-    if (r == Sent::NONE) return;
+// Does the config of now leave this switch as set at the other value than `sends`? The hub never sends such a device
+// the opposite value, and a save may have made it one. The caller holds s_mu.
+bool kept_other(uint64_t ieee, AlarmOutKind kind, bool sends) {
+    for (uint8_t k = 0; kind == AlarmOutKind::STATE && k < s_cfg->n_outputs; k++) {
+        const AlarmOutput& c = s_cfg->outputs[k];
+        if (c.ieee == ieee && c.kind == AlarmOutKind::STATE && c.keep && c.value != sends) return true;
+    }
+    return false;
+}
+
+// What a stop sends: a switch left as set gets its value once more, another one the opposite; a siren goes off.
+bool stop_sends(AlarmOutKind kind, bool value, bool keep) { return kind == AlarmOutKind::STATE && value == keep; }
+
+// An output command the task is about to send: it waits from here on, for a report or a newer command can come while it
+// is being sent. `cfg_gen`: s_cfg_gen when the task planned it. The entry's gen, 0 for none. The caller holds s_mu.
+uint32_t track(const AlarmOutput& o, bool on, uint16_t secs, uint32_t cfg_gen) {
+    if (!on && o.keep) return 0;   // drive() sends nothing
     const bool report = o.kind != AlarmOutKind::WARNING;
-    Lock l;
-    if (cfg_gen != s_cfg_gen) return;   // a save came in between: its outputs and profile indexes are other ones
+    const bool want = o.kind == AlarmOutKind::STATE ? (on ? o.value : !o.value) : on;
+    // A save came in between: its profile indexes are other ones. A stop needs none.
+    if (cfg_gen != s_cfg_gen && (on || kept_other(o.ieee, o.kind, want))) return 0;
     Confirm* slot = nullptr;
     for (Confirm& c : s_confirm) {
         if (c.used && c.out.ieee == o.ieee && c.out.kind == o.kind) { slot = &c; break; }
         if (!c.used && !slot) slot = &c;
     }
-    if (!slot) return;   // ponytail: one entry per output and as many entries as outputs: cannot be full
-    if (!report && r == Sent::TAKEN) {
-        slot->used = false;
-        return;
-    }
-    const bool want = o.kind == AlarmOutKind::STATE ? (on ? o.value : !o.value) : on;
+    if (!slot) return 0;
     *slot = Confirm{true, on, report, want, 0, secs, mono_s(), ++s_confirm_gen, o};
+    return s_confirm_gen;
 }
 
 // Is a resend look() collected still due when the task gets to it? Not when a newer command for the device took its
-// entry (the alarm's end in the same pass as a start's resend), a report confirmed it, a save cleared the table, or
+// entry (the alarm's end in the same pass as a start's resend) or ended it, a report confirmed it, a save dropped it, or
 // (a start) its profile was disarmed meanwhile (round B final review #1).
 bool resend_current(uint32_t gen) {
     Lock l;
@@ -432,11 +454,15 @@ bool resend_current(uint32_t gen) {
     return false;
 }
 
-// A resend that was taken ends a command that waits only for that (one that reports waits on).
-void resend_taken(uint32_t gen) {
+// A send that was taken ends a command that waits only for that (one that reports waits on).
+void send_taken(uint32_t gen) {
     Lock l;
     for (Confirm& c : s_confirm)
         if (c.used && c.gen == gen && !c.report) c.used = false;
+}
+
+void send_output(const AlarmOutput& o, bool on, uint16_t secs, uint32_t gen) {
+    if (drive(o, on, secs) == Sent::TAKEN) send_taken(gen);
 }
 
 void push_changed() {
@@ -483,8 +509,9 @@ struct Pass {
     uint8_t      n_resend;
     uint32_t     confirm_in;
     uint32_t     cfg_gen;   // s_cfg_gen at this look: track() drops what a save overtook
-    struct { AlarmOutput out; bool on, tell; uint16_t secs; uint32_t gen; char profile[kAlarmNameMax]; } resend[kAlarmMaxOutputs];
+    struct { AlarmOutput out; bool on, tell; uint16_t secs; uint32_t gen; char profile[kAlarmNameMax]; } resend[kConfirmMax];
 };
+Pass* s_pass = nullptr;   // the task's, for alarm_command_seen: under s_mu it takes a stop out that is not sent yet
 
 // One more output command of the pass (the caller holds s_mu). They stay in the order of the config's outputs, so
 // that a profile's valve comes before its sirens also when an earlier profile lists that siren too (the plan has
@@ -497,19 +524,14 @@ void add_act(Pass& p, bool on, uint8_t k, uint16_t secs) {
 }
 
 // The boot stop into the pass: each output of it that the plan of now does not sound (the plan drives the others),
-// once. Not a switch that the config of now leaves as set at the other value than its command sends: the hub never sends
-// such a device the opposite value (a save in the minute may have made it one). The caller holds s_mu.
+// once. Not a switch that the config of now leaves as set at the other value than its command sends. The caller holds
+// s_mu.
 void boot_stop_to(Pass& p, const AlarmDrive* plan, uint8_t n) {
     for (uint8_t b = 0; b < s_n_boot_stop; b++) {
         const Orphan& o = s_boot_stop[b];
         bool skip = false;
         for (uint8_t e = 0; e < n; e++) skip = skip || (plan[e].ieee == o.ieee && plan[e].output >= 0);
-        const bool sends = o.keep ? o.value : !o.value;   // a switch: set again when left as set, else stopped
-        for (uint8_t k = 0; o.kind == AlarmOutKind::STATE && k < s_cfg->n_outputs; k++) {
-            const AlarmOutput& c = s_cfg->outputs[k];
-            skip = skip || (c.ieee == o.ieee && c.kind == AlarmOutKind::STATE && c.keep && c.value != sends);
-        }
-        if (!skip) p.orphans[p.n_orphans++] = o;
+        if (!skip && !kept_other(o.ieee, o.kind, stop_sends(o.kind, o.value, o.keep))) p.orphans[p.n_orphans++] = o;
     }
     heap_caps_free(s_boot_stop);
     s_boot_stop = nullptr;
@@ -755,13 +777,30 @@ void run(const Pass& p, bool boot_due) {
     for (uint8_t i = 0; i < p.n_ev; i++) rule_event(p.events[i]);   // 4
     for (uint8_t i = 0; i < p.n_orphans; i++) {                     // 5
         AlarmOutput o{};
-        o.ieee  = p.orphans[i].ieee;
-        o.kind  = p.orphans[i].kind;
-        o.value = p.orphans[i].value;
-        drive(o, p.orphans[i].keep, 0);
+        uint32_t gen;
+        // Always a stop: one is sent again whatever the profiles do meanwhile. It sends the opposite of `value`, so
+        // a switch left as set, whose value goes out once more, is turned round.
+        {
+            Lock l;
+            if (!p.orphans[i].ieee) continue;
+            o.ieee  = p.orphans[i].ieee;
+            o.kind  = p.orphans[i].kind;
+            o.value = p.orphans[i].value != p.orphans[i].keep;
+            gen = track(o, false, 0, p.cfg_gen);
+        }
+        send_output(o, false, 0, gen);
     }
-    for (uint8_t i = 0; i < p.n_act; i++)   // each command waits for its device to show it (R03)
-        track(p.acts[i].out, p.acts[i].on, p.acts[i].secs, drive(p.acts[i].out, p.acts[i].on, p.acts[i].secs), p.cfg_gen);
+    for (uint8_t i = 0; i < p.n_act; i++) {   // each command waits for its device to show it (R03)
+        Act a;
+        uint32_t gen;
+        {
+            Lock l;
+            a = p.acts[i];
+            if (!a.out.ieee) continue;
+            gen = track(a.out, a.on, a.secs, p.cfg_gen);
+        }
+        send_output(a.out, a.on, a.secs, gen);
+    }
     // Told and stopped: only now is the next restart not "during an alarm" again.
     if (boot_due) {
         save_states(p);
@@ -776,6 +815,10 @@ void alarm_task(void*) {
     void* mem = heap_caps_malloc(sizeof(Pass), MALLOC_CAP_SPIRAM);
     configASSERT(mem);
     Pass& p = *new (mem) Pass();   // for good: the task never ends
+    {
+        Lock l;
+        s_pass = &p;
+    }
     uint32_t boot_alert_at = s_boot_alert ? mono_s() + kBootAlertDelayS : 0;
     uint32_t next_seen = 0;
     bool first = true, stack_logged = false;
@@ -812,7 +855,7 @@ void alarm_task(void*) {
                 std::snprintf(msg, sizeof(msg), "%s (%s) has not confirmed the alarm's command: sent again", dev, r.profile);
                 notify("alarm", r.out.ieee, r.profile, msg);
             }
-            if (drive(r.out, r.on, r.secs) == Sent::TAKEN) resend_taken(r.gen);
+            send_output(r.out, r.on, r.secs, r.gen);
         }
         Refusal r;
         while (xQueueReceive(s_refused, &r, 0) == pdTRUE) tell_refused(r);
@@ -843,7 +886,9 @@ bool attr_filter(const Event& e) {
     const int v = bool_value(z);
     {
         Lock l;
-        // R03: a device that shows what its output command asked for confirms it.
+        // R03: a device that shows what its output command asked for confirms it. One that shows the opposite ends
+        // nothing: a valve that is back late, still open, looks the same as one opened at its own button, and the hub
+        // rather closes the second again than leaves the first open.
         for (Confirm& c : s_confirm)
             if (c.used && c.report && v == c.want && c.out.ieee == z.ieee && !std::strcmp(z.key, out_key(c.out.kind))) c.used = false;
         const int slot = skey ? alarm_cfg_sensor(*s_cfg, z.ieee) : -1;
@@ -1242,6 +1287,30 @@ void alarm_cloud_changed(const char* key, const char* value, const char* by) {
     notify("alarm_changed_by_cloud", 0, what[0] ? what : nullptr, msg);
 }
 
+void alarm_command_seen(uint64_t ieee, const char* key, const DevCmdValue& v) {
+    const int on = bool_value(v);   // -1 is a toggle or a siren's settings: not what a stop asks for either
+    const auto ends = [&](uint64_t dev, AlarmOutKind kind, bool sends) {
+        return dev == ieee && on != sends && !std::strcmp(key, out_key(kind));
+    };
+    Lock l;
+    for (Confirm& c : s_confirm) if (c.used && !c.on && ends(c.out.ieee, c.out.kind, c.want)) c.used = false;
+    // The stops not sent yet: a save's, the boot stop's, and those of the pass the task works on. The task's own
+    // command ends none: a pass can send a device two values, the older config's first. "bt" keeps a boot stop taken
+    // out here: another restart before its minute is over sends it after all (the record is the task's to write).
+    if (xTaskGetCurrentTaskHandle() == s_task) return;
+    const auto drop = [&](Orphan* o, uint8_t n) {
+        for (; n; n--, o++) if (ends(o->ieee, o->kind, stop_sends(o->kind, o->value, o->keep))) o->ieee = 0;
+    };
+    drop(s_orphans, s_n_orphans);
+    drop(s_boot_stop, s_n_boot_stop);
+    if (!s_pass) return;
+    drop(s_pass->orphans, s_pass->n_orphans);
+    for (uint8_t i = 0; i < s_pass->n_act; i++) {
+        Act& a = s_pass->acts[i];
+        if (!a.on && ends(a.out.ieee, a.out.kind, stop_sends(a.out.kind, a.out.value, a.out.keep))) a.out.ieee = 0;
+    }
+}
+
 // AlarmPanel::arm stops every other intrusion profile when it arms one, unless one of them alarms (then it arms
 // nothing). Any other intrusion profile not disarmed counts, so a pending or sounding one refuses too.
 bool alarm_arm_replaces(const char* id) {
@@ -1388,7 +1457,8 @@ bool alarm_config_set(const char* json, size_t len, char* err, size_t cap) {
             std::swap(s_cfg, next);   // `next` and `panel` now hold the old ones, freed below
             std::swap(s_panel, panel);
             s_live = s_persist_due = 0;   // by the old config's slots (the new panel adopted the values by ieee)
-            for (Confirm& c : s_confirm) c.used = false;   // R03: by the old config's outputs
+            // R03: a start was by the old config. A stop is still due, unless the new one leaves the device as set.
+            for (Confirm& c : s_confirm) if (c.on || kept_other(c.out.ieee, c.out.kind, c.want)) c.used = false;
             s_cfg_gen++;
             states = alarm_states_pack(*s_cfg, *s_panel, buf, kStatesMax, have_st ? st : nullptr);
         }

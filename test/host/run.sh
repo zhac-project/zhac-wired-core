@@ -19,6 +19,8 @@
 #             and a restart, with no send, shadow or NVS call under its lock (spec 2026-12-03)
 #   device_get/ WS device.get (ws_bridge.cpp): a 255-key device's whole document, out of memory an error, never cut
 #             JSON (z2m parity C2)
+#   device_row/ the row of device.list (hub page and remote link) and of the pushes device.added and device.renamed
+#             (ws_bridge.cpp): the same one everywhere, in pages of 8 KB
 #   device_ota_ws/ the device.ota.* commands (ws_bridge.cpp, R10): the `ota` answer and the engine's session, the queued
 #             check / start and the worker's refusals, the policy's HH:MM into the options, and the cloud link told local_only
 #             for the update policy and ota_extra_feeds
