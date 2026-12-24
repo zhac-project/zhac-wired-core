@@ -1,0 +1,10 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#pragma once
+#define CONFIG_METRICS_ENABLED 1
+#define CONFIG_METRICS_NUM_SHARDS 2
+#define CONFIG_METRICS_ENABLE_MEMORY_METRICS 1
+#define CONFIG_METRICS_ENABLE_TEXT_DUMP 1
+#define CONFIG_METRICS_ENABLE_PROMETHEUS_EXPORTER 1
+#define CONFIG_METRICS_EXPORT_PREFIX "zhac"
+#define CONFIG_SPIRAM 1

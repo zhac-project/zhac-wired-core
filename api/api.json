@@ -1,5 +1,5 @@
 {
-  "api_version": "1.1",
+  "api_version": "1.2",
   "rest": [
     {"method": "GET", "path": "/*", "auth": "public"},
     {"method": "POST", "path": "/api/auth/login", "auth": "public"},
@@ -64,6 +64,7 @@
     {"method": "GET", "path": "/api/wifi/scan", "auth": "token"},
     {"method": "GET", "path": "/api/wifi/status", "auth": "token"},
     {"method": "POST", "path": "/api/zigbee/permit_join", "auth": "token"},
+    {"method": "GET", "path": "/metrics", "auth": "token", "if": "CONFIG_METRICS_ENABLED"},
     {"method": "GET", "path": "/ws", "auth": "public"}
   ],
   "ws_commands": [
