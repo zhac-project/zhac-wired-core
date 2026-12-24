@@ -13,8 +13,9 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
-- **`GET /metrics`: the hub's internal counters as Prometheus text**, in a build with `CONFIG_METRICS_ENABLED=y` (off by
-  default) and while Metrics is on in Settings → Misc. It needs the API token like the other routes. API version 1.2.
+- **`GET /metrics`: the hub's internal counters as Prometheus text**, while Metrics is on in Settings → Misc (off by
+  default). It needs the API token like the other routes. A build with `CONFIG_METRICS_ENABLED=n` leaves it out. API
+  version 1.2.
 
 ### Fixed
 
