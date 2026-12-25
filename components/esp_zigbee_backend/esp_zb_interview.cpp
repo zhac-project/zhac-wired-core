@@ -414,7 +414,7 @@ uint8_t parse_power_source(const uint8_t* d, uint8_t len) {
             case 0x23: case 0x2B: vlen = 4; break;
             case 0x42:                       // char string: length-prefixed
                 if (p >= len) return 0;
-                vlen = static_cast<uint8_t>(1 + d[p]);
+                vlen = d[p] == 0xFF ? 1 : static_cast<uint8_t>(1 + d[p]);   // 0xFF: no value, nothing follows
                 break;
             default: return 0;               // unknown width -> cannot walk on
         }

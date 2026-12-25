@@ -131,3 +131,15 @@ add_executable(group_query_tests test_group_query.cpp ${GROUP_SLICE})
 target_include_directories(group_query_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_options(group_query_tests PRIVATE -Wno-unused-const-variable)
 add_test(NAME group_query COMMAND group_query_tests)
+
+# powerSource out of a Basic read, cut out of esp_zb_interview.cpp.
+set(INTERVIEW_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../../esp_zb_interview.cpp)
+set(POWER_SLICE ${CMAKE_CURRENT_BINARY_DIR}/power_source.inc)
+add_custom_command(
+    OUTPUT ${POWER_SLICE}
+    COMMAND sh -c "sed -n '/^uint8_t parse_power_source(/,/^}/p' \"$0\" > \"$1\"" ${INTERVIEW_CPP} ${POWER_SLICE}
+    DEPENDS ${INTERVIEW_CPP}
+    VERBATIM)
+add_executable(power_source_tests test_power_source.cpp ${POWER_SLICE})
+target_include_directories(power_source_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME power_source COMMAND power_source_tests)
