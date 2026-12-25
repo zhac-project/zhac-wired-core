@@ -35,6 +35,7 @@ contents become the release-tag annotation at `just release`.
   answer OK; now they are refused. A missing `enabled` still means off.
 - **A battery device that slept through its pairing is recognised later.** The hub asks for its model again when it next
   sends something (at most once every 10 minutes); until now it stayed an unknown device until it was paired again.
+- **The Groups page shows every group of a large home.** It came up empty from about 220 memberships on.
 
 ### Removed
 

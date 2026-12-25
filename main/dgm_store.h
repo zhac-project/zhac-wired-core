@@ -77,6 +77,8 @@ static constexpr uint16_t DGM_MAX_GROUPS = 128;
 // device endpoint:
 //   {"groups":[{"gid":101,"members":[{"ieee":"0x...","ep":1},...]},...]}
 // Pure (no NVS) so it is host-tested against a hand-built DgmTable.
+// A full mirror fits DGM_ALL_JSON_MAX: 39 bytes a member, 27 a group.
+static constexpr size_t DGM_ALL_JSON_MAX = 39u * DGM_MAX_DEVS * DGM_MAX_GIDS + 27u * DGM_MAX_GROUPS + 16;
 size_t dgm_all_json(const DgmTable& t, char* buf, size_t cap);
 // Load the mirror from NVS, then dgm_all_json. Runtime path for groups.all.
 size_t dgm_all_json_live(char* buf, size_t cap);

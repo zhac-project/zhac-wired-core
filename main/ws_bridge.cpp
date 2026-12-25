@@ -1342,22 +1342,12 @@ static void cmd_device_groups_refresh(int fd, uint32_t id, JsonDocument& doc) {
 // PSRAM buffer: the response scales with every device * every group, well past
 // what belongs on the httpd task's stack.
 static void cmd_groups_all(int fd, uint32_t id) {
-    constexpr size_t CAP = 8192;
-    char* tmp = (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
-    char* buf = (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
-    if (!tmp || !buf) { heap_caps_free(tmp); heap_caps_free(buf); send_err(fd, id, "oom"); return; }
-    const size_t tn = dgm_all_json_live(tmp, CAP);
-    JsonDocument inner;
-    // n == 0 means the serializer overflowed or the store is unreadable; send a
-    // well-formed empty result rather than a truncated body the SPA cannot parse.
-    if (tn == 0 || deserializeJson(inner, tmp, tn)) {
-        inner.clear();
-        inner["groups"].to<JsonArray>();
-    }
-    JsonDocument env; env["id"] = id; env["ok"] = true; env["data"] = inner;
-    const size_t n = serializeJson(env, buf, CAP);
-    ws_server_reply(fd, buf, n);
-    heap_caps_free(tmp); heap_caps_free(buf);
+    char* tmp = (char*)heap_caps_malloc(DGM_ALL_JSON_MAX, MALLOC_CAP_SPIRAM);
+    const size_t tn = tmp ? dgm_all_json_live(tmp, DGM_ALL_JSON_MAX) : 0;
+    JsonDocument inner(psram_json());
+    if (!tn || deserializeJson(inner, tmp, tn)) { heap_caps_free(tmp); send_err(fd, id, "group list unavailable"); return; }
+    heap_caps_free(tmp);
+    reply_data(fd, id, inner);
 }
 
 // ── uplink.get ────────────────────────────────────────────────────────

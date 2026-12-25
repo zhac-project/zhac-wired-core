@@ -8,6 +8,7 @@
 #include "nvs.h"
 #include <cstdio>
 #include <initializer_list>
+#include <string>
 #include <utility>
 
 static int g_fail = 0;
@@ -75,6 +76,17 @@ int main() {
     const uint64_t ab[2] = {A, B};
     const uint8_t  ep1[2] = {1, 1};
     expect("the stored mirror answers the same", dgm_group_of(ab, ep1, 2) == 7);
+
+    // groups.all of a full mirror: every member is in the answer (it came back empty past 8 KB).
+    DgmTable full{};
+    for (uint8_t d = 0; d < DGM_MAX_DEVS; d++)
+        for (uint8_t k = 0; k < DGM_MAX_GIDS; k++) dgm_tbl_add(full, 0xFFFFFFFFFFFFFF00ull + d, 255, 65535 - (d / 8) * DGM_MAX_GIDS - k);
+    static char all[DGM_ALL_JSON_MAX];
+    const std::string js(all, dgm_all_json(full, all, sizeof(all)));
+    size_t members = 0, groups = 0;
+    for (size_t p = 0; (p = js.find("\"ieee\"", p)) != std::string::npos; p++) members++;
+    for (size_t p = 0; (p = js.find("\"gid\"", p)) != std::string::npos; p++) groups++;
+    expect("a full mirror fits: all its members and groups", members == size_t(DGM_MAX_DEVS) * DGM_MAX_GIDS && groups == DGM_MAX_GROUPS);
 
     std::printf("%s\n", g_fail ? "FAILED" : "ok");
     return g_fail;
