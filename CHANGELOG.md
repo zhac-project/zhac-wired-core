@@ -26,8 +26,9 @@ Sibling changes: embedded-zhc, zhac-components, www-spa and zhac-docs CHANGELOG.
   devices are announced, a removed device goes away also after an outage, and the devices show as unavailable once MQTT is
   switched off on the hub.
 - **Devices** (embedded-zhc): Moes ZTS-EU switches can set `power_on_behavior` and `indicate_light` (Re-interview once),
-  SH4-ZB shows its battery, sixteen Tuya products show their name. **Breaking:** actions of the Moes remotes ZT-B-EU2 and
-  EU3 may arrive as `1_single` … `3_hold`, and `running_state` of Zen Zen-01-W is a word.
+  SH4-ZB shows its battery, the target temperature of six Tuya thermostats and valves can be set, sixteen Tuya products
+  show their name. **Breaking:** actions of the Moes remotes ZT-B-EU2 and EU3 may arrive as `1_single` … `3_hold`, and
+  `running_state` of Zen Zen-01-W is a word.
 - **Page** (www-spa): a saved device option stays as saved, Log's Clear stays cleared, group members show by name, and a
   script that does not compile is not saved.
 
