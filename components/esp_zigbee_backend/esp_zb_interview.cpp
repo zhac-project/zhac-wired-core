@@ -192,6 +192,8 @@ IvSeen iv_seen(uint64_t ieee) {
 // Which unidentified devices a frame queued an interview for (esp_zb_iv_requeue.h), and whether a full queue was
 // said: the Zigbee stack task only (zb_interview_note_traffic).
 IvRequeue s_requeue;
+static_assert(IvRequeue::kNone == static_cast<uint8_t>(InterviewState::NONE) &&
+              IvRequeue::kIdentityPending == static_cast<uint8_t>(InterviewState::IDENTITY_PENDING));
 bool      s_requeue_full_said = false;
 
 constexpr uint32_t kSliceMs = 200;
