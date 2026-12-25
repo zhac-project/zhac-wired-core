@@ -188,9 +188,13 @@ static esp_err_t handle_rules_item(httpd_req_t* req) {
         if (deserializeJson(doc, body, n)) {
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json"); return ESP_FAIL;
         }
-        bool en = doc["enabled"] | false;
+        const JsonVariantConst en = doc["enabled"];   // as WS rule.enable
+        if (!en.isNull() && !en.is<bool>()) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "enabled must be true or false");
+            return ESP_FAIL;
+        }
         EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
-        bool ok = simple_rules_enable(id, en);
+        bool ok = simple_rules_enable(id, en.as<bool>());
         httpd_resp_set_type(req, "application/json");
         return ok
             ? httpd_resp_sendstr(req, "{\"ok\":true}")

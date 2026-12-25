@@ -31,6 +31,8 @@ contents become the release-tag annotation at `just release`.
   `ON door#contact = 1 DO …` were saved and never ran. **Such a rule that is already stored starts to run after the
   update**: look through your rules first.
 - **`device.bind` refuses a target other than the hub.** It used to answer OK and bind the device to the hub.
+- **Switching a rule on or off over the API needs `true` or `false`.** `1` or `"true"` used to switch the rule off and
+  answer OK; now they are refused. A missing `enabled` still means off.
 - **A battery device that slept through its pairing is recognised later.** The hub asks for its model again when it next
   sends something (at most once every 10 minutes); until now it stayed an unknown device until it was paired again.
 

@@ -106,7 +106,8 @@ bool simple_rules_update(uint16_t id, const char* name, const char* dsl) {
     }
     return true;
 }
-bool simple_rules_enable(uint16_t, bool) { return g_change_ok; }
+static int g_enabled = -1;   // what simple_rules_enable was last asked for
+bool simple_rules_enable(uint16_t, bool on) { g_enabled = on; return g_change_ok; }
 bool simple_rules_delete(uint16_t) { return g_change_ok; }
 bool simple_rules_check(const char*, char* err, size_t cap) {
     g_check_calls++;
@@ -665,6 +666,22 @@ static void test_rule_enable_delete() {
         JsonDocument none;
         op(1, 3, none);
         CHECK(one() == R"({"id":3,"ok":false,"err":"missing id"})", "no id");
+    }
+
+    // `| false` made 1 or "true" a switch-off that answered ok. A missing field is still false (documented).
+    reset();
+    for (const char* v : {"1", "0", "\"true\""}) {
+        g_enabled = -1;
+        JsonDocument q = wire(std::string(R"({"args":{"id":3,"enabled":)") + v + "}}");
+        h_rule_enable(1, 4, q);
+        CHECK(one() == R"({"id":4,"ok":false,"err":"enabled must be true or false"})" && g_enabled == -1, "%s", v);
+    }
+    const struct { const char* req; int on; } kTaken[] = {{R"({"args":{"id":3,"enabled":true}})", 1},
+                                                          {R"({"args":{"id":3,"enabled":false}})", 0}, {R"({"args":{"id":3}})", 0}};
+    for (const auto& t : kTaken) {
+        JsonDocument q = wire(t.req);
+        h_rule_enable(1, 5, q);
+        CHECK(one() == R"({"id":5,"ok":true})" && g_enabled == t.on, "%s", t.req);
     }
 }
 

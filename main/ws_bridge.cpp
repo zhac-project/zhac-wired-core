@@ -1716,9 +1716,10 @@ static void cmd_rule_check(int fd, uint32_t id, JsonDocument& doc) {
 static void cmd_rule_enable(int fd, uint32_t id, JsonDocument& doc) {
     EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
     uint16_t rid = doc["args"]["id"] | (uint16_t)0;
-    bool en = doc["args"]["enabled"] | false;
+    const JsonVariantConst en = doc["args"]["enabled"];
     if (!rid) { send_err(fd, id, "missing id"); return; }
-    bool ok = simple_rules_enable(rid, en);
+    if (!en.isNull() && !en.is<bool>()) { send_err(fd, id, "enabled must be true or false"); return; }   // as rule.create
+    bool ok = simple_rules_enable(rid, en.as<bool>());   // absent: false (the documented default)
     reply_ok_or_err(fd, id, ok, dsl_last_error());
 }
 static void cmd_rule_delete(int fd, uint32_t id, JsonDocument& doc) {
