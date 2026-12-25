@@ -277,30 +277,15 @@ static void on_netmap_event(const char* event, const char* data, size_t len) {
     heap_caps_free(env);
 }
 
+static void reply_data(int fd, uint32_t id, JsonVariantConst data);
+
 static void cmd_status(int fd, uint32_t id) {
-    JsonDocument doc;
-    doc["id"] = id;
-    doc["ok"] = true;
-    JsonObject d = doc["data"].to<JsonObject>();
     // Same builder as REST /api/status (full sys_diag set + network, MQTT,
     // auth and `sku`). This used to emit the diagnostics only, so the
     // Settings page showed every toggle off and the MQTT fields blank.
-    api_status_fill(d);
-    // Same size as the REST reply (api_status.cpp). serializeJson truncates
-    // rather than failing, and a truncated reply is invalid JSON that the
-    // page silently drops -- so refuse loudly instead.
-    constexpr size_t CAP = 4096;   // as GET /api/status (api_status.cpp)
-    char* buf = (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
-    if (!buf) { send_err(fd, id, "oom"); return; }
-    size_t n = serializeJson(doc, buf, CAP);
-    if (n == 0 || n >= CAP) {
-        ESP_LOGE(TAG, "status.get overflow: %u B needed", (unsigned)measureJson(doc));
-        heap_caps_free(buf);
-        send_err(fd, id, "status too large");
-        return;
-    }
-    ws_server_reply(fd, buf, n);
-    heap_caps_free(buf);
+    JsonDocument data(psram_json());
+    api_status_fill(data.to<JsonObject>());
+    reply_data(fd, id, data);
 }
 
 // ── settings.set / token.rotate / diagnostics.unhandled ───────────────
@@ -323,8 +308,6 @@ static void cmd_token_rotate(int fd, uint32_t id) {
     size_t n = serializeJson(d, buf, sizeof(buf));
     ws_server_reply(fd, buf, n);
 }
-
-static void reply_data(int fd, uint32_t id, JsonVariantConst data);
 
 static void cmd_diagnostics_unhandled(int fd, uint32_t id) {
     JsonDocument data;
