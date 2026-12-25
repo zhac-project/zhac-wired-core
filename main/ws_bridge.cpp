@@ -357,8 +357,8 @@ static void cmd_group_get(int fd, uint32_t id, JsonDocument& doc) {
 }
 static void cmd_group_update(int fd, uint32_t id, JsonDocument& doc) {
     char args[1024]; size_t an = serializeJson(doc["args"], args, sizeof(args));
-    char rsp[GRP_JSON_MAX]; size_t rn = 0;
-    if (!group_update(args, an, rsp, sizeof(rsp), &rn)) { send_err(fd, id, "no such group"); return; }
+    char rsp[GRP_JSON_MAX]; size_t rn = 0; bool found = false;
+    if (!group_update(args, an, rsp, sizeof(rsp), &rn, &found)) { send_err(fd, id, found ? GRP_NOT_SAVED : "no such group"); return; }
     JsonDocument inner; deserializeJson(inner, rsp, rn);
     reply_data(fd, id, inner);
     ws_push("group.updated", inner);

@@ -16,6 +16,7 @@ bool api_groups_register(httpd_handle_t hd);
 size_t group_list_json(char* out, size_t cap);                              // {"groups":[...]}
 bool   group_create(const char* body, size_t len, char* out, size_t cap, size_t* n);
 bool   group_get(const char* body, size_t len, char* out, size_t cap, size_t* n);     // false = 404
-bool   group_update(const char* body, size_t len, char* out, size_t cap, size_t* n);  // false = 404
+bool   group_update(const char* body, size_t len, char* out, size_t cap, size_t* n, bool* found);   // false: no such group, or `found` but not saved
+constexpr char GRP_NOT_SAVED[] = "not saved: the hub's storage is full or did not answer";
 bool   group_delete_req(const char* body, size_t len);
 size_t group_cmd(const char* body, size_t len, char* out, size_t cap);      // {"ok",..,"sent","failed"}
