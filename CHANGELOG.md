@@ -11,6 +11,26 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026122501] - 2026-12-25
+
+More fixes from the audit of the hub, its page and the device definitions. Both boards.
+Sibling changes: embedded-zhc, zhac-components, www-spa and zhac-docs CHANGELOG.md.
+
+### Summary
+
+- **Look through your rules before the update.** A stored rule with extra spaces or a line break in its trigger was saved
+  and never ran; it starts to run now.
+- **Rules** (zhac-components): all rules on one event or one time run (only the first 16 did), a schedule is not lost while
+  another rule's action takes seconds, and a rule that could never run is refused with the reason.
+- **Home Assistant and MQTT** (zhac-components): every value arrives after a reconnect, commands no longer wait until all
+  devices are announced, a removed device goes away also after an outage, and the devices show as unavailable once MQTT is
+  switched off on the hub.
+- **Devices** (embedded-zhc): Moes ZTS-EU switches can set `power_on_behavior` and `indicate_light` (Re-interview once),
+  SH4-ZB shows its battery, sixteen Tuya products show their name. **Breaking:** actions of the Moes remotes ZT-B-EU2 and
+  EU3 may arrive as `1_single` … `3_hold`, and `running_state` of Zen Zen-01-W is a word.
+- **Page** (www-spa): a saved device option stays as saved, Log's Clear stays cleared, group members show by name, and a
+  script that does not compile is not saved.
+
 ### Added
 
 - **`GET /metrics`: the hub's internal counters as Prometheus text**, while Metrics is on in Settings → Misc (off by
