@@ -44,6 +44,9 @@ contents become the release-tag annotation at `just release`.
 
 - The leftovers of the two-chip hub (`hap_master`, `hap_slave`, `mono_bridge`, the local copy of `zigbee_mgr`), the build
   option for a hub without a radio (`ZHAC_ESP_ZIGBEE`) and helper functions nobody called. The API is unchanged.
+- **`tools/zhac_backup.py decrypt` no longer prints a command that writes a full backup over USB.** Lamps and plugs
+  ignored every command of a hub restored that way, because their message counter was ahead of it. Flash the firmware,
+  then restore the file on the hub's page: Settings > Backup.
 
 ## [v2026122301] - 2026-12-23
 
