@@ -143,3 +143,17 @@ add_custom_command(
 add_executable(power_source_tests test_power_source.cpp ${POWER_SLICE})
 target_include_directories(power_source_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME power_source COMMAND power_source_tests)
+
+# The interview task, the announce and frame paths that fill its queue, cut out of the same file.
+set(IV_TYPES ${CMAKE_CURRENT_BINARY_DIR}/interview_types.inc)
+set(IV_TASK ${CMAKE_CURRENT_BINARY_DIR}/interview_task.inc)
+add_custom_command(
+    OUTPUT ${IV_TYPES} ${IV_TASK}
+    COMMAND sh -c "sed -n -e '/^struct JoinReq {/,/^};/p' -e '/^struct IvSeen {/p' -e '/^std::atomic<bool> s_last_attempt/p' \"$0\" > \"$1\"" ${INTERVIEW_CPP} ${IV_TYPES}
+    COMMAND sh -c "sed -n -e '/^bool wake_if_active(/,/^}/p' -e '/^IvSeen iv_seen(/,/^}/p' -e '/^void task_interview(/,/^}/p' -e '/^void zb_interview_enqueue(/,/^}/p' -e '/^void zb_interview_note_traffic(/,/^}/p' \"$0\" > \"$1\"" ${INTERVIEW_CPP} ${IV_TASK}
+    DEPENDS ${INTERVIEW_CPP}
+    VERBATIM)
+add_executable(interview_task_tests test_interview_task.cpp ${IV_TYPES} ${IV_TASK})
+target_include_directories(interview_task_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZHAC_COMPONENTS}/components/zap_common/include)
+add_test(NAME interview_task COMMAND interview_task_tests)

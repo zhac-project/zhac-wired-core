@@ -170,6 +170,9 @@ SemaphoreHandle_t s_wake_sem = nullptr;
 // remote waited behind every other sleepy device's retries and was asleep
 // again by its turn -- "no manufacturer, no model" after several re-pairs.
 volatile bool s_preempt = false;
+// The attempt that runs is the last one: an announce of its device cannot count on a next attempt to use the new
+// address, so the first one queues a new interview (zb_interview_enqueue takes the flag).
+std::atomic<bool> s_last_attempt{false};
 
 // The device under interview sent something: wake its retry loop. True when it is that device.
 bool wake_if_active(uint64_t ieee) {
@@ -711,6 +714,7 @@ void task_interview(void*) {
         const bool one_more = req.attempts_done == kMaxAttempts - 1 && req.on_frame;   // its ten attempts were through
 
         if (!pool_upsert(req.ieee, req.nwk)) continue;
+        s_last_attempt = false;
         s_active_ieee = req.ieee;
         s_preempt = false;
 
@@ -718,6 +722,10 @@ void task_interview(void*) {
         bool yielded = false;
         for (int attempt = req.attempts_done + 1; attempt <= kMaxAttempts && !ok; attempt++) {
             if (forgotten(req)) break;   // deleted while we waited for it to wake
+            // The flag first, then the address: an announce writes the pool, then asks for the flag, so its address is
+            // read here or it queues a new interview.
+            s_last_attempt = attempt == kMaxAttempts;
+            if (const IvSeen s = iv_seen(req.ieee); s.nwk != 0) req.nwk = s.nwk;
             ok = do_interview(req.ieee, req.nwk);
             if (ok) break;
 
@@ -825,16 +833,18 @@ void zb_interview_adopt(uint64_t ieee, uint16_t nwk) {
 
 void zb_interview_enqueue(uint64_t ieee, uint16_t nwk, bool front) {
     if (!s_join_q || ieee == 0) return;
-    if (s_active_ieee == ieee) {
-        // Already being interviewed. The running attempt re-reads the short
-        // address from the pool between retries, so a rejoin under a new
-        // address is picked up without re-queueing.
+    if (s_active_ieee == ieee && !s_last_attempt.exchange(false)) {
+        // Already being interviewed. Every attempt takes the short address
+        // from the pool, so a rejoin under a new address is picked up without
+        // re-queueing -- unless the last attempt runs. Then this announce
+        // queues a new interview and cuts that attempt short; the rest of a
+        // burst comes back here.
         ESP_LOGD(TAG, "announce for %016llx ignored -- interview in progress",
                  (unsigned long long)ieee);
         return;
     }
     const JoinReq r{ieee, nwk, 0, false, ++s_join_seq};
-    if (s_active_ieee != 0) s_preempt = true;   // someone else is awake now: stop waiting on the sleeper
+    if (s_active_ieee != 0) s_preempt = true;   // someone is awake now: stop waiting on the sleeper (or the old address)
     // front: an announce (and the owner's add-by-address) is a wake window open right now: it goes next, not behind the
     // frame-queued attempts that fill the queue after an import.
     const BaseType_t sent = front ? xQueueSendToFront(s_join_q, &r, 0) : xQueueSend(s_join_q, &r, 0);
@@ -1031,6 +1041,9 @@ void zb_interview_note_traffic(uint64_t ieee) {
     // the running interview short (s_preempt): after an import many such devices talk at once, and each would cap every
     // wait at one slice.
     const IvSeen s = iv_seen(ieee);
+    // One that slept through its interview waits for an idle task: a queued peer makes the running interview yield, and
+    // that may be a new pairing. No stamp taken: a later frame tries again.
+    if (s.iv == IvRequeue::kIdentityPending && (s_active_ieee != 0 || uxQueueMessagesWaiting(s_join_q) > 0)) return;
     const int64_t now = esp_timer_get_time();
     // Back of the queue, and only while it keeps its headroom (IvRequeue::kHeadroom) for announces and Re-interview.
     const int free_slots = static_cast<int>(uxQueueSpacesAvailable(s_join_q));
