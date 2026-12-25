@@ -196,6 +196,13 @@ void sys_diag_fill(JsonObject d, SysDiagCpuSlot slot) {
 }
 
 void sys_diag_push_tick() {
+    // No page open (the remote link does not pass status.tick): no walk over every task's stack. The CPU window moves on,
+    // so the first tick a page gets is about the last ten seconds.
+    if (ws_server_client_count() == 0) {
+        uint8_t c0, c1;
+        sys_metrics_sample_cpu_pct(s_cpu_ctx[SYS_DIAG_CPU_TICK], c0, c1);
+        return;
+    }
     JsonDocument doc;
     JsonObject d = doc.to<JsonObject>();
     sys_diag_fill(d, SYS_DIAG_CPU_TICK);
