@@ -17,6 +17,7 @@
 
 size_t group_list_json(char* out, size_t cap);
 size_t group_cmd(const char* body, size_t len, char* out, size_t cap);
+bool   group_update(const char* body, size_t len, char* out, size_t cap, size_t* n, bool* found);
 
 GrpRecord g_store[GRP_MAX_GROUPS];
 uint16_t  g_count = 0;
@@ -28,6 +29,11 @@ uint16_t grp_load_all(GrpRecord* out, uint16_t max) {
 
 bool grp_find(uint16_t id, GrpRecord& out) {
     for (uint16_t i = 0; i < g_count; i++) if (g_store[i].id == id) { out = g_store[i]; return true; }
+    return false;
+}
+static bool g_save_ok = true;
+bool grp_save(const GrpRecord& r) {
+    for (uint16_t i = 0; g_save_ok && i < g_count; i++) if (g_store[i].id == r.id) { g_store[i] = r; return true; }
     return false;
 }
 // The device layer: remember what each member was sent.
@@ -127,7 +133,25 @@ static bool valid(const char* s, size_t n, size_t want_groups) {
     return !deserializeJson(d, s, n) && d["groups"].as<JsonArray>().size() == want_groups;
 }
 
+// group.update: a group that is not there and a save that flash refused are two answers.
+static void test_update() {
+    char out[GRP_JSON_MAX];
+    size_t n = 0;
+    bool found = true;
+    const auto update = [&](const char* body) { return group_update(body, std::strlen(body), out, sizeof(out), &n, &found); };
+    g_count = 0;
+    g_store[g_count++] = group(3, "hall", 2);
+    expect("update: saved and answered", update("{\"id\":3,\"name\":\"porch\"}") && found && !std::strcmp(g_store[0].name, "porch") &&
+                                             g_store[0].member_count == 2 && std::strstr(out, "porch"));
+    expect("update: no such group", !update("{\"id\":4,\"name\":\"x\"}") && !found);
+    g_save_ok = false;
+    expect("update: there, but not saved", !update("{\"id\":3,\"name\":\"x\"}") && found);
+    g_save_ok = true;
+    g_count = 0;
+}
+
 int main() {
+    test_update();
     static char big[GRP_LIST_JSON_MAX];
     char one[GRP_JSON_MAX];
 

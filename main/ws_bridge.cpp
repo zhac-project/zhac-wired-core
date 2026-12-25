@@ -277,30 +277,15 @@ static void on_netmap_event(const char* event, const char* data, size_t len) {
     heap_caps_free(env);
 }
 
+static void reply_data(int fd, uint32_t id, JsonVariantConst data);
+
 static void cmd_status(int fd, uint32_t id) {
-    JsonDocument doc;
-    doc["id"] = id;
-    doc["ok"] = true;
-    JsonObject d = doc["data"].to<JsonObject>();
     // Same builder as REST /api/status (full sys_diag set + network, MQTT,
     // auth and `sku`). This used to emit the diagnostics only, so the
     // Settings page showed every toggle off and the MQTT fields blank.
-    api_status_fill(d);
-    // Same size as the REST reply (api_status.cpp). serializeJson truncates
-    // rather than failing, and a truncated reply is invalid JSON that the
-    // page silently drops -- so refuse loudly instead.
-    constexpr size_t CAP = 4096;   // as GET /api/status (api_status.cpp)
-    char* buf = (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
-    if (!buf) { send_err(fd, id, "oom"); return; }
-    size_t n = serializeJson(doc, buf, CAP);
-    if (n == 0 || n >= CAP) {
-        ESP_LOGE(TAG, "status.get overflow: %u B needed", (unsigned)measureJson(doc));
-        heap_caps_free(buf);
-        send_err(fd, id, "status too large");
-        return;
-    }
-    ws_server_reply(fd, buf, n);
-    heap_caps_free(buf);
+    JsonDocument data(psram_json());
+    api_status_fill(data.to<JsonObject>());
+    reply_data(fd, id, data);
 }
 
 // ── settings.set / token.rotate / diagnostics.unhandled ───────────────
@@ -323,8 +308,6 @@ static void cmd_token_rotate(int fd, uint32_t id) {
     size_t n = serializeJson(d, buf, sizeof(buf));
     ws_server_reply(fd, buf, n);
 }
-
-static void reply_data(int fd, uint32_t id, JsonVariantConst data);
 
 static void cmd_diagnostics_unhandled(int fd, uint32_t id) {
     JsonDocument data;
@@ -374,8 +357,8 @@ static void cmd_group_get(int fd, uint32_t id, JsonDocument& doc) {
 }
 static void cmd_group_update(int fd, uint32_t id, JsonDocument& doc) {
     char args[1024]; size_t an = serializeJson(doc["args"], args, sizeof(args));
-    char rsp[GRP_JSON_MAX]; size_t rn = 0;
-    if (!group_update(args, an, rsp, sizeof(rsp), &rn)) { send_err(fd, id, "no such group"); return; }
+    char rsp[GRP_JSON_MAX]; size_t rn = 0; bool found = false;
+    if (!group_update(args, an, rsp, sizeof(rsp), &rn, &found)) { send_err(fd, id, found ? GRP_NOT_SAVED : "no such group"); return; }
     JsonDocument inner; deserializeJson(inner, rsp, rn);
     reply_data(fd, id, inner);
     ws_push("group.updated", inner);
@@ -1359,22 +1342,12 @@ static void cmd_device_groups_refresh(int fd, uint32_t id, JsonDocument& doc) {
 // PSRAM buffer: the response scales with every device * every group, well past
 // what belongs on the httpd task's stack.
 static void cmd_groups_all(int fd, uint32_t id) {
-    constexpr size_t CAP = 8192;
-    char* tmp = (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
-    char* buf = (char*)heap_caps_malloc(CAP, MALLOC_CAP_SPIRAM);
-    if (!tmp || !buf) { heap_caps_free(tmp); heap_caps_free(buf); send_err(fd, id, "oom"); return; }
-    const size_t tn = dgm_all_json_live(tmp, CAP);
-    JsonDocument inner;
-    // n == 0 means the serializer overflowed or the store is unreadable; send a
-    // well-formed empty result rather than a truncated body the SPA cannot parse.
-    if (tn == 0 || deserializeJson(inner, tmp, tn)) {
-        inner.clear();
-        inner["groups"].to<JsonArray>();
-    }
-    JsonDocument env; env["id"] = id; env["ok"] = true; env["data"] = inner;
-    const size_t n = serializeJson(env, buf, CAP);
-    ws_server_reply(fd, buf, n);
-    heap_caps_free(tmp); heap_caps_free(buf);
+    char* tmp = (char*)heap_caps_malloc(DGM_ALL_JSON_MAX, MALLOC_CAP_SPIRAM);
+    const size_t tn = tmp ? dgm_all_json_live(tmp, DGM_ALL_JSON_MAX) : 0;
+    JsonDocument inner(psram_json());
+    if (!tn || deserializeJson(inner, tmp, tn)) { heap_caps_free(tmp); send_err(fd, id, "group list unavailable"); return; }
+    heap_caps_free(tmp);
+    reply_data(fd, id, inner);
 }
 
 // ── uplink.get ────────────────────────────────────────────────────────
@@ -1716,9 +1689,10 @@ static void cmd_rule_check(int fd, uint32_t id, JsonDocument& doc) {
 static void cmd_rule_enable(int fd, uint32_t id, JsonDocument& doc) {
     EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
     uint16_t rid = doc["args"]["id"] | (uint16_t)0;
-    bool en = doc["args"]["enabled"] | false;
+    const JsonVariantConst en = doc["args"]["enabled"];
     if (!rid) { send_err(fd, id, "missing id"); return; }
-    bool ok = simple_rules_enable(rid, en);
+    if (!en.isNull() && !en.is<bool>()) { send_err(fd, id, "enabled must be true or false"); return; }   // as rule.create
+    bool ok = simple_rules_enable(rid, en.as<bool>());   // absent: false (the documented default)
     reply_ok_or_err(fd, id, ok, dsl_last_error());
 }
 static void cmd_rule_delete(int fd, uint32_t id, JsonDocument& doc) {

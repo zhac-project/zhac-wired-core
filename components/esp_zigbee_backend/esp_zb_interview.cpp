@@ -78,7 +78,7 @@ struct JoinReq {
     uint64_t ieee;
     uint16_t nwk;
     uint8_t  attempts_done;   // > 0 when re-queued after yielding to a peer
-    bool     on_frame;        // queued by a frame (zb_interview_note_traffic): void once the device left NONE
+    bool     on_frame;        // queued by a frame (zb_interview_note_traffic): void once the device is identified
     uint32_t seq;             // queue counter when first queued (esp_zb_forget_log.h)
 };
 
@@ -170,6 +170,9 @@ SemaphoreHandle_t s_wake_sem = nullptr;
 // remote waited behind every other sleepy device's retries and was asleep
 // again by its turn -- "no manufacturer, no model" after several re-pairs.
 volatile bool s_preempt = false;
+// The attempt that runs is the last one: an announce of its device cannot count on a next attempt to use the new
+// address, so the first one queues a new interview (zb_interview_enqueue takes the flag).
+std::atomic<bool> s_last_attempt{false};
 
 // The device under interview sent something: wake its retry loop. True when it is that device.
 bool wake_if_active(uint64_t ieee) {
@@ -189,9 +192,11 @@ IvSeen iv_seen(uint64_t ieee) {
     return s;
 }
 
-// Which never-interviewed devices a frame queued an interview for (esp_zb_iv_requeue.h), and whether a full queue was
+// Which unidentified devices a frame queued an interview for (esp_zb_iv_requeue.h), and whether a full queue was
 // said: the Zigbee stack task only (zb_interview_note_traffic).
 IvRequeue s_requeue;
+static_assert(IvRequeue::kNone == static_cast<uint8_t>(InterviewState::NONE) &&
+              IvRequeue::kIdentityPending == static_cast<uint8_t>(InterviewState::IDENTITY_PENDING));
 bool      s_requeue_full_said = false;
 
 constexpr uint32_t kSliceMs = 200;
@@ -414,7 +419,7 @@ uint8_t parse_power_source(const uint8_t* d, uint8_t len) {
             case 0x23: case 0x2B: vlen = 4; break;
             case 0x42:                       // char string: length-prefixed
                 if (p >= len) return 0;
-                vlen = static_cast<uint8_t>(1 + d[p]);
+                vlen = d[p] == 0xFF ? 1 : static_cast<uint8_t>(1 + d[p]);   // 0xFF: no value, nothing follows
                 break;
             default: return 0;               // unknown width -> cannot walk on
         }
@@ -698,15 +703,18 @@ void task_interview(void*) {
             ESP_LOGI(TAG, "%016llx was deleted -- queued interview dropped", (unsigned long long)req.ieee);
             continue;
         }
-        // A frame's request: void once another one (an adoption, an announce, the button) interviewed the device, or it
+        // A frame's request: void once another one (an adoption, an announce, the button) identified the device, or it
         // went; else at the address the pool has now (it may have waited minutes, and pool_upsert writes this one).
         if (req.on_frame) {
             const IvSeen s = iv_seen(req.ieee);
-            if (s.iv != static_cast<uint8_t>(InterviewState::NONE) || s.nwk == 0) continue;
+            if (!IvRequeue::unidentified(s.iv) || s.nwk == 0) continue;
             req.nwk = s.nwk;
+            req.attempts_done = IvRequeue::attempts_done(s.iv, kMaxAttempts);
         }
+        const bool one_more = req.attempts_done == kMaxAttempts - 1 && req.on_frame;   // its ten attempts were through
 
         if (!pool_upsert(req.ieee, req.nwk)) continue;
+        s_last_attempt = false;
         s_active_ieee = req.ieee;
         s_preempt = false;
 
@@ -714,6 +722,10 @@ void task_interview(void*) {
         bool yielded = false;
         for (int attempt = req.attempts_done + 1; attempt <= kMaxAttempts && !ok; attempt++) {
             if (forgotten(req)) break;   // deleted while we waited for it to wake
+            // The flag first, then the address: an announce writes the pool, then asks for the flag, so its address is
+            // read here or it queues a new interview.
+            s_last_attempt = attempt == kMaxAttempts;
+            if (const IvSeen s = iv_seen(req.ieee); s.nwk != 0) req.nwk = s.nwk;
             ok = do_interview(req.ieee, req.nwk);
             if (ok) break;
 
@@ -754,7 +766,7 @@ void task_interview(void*) {
                 }
             }
         }
-        if (yielded) {
+        if (yielded || (one_more && !ok)) {   // still unidentified: already announced as such after its ten attempts
             s_active_ieee = 0;
             continue;
         }
@@ -821,16 +833,18 @@ void zb_interview_adopt(uint64_t ieee, uint16_t nwk) {
 
 void zb_interview_enqueue(uint64_t ieee, uint16_t nwk, bool front) {
     if (!s_join_q || ieee == 0) return;
-    if (s_active_ieee == ieee) {
-        // Already being interviewed. The running attempt re-reads the short
-        // address from the pool between retries, so a rejoin under a new
-        // address is picked up without re-queueing.
+    if (s_active_ieee == ieee && !s_last_attempt.exchange(false)) {
+        // Already being interviewed. Every attempt takes the short address
+        // from the pool, so a rejoin under a new address is picked up without
+        // re-queueing -- unless the last attempt runs. Then this announce
+        // queues a new interview and cuts that attempt short; the rest of a
+        // burst comes back here.
         ESP_LOGD(TAG, "announce for %016llx ignored -- interview in progress",
                  (unsigned long long)ieee);
         return;
     }
     const JoinReq r{ieee, nwk, 0, false, ++s_join_seq};
-    if (s_active_ieee != 0) s_preempt = true;   // someone else is awake now: stop waiting on the sleeper
+    if (s_active_ieee != 0) s_preempt = true;   // someone is awake now: stop waiting on the sleeper (or the old address)
     // front: an announce (and the owner's add-by-address) is a wake window open right now: it goes next, not behind the
     // frame-queued attempts that fill the queue after an import.
     const BaseType_t sent = front ? xQueueSendToFront(s_join_q, &r, 0) : xQueueSend(s_join_q, &r, 0);
@@ -1022,10 +1036,14 @@ bool zb_interview_trigger(uint64_t ieee) {
 
 void zb_interview_note_traffic(uint64_t ieee) {
     if (wake_if_active(ieee) || ieee == 0 || !s_join_q) return;
-    // Never interviewed (an imported record without endpoints or identity, R2): joined devices do not announce again,
-    // so this frame is the sign it is there and awake. Unlike an announce it does not cut the running interview short
-    // (s_preempt): after an import many such devices talk at once, and each would cap every wait at one slice.
+    // Never interviewed (an imported record without endpoints or identity, R2), or it slept through its interview: joined
+    // devices do not announce again, so this frame is the sign it is there and awake. Unlike an announce it does not cut
+    // the running interview short (s_preempt): after an import many such devices talk at once, and each would cap every
+    // wait at one slice.
     const IvSeen s = iv_seen(ieee);
+    // One that slept through its interview waits for an idle task: a queued peer makes the running interview yield, and
+    // that may be a new pairing. No stamp taken: a later frame tries again.
+    if (s.iv == IvRequeue::kIdentityPending && (s_active_ieee != 0 || uxQueueMessagesWaiting(s_join_q) > 0)) return;
     const int64_t now = esp_timer_get_time();
     // Back of the queue, and only while it keeps its headroom (IvRequeue::kHeadroom) for announces and Re-interview.
     const int free_slots = static_cast<int>(uxQueueSpacesAvailable(s_join_q));
@@ -1033,13 +1051,13 @@ void zb_interview_note_traffic(uint64_t ieee) {
     const JoinReq r{ieee, s.nwk, 0, true, ++s_join_seq};
     if (xQueueSend(s_join_q, &r, 0) != pdTRUE) {
         if (!s_requeue_full_said)
-            ESP_LOGW(TAG, "join queue full -- %016llx (never interviewed) is queued at a later frame", (unsigned long long)ieee);
+            ESP_LOGW(TAG, "join queue full -- %016llx (not identified yet) is queued at a later frame", (unsigned long long)ieee);
         s_requeue_full_said = true;
         return;
     }
     s_requeue_full_said = false;
     s_requeue.queued(ieee, now);
-    ESP_LOGI(TAG, "%016llx at nwk 0x%04x was never interviewed -- interview queued at its frame", (unsigned long long)ieee, s.nwk);
+    ESP_LOGI(TAG, "%016llx at nwk 0x%04x is not identified yet -- interview queued at its frame", (unsigned long long)ieee, s.nwk);
 }
 
 bool zb_interview_feed_zcl(uint16_t nwk, uint16_t cluster_id, uint8_t src_ep,

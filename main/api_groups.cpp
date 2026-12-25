@@ -19,6 +19,7 @@
 #include "device_cmd_json.h"
 #include "device_shadow.h"   // device_shadow_get_transition_ds
 #include "dgm_store.h"
+#include "edit_lock.h"
 #include "esp_zigbee_backend.h"   // esp_zb_groupcast_onoff, esp_zb_is_sleepy
 #include "groups_store.h"
 #include "json_buf.h"
@@ -99,11 +100,14 @@ bool group_get(const char* body, size_t len, char* out, size_t cap, size_t* n) {
     return w > 0;
 }
 
-bool group_update(const char* body, size_t len, char* out, size_t cap, size_t* n) {
+bool group_update(const char* body, size_t len, char* out, size_t cap, size_t* n, bool* found) {
+    *found = false;
     JsonDocument doc;
     if (len == 0 || deserializeJson(doc, body, len)) return false;
+    EditLock lock(g_edit_mutex);   // read, change and write as one step: the page and the remote link run on two tasks
     GrpRecord r{};
     if (!grp_find(doc["id"] | (uint16_t)0, r)) return false;
+    *found = true;
     if (!doc["name"].isNull())    strncpy(r.name, doc["name"] | "", sizeof(r.name) - 1);
     if (!doc["members"].isNull()) parse_members(body, len, r);
     if (!grp_save(r)) return false;
@@ -115,6 +119,7 @@ bool group_update(const char* body, size_t len, char* out, size_t cap, size_t* n
 bool group_delete_req(const char* body, size_t len) {
     JsonDocument doc;
     if (len == 0 || deserializeJson(doc, body, len)) return false;
+    EditLock lock(g_edit_mutex);   // not between an update's read and its write, which would bring the group back
     return grp_delete(doc["id"] | (uint16_t)0);
 }
 
@@ -271,8 +276,10 @@ static esp_err_t h_group_update(httpd_req_t* req) {
     if (n <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body"); return ESP_FAIL; }
     char rsp[GRP_JSON_MAX]; size_t rn = 0;
     httpd_resp_set_type(req, "application/json");
-    if (!group_update(buf, n, rsp, sizeof(rsp), &rn)) {
-        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no such group");
+    bool found = false;
+    if (!group_update(buf, n, rsp, sizeof(rsp), &rn, &found)) {
+        if (found) httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, GRP_NOT_SAVED);
+        else       httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no such group");
         return ESP_FAIL;
     }
     return httpd_resp_send(req, rsp, rn);
