@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// A frame from a device the hub never identified (interview NONE: an imported record, R2) queues its interview, at
-// most once per device per 10 minutes, in bounded memory, and only while the join queue keeps more than 4 slots free for
+// A frame from a device the hub never identified (interview NONE: an imported record, R2; IDENTITY_PENDING: it slept
+// through its interview) queues its interview, at most once per device per 10 minutes, in bounded memory, and only while the join queue keeps more than 4 slots free for
 // announces, adoptions and Re-interview (esp_zb_iv_requeue.h).
 #include "../../esp_zb_iv_requeue.h"
 
@@ -22,14 +22,15 @@ int main() {
     const int kFree = 16;   // an empty join queue
     IvRequeue q;
     expect("a never-interviewed device's frame: queue its interview", q.due(a, 0, t, kFree));
-    bool others = true;
-    for (uint8_t iv = 1; iv <= 4; iv++) others = others && !q.due(a, iv, t, kFree);
-    expect("any other interview state (topology, pending, ready, failed): no", others);
+    expect("a device that slept through its interview (identity pending): its frame queues one too", q.due(a, 2, t, kFree));
+    expect("any other interview state (topology, ready, failed, not in the pool): no",
+           !q.due(a, 1, t, kFree) && !q.due(a, 3, t, kFree) && !q.due(a, 4, t, kFree) && !q.due(a, 0xFF, t, kFree));
     expect("no address: no", !q.due(0, 0, t, kFree));
     expect("a queue send that failed records nothing: the next frame tries again", q.due(a, 0, t + 1, kFree));
 
     q.queued(a, t);
     expect("queued: not again at its next frame", !q.due(a, 0, t + 1, kFree));
+    expect("  nor after that attempt failed (identity pending now)", !q.due(a, 2, t + kMin, kFree));
     expect("  nor just before 10 minutes", !q.due(a, 0, t + 10 * kMin - 1, kFree));
     expect("  again from 10 minutes on", q.due(a, 0, t + 10 * kMin, kFree));
     expect("another device is not held back by it", q.due(b, 0, t + 1, kFree));
@@ -45,6 +46,11 @@ int main() {
     expect("  and it recorded nothing: with 6 free a moment later it queues", h.due(a, 0, t + 1, 6));
     h.queued(a, t + 1);
     expect("  queued then: held for 10 minutes whatever the free count", !h.due(a, 0, t + 2, 16));
+
+    // How long the task tries: a device that slept through its ten attempts gets one per frame, so one that never answers
+    // cannot keep the task busy.
+    expect("never interviewed: all attempts", IvRequeue::attempts_done(0, 10) == 0);
+    expect("identity pending: the last one only", IvRequeue::attempts_done(2, 10) == 9);
 
     // Bounded: kSlots stamps. A newer device takes the oldest stamp's slot.
     IvRequeue r;
