@@ -38,6 +38,7 @@ contents become the release-tag annotation at `just release`.
 - **The Groups page shows every group of a large home.** It came up empty from about 220 memberships on.
 - **A group change that flash refused says so** ("not saved: the hub's storage is full or did not answer"; REST answers
   500), not "no such group". Two people who edit one group at the same time no longer undo each other's change.
+- **"Refresh from device" on a group no longer stops the radio** for up to 4 seconds when the radio's buffers are full.
 
 ### Removed
 

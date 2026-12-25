@@ -129,7 +129,7 @@ bool zigbee_zcl_get_group_membership(uint16_t nwk_addr, uint8_t ep,
     uint8_t f[32];
     const size_t n = zhc_zcl::cluster_command(f, sizeof(f), tsn, kCmdGetMember,
                                               payload, sizeof(payload), /*flags=*/0);
-    bool sent = false;
+    bool armed = false;
     if (n) {
         // Arm under the stack lock: answers are fed on the stack task with it
         // held, so none can land between draining and arming.
@@ -140,10 +140,12 @@ bool zigbee_zcl_get_group_membership(uint16_t nwk_addr, uint8_t ep,
             s_member_ep  = dst_ep;
             s_member_tsn = tsn;
             s_member_nwk = nwk_addr;
-            sent = esp_zb_af_send(nwk_addr, dst_ep, kGroupsCluster, f, n);
-            if (!sent) s_member_nwk = 0;
+            armed = true;
         }
     }
+    // Sent outside the lock: esp_zb_af_send may sleep while the stack's buffers drain, and the stack task needs the
+    // lock to drain them.
+    const bool sent = armed && esp_zb_af_send(nwk_addr, dst_ep, kGroupsCluster, f, n);
     const bool got = sent && xSemaphoreTake(sem, pdMS_TO_TICKS(kMemberTimeoutMs)) == pdTRUE;
     { zb_lock::Guard g; s_member_nwk = 0; }   // a late answer is nobody's
 

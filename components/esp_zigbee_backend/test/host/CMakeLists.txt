@@ -118,3 +118,16 @@ add_custom_command(
 add_executable(coord_endpoints_tests test_coord_endpoints.cpp ${COORD_SLICE})
 target_include_directories(coord_endpoints_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME coord_endpoints COMMAND coord_endpoints_tests)
+
+# The group membership query, cut out of esp_zb_groups.cpp and run against stubs of the stack's lock and send.
+set(GROUPS_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../../esp_zb_groups.cpp)
+set(GROUP_SLICE ${CMAKE_CURRENT_BINARY_DIR}/group_query.inc)
+add_custom_command(
+    OUTPUT ${GROUP_SLICE}
+    COMMAND sh -c "sed -n -e '/^namespace {/,/^}  \\/\\/ namespace/p' -e '/^bool zigbee_zcl_get_group_membership(/,/^}/p' -e '/^bool zb_groups_feed_zcl(/,/^}/p' \"$0\" > \"$1\"" ${GROUPS_CPP} ${GROUP_SLICE}
+    DEPENDS ${GROUPS_CPP}
+    VERBATIM)
+add_executable(group_query_tests test_group_query.cpp ${GROUP_SLICE})
+target_include_directories(group_query_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_options(group_query_tests PRIVATE -Wno-unused-const-variable)
+add_test(NAME group_query COMMAND group_query_tests)
