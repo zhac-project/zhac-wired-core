@@ -144,17 +144,19 @@ static esp_err_t handle_scripts_item(httpd_req_t* req) {
     // Save. The SPA and net-core use POST /api/scripts/<name> (body = source);
     // this port only took PUT and answered a bare POST with 405 "unsupported".
     if (req->method == HTTP_PUT || (req->method == HTTP_POST && !is_run && !is_check)) {
-        const bool existed = lua_script_cache_exists(name);
         char* src = read_body(req);
         if (!src) return ESP_FAIL;
-        EditLock lock(g_edit_mutex);   // as every script save (edit_lock.h)
-        const bool ok = lua_script_cache_write(name, src);
-        // size and fp of what is stored: the store keeps the text up to its first NUL
-        if (ok) ws_push_script_saved(name, src, std::strlen(src), existed);
+        EditLock lock(g_edit_mutex);   // script_save's (ws_bridge.h)
+        char err[160];
+        bool existed = false;
+        const size_t len = std::strlen(src);   // the store keeps the text up to its first NUL
+        const char* why = script_save(name, src, len, false, err, &existed);
+        if (!why) ws_push_script_saved(name, src, len, existed);
         heap_caps_free(src);
         httpd_resp_set_type(req, "application/json");
-        if (ok) return httpd_resp_sendstr(req, "{\"ok\":true}");
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "write failed");
+        if (!why) return httpd_resp_sendstr(req, "{\"ok\":true}");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            std::strcmp(why, "too_many") == 0 ? "the hub keeps at most 16 scripts" : "write failed");
         return ESP_FAIL;
     }
 

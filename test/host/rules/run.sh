@@ -10,7 +10,7 @@
 #                              no_budget no_base no_clamp no_lock list_cut
 #   WS_SRC=<file> sh run.sh    the same checks against another ws_bridge.cpp (a RED run: `git show <rev>:main/ws_bridge.cpp`)
 # The code under test is cut verbatim out of main/ws_bridge.cpp by sed (send_err, sha256_hex, reply_ok_or_err,
-# kRuleRowCap, rule_row_json, cmd_rule_list/create/update/check/enable/delete, on_rule_changed); JsonWriter, kRemotePageBudget,
+# kRuleRowCap, rule_row_json, cmd_rule_list/create/update/check/enable/delete, rule_create/update/enable/delete, on_rule_changed); JsonWriter, kRemotePageBudget,
 # utf8_seq.h, ArduinoJson, event_bus.h and RuleSlot are the real headers. Only the neighbours are stubs (stubs.h,
 # harness.cpp): allocator, reply sink, pushes, rule_store, simple_rules, PSA (OpenSSL underneath). Expected
 # fingerprints come from sha256sum. Needs the sibling checkouts (zhac-components) next to this repo,
@@ -35,10 +35,10 @@ test "$(wc -l < "$W/rule_slot.inc")" -gt 10
 # the real rule ops, one function at a time (single-line signatures, closing brace in column 0)
 WSB=${WS_SRC:-$R/ws_bridge.cpp}
 grep '^static constexpr size_t kRuleRowCap = ' "$WSB" > "$W/ws_slice.inc" || true   # older files keep it inside cmd_rule_list
-for f in send_err sha256_hex reply_ok_or_err rule_row_json cmd_rule_list cmd_rule_create cmd_rule_update cmd_rule_check \
+for f in send_err sha256_hex reply_ok_or_err rule_row_json cmd_rule_list rule_create rule_update rule_enable rule_delete cmd_rule_create cmd_rule_update cmd_rule_check \
          cmd_rule_enable cmd_rule_delete on_rule_changed; do
-    sed -n "/^static [a-z_0-9]* $f(.*{\$/,/^}/p" "$WSB" > "$W/$f.part"
-    test "$(wc -l < "$W/$f.part")" -gt 4          # the slice found the whole function
+    sed -n "/^\(static [a-z_0-9]*\|const char\*\) $f(.*{\$/,/^}/p" "$WSB" > "$W/$f.part"
+    test "$(wc -l < "$W/$f.part")" -gt 3          # the slice found the whole function
     test "$(grep -c '^}' "$W/$f.part")" -eq 1     # and only that function
     cat "$W/$f.part" >> "$W/ws_slice.inc"
     echo >> "$W/ws_slice.inc"
