@@ -19,6 +19,11 @@ void ota_update_init();
 bool ota_update_boot_guard();
 bool ota_update_safe_mode();
 
+// No other image can come back by itself any more: this one has run a day (boot_guard_rule.h), or there is none to go
+// back to. What an older firmware could not read may change its place from then on (the rules' move to zhac_data).
+// Valid after ota_update_boot_guard().
+bool ota_update_image_settled();
+
 // "pending" while a fresh image is being checked, "verified" once it is kept
 // (or was never on trial), "rolling_back" for the seconds before the reboot.
 const char* ota_update_state();

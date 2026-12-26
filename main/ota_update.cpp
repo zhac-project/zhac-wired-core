@@ -492,6 +492,7 @@ void image_hour_tick(void*) {
         nvs_commit(h) == ESP_OK)
         s_image_hours = next;
     nvs_close(h);
+    if (s_image_hours == boot_guard::kProvenHours && zap_store_is_ready() && zap_store_move_final()) rule_store_move();
 }
 
 bool crash_reset(esp_reset_reason_t r) {
@@ -545,6 +546,10 @@ bool ota_update_boot_guard() {
 }
 
 bool ota_update_safe_mode() { return s_safe_mode; }
+
+bool ota_update_image_settled() {
+    return s_image_hours >= boot_guard::kProvenHours || !esp_ota_check_rollback_is_possible();
+}
 
 static void start_health_timer() {
     esp_timer_create_args_t a{};

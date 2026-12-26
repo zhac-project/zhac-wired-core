@@ -11,6 +11,13 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Rules no longer share the small settings area.** They move from `nvs` (64 KB) to `zhac_data` (1 MB), where the device
+  list lives, so a home with many rules keeps room for device options and other settings. It happens by itself when the
+  new version has run for a day, or at the first start of a hub that has no other version to go back to. **An older
+  version installed by hand after that shows no rules**; they are still there and come back with the next update.
+
 ## [v2026122501] - 2026-12-25
 
 More fixes from the audit of the hub, its page and the device definitions. Both boards.
