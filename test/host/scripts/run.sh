@@ -111,12 +111,12 @@ case "${MUTANT:-}" in
     mtime_always)    mutate $S 's/mtime >= 1600000000u/mtime >= 0u/g' ;;
     reload_wait)     mutate $S 's/lua_engine_reload(5000,/lua_engine_reload(50,/' ;;
     drop_any)        mutate $S 's/^    remote_xfer_use(xfer, now_ms(), true, \[\](const char\*, size_t, void\*) {}, nullptr);$/    remote_xfer_reset(); (void)xfer;/' ;;
-    no_check)        mutate $S 's/if (!lua_engine_check_syntax(name, text, err, sizeof(err), &line)) {/if (false) {/' ;;
+    no_check)        mutate $S 's/if (compile \&\& !lua_engine_check_syntax(name, text, err, sizeof(err), &line)) {/if (false) {/' ;;
     no_name_check)   mutate $S 's/if (!remote_script_name_ok(name)) { send_err(fd, id, "bad_name"); return; }/if (false) {}/' ;;
-    no_too_many)     mutate $S 's/>= LUA_SCRIPT_MAX) { send_err(fd, id, "too_many"); return false; }/>= 1000) { send_err(fd, id, "too_many"); return false; }/' ;;
+    no_too_many)     mutate $S 's/>= LUA_SCRIPT_MAX) return "too_many";/>= 1000) return "too_many";/' ;;
     rest_no_413)     mutate api_scripts_real.cpp 's/if (req->content_len > kScriptCap) {/if (false) {/' ;;
     rest_cap)        mutate api_scripts_real.cpp 's/static constexpr size_t kScriptCap = LUA_SCRIPT_SRC_MAX;/static constexpr size_t kScriptCap = LUA_SCRIPT_SRC_MAX - 1;/' ;;
-    rest_total)      mutate api_scripts_real.cpp 's/ws_push_script_saved(name, src, std::strlen(src), existed)/ws_push_script_saved(name, src, std::strlen(src) - 1, existed)/' ;;                # the event's size / fp are not those of the stored text
+    rest_total)      mutate api_scripts_real.cpp 's/ws_push_script_saved(name, src, len, existed)/ws_push_script_saved(name, src, len - 1, existed)/' ;;                # the event's size / fp are not those of the stored text
     rest_break)      mutate api_scripts_real.cpp 's/if (got <= 0) {/if (got <= 0) break; if (false) {/' ;;                # a failed receive ends the body (the old loop)
     rest_zero_ok)    mutate api_scripts_real.cpp 's/if (got <= 0) {/if (got == 0) break; if (got < 0) {/' ;;            # a client that closed mid-upload is taken as the end
     rest_408_as_400) mutate api_scripts_real.cpp 's/if (got == HTTPD_SOCK_ERR_TIMEOUT)/if (false)/' ;;

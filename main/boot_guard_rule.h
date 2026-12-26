@@ -32,4 +32,10 @@ constexpr uint8_t image_hours(uint32_t stored_id, uint8_t stored_hours, uint32_t
 
 constexpr uint8_t next_hour(uint8_t h) { return h < kProvenHours ? h + 1 : h; }
 
+// No other image can come back by itself any more. An update on trial can always be undone, whatever its hours: they may
+// be from before another version was installed by hand and this one put back.
+constexpr bool settled(uint8_t hours, bool on_trial, bool other_slot_bootable) {
+    return !on_trial && (hours >= kProvenHours || !other_slot_bootable);
+}
+
 }  // namespace boot_guard

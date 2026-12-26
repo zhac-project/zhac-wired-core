@@ -1030,6 +1030,13 @@ static void test_rest() {
     CHECK(r.status == 500 && !g_fs.count("bad%20name"), "a name the store refuses: write failed (status %d)", r.status);
     r = rest_call(M_PUT, "/api/scripts/", "x");
     CHECK(r.status == 400, "no name: 400");
+    r = rest_call(M_PUT, "/api/scripts/draft", "if (");
+    CHECK(r.status == 200 && stored("draft") == "if (", "a text that does not compile is stored: a backup is restored as it is");
+    while (g_fs.size() < 16) put(("fill" + std::to_string(g_fs.size())).c_str(), "x = 1");
+    r = rest_call(M_PUT, "/api/scripts/onemore", "x = 1");
+    CHECK(r.status == 500 && r.body == "the hub keeps at most 16 scripts" && !g_fs.count("onemore"), "a 17th script: %d '%s'", r.status, r.body.c_str());
+    r = rest_call(M_PUT, "/api/scripts/draft", "x = 2");
+    CHECK(r.status == 200 && stored("draft") == "x = 2", "... and one of the 16 can still be changed");
 }
 
 // ---- REST: a body that does not arrive in full -------------------------------------------------------------------

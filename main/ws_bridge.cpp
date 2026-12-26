@@ -1628,47 +1628,73 @@ static void cmd_rule_list(int fd, uint32_t id, JsonDocument& doc) {
     heap_caps_free(slots); heap_caps_free(row); heap_caps_free(buf);
 }
 
+const char* rule_create(JsonVariantConst a, uint16_t* id, bool* enabled) {
+    const char* dsl = a["dsl"] | (const char*)nullptr;
+    if (!dsl || !dsl[0]) return "missing dsl";
+    const JsonVariantConst en = a["enabled"];
+    if (!en.isNull() && !en.is<bool>()) return "enabled must be true or false";
+    *enabled = en.isNull() || en.as<bool>();
+    return simple_rules_add(a["name"] | "", dsl, id, *enabled) ? nullptr : dsl_last_error();
+}
+
+const char* rule_update(uint16_t id, JsonVariantConst a) {
+    const char* dsl = a["dsl"] | (const char*)nullptr;
+    if (!id || !dsl) return "missing id/dsl";
+    if (const char* base = a["base"] | (const char*)nullptr) {
+        auto* cur = new (std::nothrow) RuleSlot{};
+        char fp[65] = "";
+        const bool have = cur && rule_store_load(id, cur);
+        const size_t n = !have ? 0 : cur->src_len <= sizeof(cur->src) ? cur->src_len : sizeof(cur->src);
+        // The text being sent is there already when flash refused the save before this one: no conflict.
+        const bool same = have && ((n == std::strlen(dsl) && std::memcmp(cur->src, dsl, n) == 0) ||
+                                   (sha256_hex(cur->src, n, fp) && std::strcmp(fp, base) == 0));
+        delete cur;
+        if (!same) return "changed";
+    }
+    return simple_rules_update(id, a["name"] | "", dsl) ? nullptr : dsl_last_error();
+}
+
+const char* rule_enable(uint16_t id, JsonVariantConst a) {
+    const JsonVariantConst en = a["enabled"];
+    if (!id) return "missing id";
+    if (!en.isNull() && !en.is<bool>()) return "enabled must be true or false";
+    return simple_rules_enable(id, en.as<bool>()) ? nullptr : dsl_last_error();
+}
+
+const char* rule_delete(uint16_t id) {
+    if (!id) return "missing id";
+    return simple_rules_delete(id) ? nullptr : dsl_last_error();
+}
+
 // rule.create {name, dsl, enabled?} -> data {"id": <new id>, "enabled": <bool>} (spec §3.3; it used to
 // answer without the id, so the cloud had to list the rules again to find it). `enabled` false creates
 // the rule Off in one step, and the echo tells the cloud this hub knows the argument (review R-08).
 static void cmd_rule_create(int fd, uint32_t id, JsonDocument& doc) {
     EditLock lock(g_edit_mutex);   // compare and write as one step (edit_lock.h)
-    const char* name = doc["args"]["name"] | "";
-    const char* dsl  = doc["args"]["dsl"]  | (const char*)nullptr;
-    if (!dsl || !dsl[0]) { send_err(fd, id, "missing dsl"); return; }
-    // Absent or null: On. Anything but a boolean is refused (`| true` made 0 or "false" a live rule).
-    const JsonVariantConst en = doc["args"]["enabled"];
-    if (!en.isNull() && !en.is<bool>()) { send_err(fd, id, "enabled must be true or false"); return; }
-    const bool on = en.isNull() || en.as<bool>();
     uint16_t nid = 0;
-    if (!simple_rules_add(name, dsl, &nid, on)) { send_err(fd, id, dsl_last_error()); return; }
+    bool on = false;
+    if (const char* why = rule_create(doc["args"], &nid, &on)) { send_err(fd, id, why); return; }
     char buf[96];   // the "rule.added" push comes from RULE_CHANGED
     const int n = snprintf(buf, sizeof(buf), "{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"id\":%u,\"enabled\":%s}}",
                            id, (unsigned)nid, on ? "true" : "false");
     ws_server_reply(fd, buf, (size_t)n);
 }
 
-// rule.update {id, name, dsl, base?}. With `base` (spec §4.5, no silent overwrite): the stored text's
-// fingerprint must still be the one the editor opened, else `changed` and nothing is written.
+// rule.update {id, name, dsl, base?} (spec §4.5, no silent overwrite), rule.enable {id, enabled}, rule.delete {id}.
 static void cmd_rule_update(int fd, uint32_t id, JsonDocument& doc) {
-    EditLock lock(g_edit_mutex);   // compare and write as one step (edit_lock.h)
-    uint16_t rid = doc["args"]["id"] | (uint16_t)0;
-    const char* name = doc["args"]["name"] | "";
-    const char* dsl  = doc["args"]["dsl"]  | (const char*)nullptr;
-    if (!rid || !dsl) { send_err(fd, id, "missing id/dsl"); return; }
-    if (const char* base = doc["args"]["base"] | (const char*)nullptr) {
-        auto* cur = new (std::nothrow) RuleSlot{};
-        char fp[65] = "";
-        const bool have = cur && rule_store_load(rid, cur);
-        const size_t n = !have ? 0 : cur->src_len <= sizeof(cur->src) ? cur->src_len : sizeof(cur->src);
-        // The text being sent is there already when flash refused the save before this one: no conflict.
-        const bool same = have && ((n == std::strlen(dsl) && std::memcmp(cur->src, dsl, n) == 0) ||
-                                   (sha256_hex(cur->src, n, fp) && std::strcmp(fp, base) == 0));
-        delete cur;
-        if (!same) { send_err(fd, id, "changed"); return; }
-    }
-    if (!simple_rules_update(rid, name, dsl)) { send_err(fd, id, dsl_last_error()); return; }
-    reply_ok_or_err(fd, id, true, nullptr);
+    EditLock lock(g_edit_mutex);
+    const char* why = rule_update(doc["args"]["id"] | (uint16_t)0, doc["args"]);
+    reply_ok_or_err(fd, id, !why, why);
+}
+static void cmd_rule_enable(int fd, uint32_t id, JsonDocument& doc) {
+    EditLock lock(g_edit_mutex);
+    const char* why = rule_enable(doc["args"]["id"] | (uint16_t)0, doc["args"]);
+    reply_ok_or_err(fd, id, !why, why);
+}
+static void cmd_rule_delete(int fd, uint32_t id, JsonDocument& doc) {
+    EditLock lock(g_edit_mutex);
+    const char* why = rule_delete(doc["args"]["id"] | (uint16_t)0);
+    reply_ok_or_err(fd, id, !why, why);
 }
 
 // rule.check {dsl} -> data {"ok", "err"} (spec §3.3): parsed as a save would, nothing stored, no
@@ -1685,22 +1711,6 @@ static void cmd_rule_check(int fd, uint32_t id, JsonDocument& doc) {
     const size_t n = w.finish();
     if (n) ws_server_reply(fd, buf, n);
     else send_err(fd, id, "oom");
-}
-static void cmd_rule_enable(int fd, uint32_t id, JsonDocument& doc) {
-    EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
-    uint16_t rid = doc["args"]["id"] | (uint16_t)0;
-    const JsonVariantConst en = doc["args"]["enabled"];
-    if (!rid) { send_err(fd, id, "missing id"); return; }
-    if (!en.isNull() && !en.is<bool>()) { send_err(fd, id, "enabled must be true or false"); return; }   // as rule.create
-    bool ok = simple_rules_enable(rid, en.as<bool>());   // absent: false (the documented default)
-    reply_ok_or_err(fd, id, ok, dsl_last_error());
-}
-static void cmd_rule_delete(int fd, uint32_t id, JsonDocument& doc) {
-    EditLock lock(g_edit_mutex);   // compare and write as one step (edit_lock.h)
-    uint16_t rid = doc["args"]["id"] | (uint16_t)0;
-    if (!rid) { send_err(fd, id, "missing id"); return; }
-    bool ok = simple_rules_delete(rid);
-    reply_ok_or_err(fd, id, ok, dsl_last_error());
 }
 // rules.status: per-rule run counters (RAM, reset on reboot) for the Rules page,
 // data [{id, last_fired, runs, last_skip, ago}]. Kept out of rule.list and the
@@ -1882,27 +1892,30 @@ static void staged_drop(const char* xfer) {
     remote_xfer_use(xfer, now_ms(), true, [](const char*, size_t, void*) {}, nullptr);
 }
 
-// script.write steps 4-6 (§3.3) for a text from `src` or the staging slot: the hub's own syntax check
-// (a failure writes nothing), the store's limits, the save, then script.added / script.updated.
-// True once the text is saved.
-static bool script_write_text(int fd, uint32_t id, const char* name, const char* text, size_t len) {
+const char* script_save(const char* name, const char* text, size_t len, bool compile, char (&why)[160], bool* existed) {
     char err[128] = {0};
     int line = 0;
-    if (!lua_engine_check_syntax(name, text, err, sizeof(err), &line)) {
+    if (compile && !lua_engine_check_syntax(name, text, err, sizeof(err), &line)) {
         LuaErrInfo e;
         lua_err_parse(err, name, &e);
-        char code[160];
-        snprintf(code, sizeof(code), "check:%d:%s", e.line > 0 ? e.line : line, e.message);
-        send_err(fd, id, code);
-        return false;
+        snprintf(why, sizeof(why), "check:%d:%s", e.line > 0 ? e.line : line, e.message);
+        return why;
     }
-    const bool existed = lua_script_cache_exists(name);
-    if (len > LUA_SCRIPT_SRC_MAX) { send_err(fd, id, "too_large"); return false; }
-    if (!existed) {
+    *existed = lua_script_cache_exists(name);
+    if (len > LUA_SCRIPT_SRC_MAX) return "too_large";
+    if (!*existed) {
         LuaScriptEntry list[LUA_SCRIPT_MAX];
-        if (lua_script_cache_list(list, LUA_SCRIPT_MAX) >= LUA_SCRIPT_MAX) { send_err(fd, id, "too_many"); return false; }
+        if (lua_script_cache_list(list, LUA_SCRIPT_MAX) >= LUA_SCRIPT_MAX) return "too_many";
     }
-    if (!lua_script_cache_write(name, text)) { send_err(fd, id, "write_failed"); return false; }
+    return lua_script_cache_write(name, text) ? nullptr : "write_failed";
+}
+
+// script.write steps 4-6 (§3.3) for a text from `src` or the staging slot: the save with the hub's own syntax check,
+// the answer, then script.added / script.updated. True once the text is saved.
+static bool script_write_text(int fd, uint32_t id, const char* name, const char* text, size_t len) {
+    char err[160];
+    bool existed = false;
+    if (const char* why = script_save(name, text, len, true, err, &existed)) { send_err(fd, id, why); return false; }
     char fp[65] = "";
     sha256_hex(text, len, fp);
     char buf[160];   // the name passed remote_script_name_ok: nothing to escape

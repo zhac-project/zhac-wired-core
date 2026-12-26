@@ -326,7 +326,12 @@ extern "C" void app_main() {
     // started before simple_rules loads or saves anything. Without these two
     // calls (only the P4 main-core had them) every save failed silently:
     // "Rule saved" in the UI, nothing persisted, nothing listed.
-    rule_store_init();
+    // On zhac_data, beside the device store, once no older firmware can come back by itself (it reads nvs only); an
+    // image that becomes settled while it runs asks for the move then (ota_update.cpp image_hour_tick).
+    // A shut device store says "nvs" when the partition is not there at all: the rules may be on it, so ask for it.
+    const char* data_part = zap_store_is_ready() ? zap_store_data_part() : "zhac_data";
+    rule_store_init(std::strcmp(data_part, NVS_DEFAULT_PART_NAME) ? data_part : nullptr,
+                    ota_update_image_settled() && zap_store_is_ready() && zap_store_move_final());
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
     if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");

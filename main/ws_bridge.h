@@ -34,3 +34,19 @@ void ws_push_hub_caps();
 // script.added / script.updated {name, size, fp, mtime?} after a save by REST or WebSocket (spec
 // 2026-10-05 §3.6). `existed`: the name was taken before the save.
 void ws_push_script_saved(const char* name, const char* src, size_t len, bool existed);
+
+// Every rule change, by REST, the hub page or the cloud. `a`: the request ({name, dsl, enabled, base}). nullptr when it
+// is saved, else the reason in words. The caller holds g_edit_mutex (edit_lock.h) until its answer is sent: a reason can
+// be the parser's shared text.
+//   create: `enabled` absent or null = On; anything but a boolean is refused (`| true` made 0 or "false" a live rule).
+//   update: with `base` the stored text's fingerprint must still be the one the editor opened, else "changed".
+const char* rule_create(JsonVariantConst a, uint16_t* id, bool* enabled);
+const char* rule_update(uint16_t id, JsonVariantConst a);
+const char* rule_enable(uint16_t id, JsonVariantConst a);   // `enabled` absent: false (the documented default)
+const char* rule_delete(uint16_t id);
+
+// Every script save, by REST, the hub page or the cloud; the caller holds g_edit_mutex, then answers and calls
+// ws_push_script_saved. nullptr when saved, else the reason: "check:<line>:<message>" (only with `compile`: a restored
+// backup is stored as it is), "too_large", "too_many", "write_failed". `why` holds the text of the first one;
+// `existed`: the name was taken before.
+const char* script_save(const char* name, const char* text, size_t len, bool compile, char (&why)[160], bool* existed);

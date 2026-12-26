@@ -5,11 +5,11 @@
 //
 //   GET    /api/rules                  — list (id, name, dsl, enabled, trigger_type)
 //   POST   /api/rules                  — create {"name","dsl"} → returns {"id":N}
-//   PUT    /api/rules/<id>             — update {"name","dsl"}
+//   PUT    /api/rules/<id>             — update {"name","dsl","base"?}
 //   DELETE /api/rules/<id>             — delete rule
 //   POST   /api/rules/<id>/enable      — toggle {"enabled":bool}
 //
-// Direct in-process calls into simple_rules + rule_store. No HAP.
+// The changes go through rule_* (ws_bridge.h), as the WebSocket commands do.
 // On parse error, the response includes the dsl_parser-formatted
 // message in `err` so the SPA can show what the user mistyped.
 #include "auth.h"
@@ -20,8 +20,8 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "ArduinoJson.h"
-#include "simple_rules.h"
 #include "rule_store.h"
+#include "ws_bridge.h"
 #include "zap_common.h"
 #include <cstdio>
 #include <cstdlib>
@@ -48,23 +48,6 @@ static uint16_t parse_id_from_uri(const char* uri, const char* prefix) {
     return static_cast<uint16_t>(id);
 }
 
-// The parser's message quotes the rule text, which may hold quotes and
-// backslashes: built as a document, never pasted into a format (review F30).
-static JsonDocument dsl_error_doc() {
-    JsonDocument d;
-    d["ok"]  = false;
-    d["err"] = dsl_last_error();
-    return d;
-}
-
-// DELETE and enable refused: the rule is not there, or flash did not take the change.
-static esp_err_t send_change_refused(httpd_req_t* req) {
-    const char* why = dsl_last_error();
-    httpd_resp_send_err(req, std::strcmp(why, "rule not found") == 0 ? HTTPD_404_NOT_FOUND
-                                                                     : HTTPD_500_INTERNAL_SERVER_ERROR, why);
-    return ESP_FAIL;
-}
-
 static esp_err_t send_json(httpd_req_t* req, const char* status, const JsonDocument& doc) {
     const size_t cap = measureJson(doc) + 1;
     char* buf = static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
@@ -74,6 +57,41 @@ static esp_err_t send_json(httpd_req_t* req, const char* status, const JsonDocum
     const esp_err_t e = httpd_resp_send(req, buf, serializeJson(doc, buf, cap));
     heap_caps_free(buf);
     return e;
+}
+
+// DELETE and enable refused: a bad argument, no such rule, or flash did not take the change.
+static esp_err_t send_change_refused(httpd_req_t* req, const char* why) {
+    httpd_resp_send_err(req, std::strcmp(why, "rule not found") == 0 ? HTTPD_404_NOT_FOUND
+                             : std::strcmp(why, "enabled must be true or false") == 0 ? HTTPD_400_BAD_REQUEST
+                                                                     : HTTPD_500_INTERNAL_SERVER_ERROR, why);
+    return ESP_FAIL;
+}
+
+// A save refused. The parser's message quotes the rule text, which may hold quotes and backslashes: built as a
+// document, never pasted into a format (review F30).
+static esp_err_t send_save_refused(httpd_req_t* req, const char* why) {
+    JsonDocument d;
+    d["ok"]  = false;
+    d["err"] = why;
+    return send_json(req, std::strcmp(why, "changed") == 0 ? "409 Conflict" : "400 Bad Request", d);
+}
+
+// The longest rule text (500 bytes) and name still fit with every byte written as \u00XX.
+static constexpr size_t kRequestMax = 4096;
+
+// The request's JSON body. False: the answer is sent.
+static bool read_request(httpd_req_t* req, JsonDocument& doc) {
+    if (req->content_len > kRequestMax) {
+        httpd_resp_send_err(req, HTTPD_413_CONTENT_TOO_LARGE, "the request is too long");
+        return false;
+    }
+    char* buf = static_cast<char*>(heap_caps_malloc(kRequestMax + 1, MALLOC_CAP_SPIRAM));
+    if (!buf) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom"); return false; }
+    const int n = http_read_body(req, buf, kRequestMax + 1);
+    const char* why = n <= 0 ? "no body" : deserializeJson(doc, buf, n) ? "bad json" : nullptr;
+    heap_caps_free(buf);   // the document has its own copy
+    if (why) httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
+    return !why;
 }
 
 static bool uri_ends_with(const char* uri, const char* suffix) {
@@ -134,105 +152,41 @@ static esp_err_t handle_get_rules(httpd_req_t* req) {
 
 // ── POST /api/rules — create ────────────────────────────────────────────
 static esp_err_t handle_post_rules(httpd_req_t* req) {
-    char body[640];
-    int n = http_read_body(req, body, sizeof(body));
-    if (n <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body"); return ESP_FAIL; }
-    body[n] = '\0';
-
     JsonDocument doc;
-    if (deserializeJson(doc, body, n)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
-        return ESP_FAIL;
-    }
-    const char* name = doc["name"] | "";
-    const char* dsl  = doc["dsl"]  | (const char*)nullptr;
-    if (!dsl || dsl[0] == '\0') {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing dsl");
-        return ESP_FAIL;
-    }
-    // As WS rule.create: absent or null is On; false creates it Off in one step (review 2026-10-28 R-08).
-    const JsonVariantConst en = doc["enabled"];
-    if (!en.isNull() && !en.is<bool>()) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "enabled must be true or false");
-        return ESP_FAIL;
-    }
-    const bool on = en.isNull() || en.as<bool>();
+    if (!read_request(req, doc)) return ESP_FAIL;
     uint16_t new_id = 0;
-    EditLock lock(g_edit_mutex);   // as every rule save (edit_lock.h)
-    bool ok = simple_rules_add(name, dsl, &new_id, on);
+    bool on = false;
+    EditLock lock(g_edit_mutex);   // rule_create's (ws_bridge.h)
+    if (const char* why = rule_create(doc, &new_id, &on)) return send_save_refused(req, why);
     httpd_resp_set_type(req, "application/json");
-    if (ok) {
-        char r[64];
-        int rl = snprintf(r, sizeof(r), "{\"ok\":true,\"id\":%u,\"enabled\":%s}", (unsigned)new_id, on ? "true" : "false");
-        return httpd_resp_send(req, r, rl);
-    }
-    return send_json(req, "400 Bad Request", dsl_error_doc());
+    char r[64];
+    const int rl = snprintf(r, sizeof(r), "{\"ok\":true,\"id\":%u,\"enabled\":%s}", (unsigned)new_id, on ? "true" : "false");
+    return httpd_resp_send(req, r, rl);
 }
 
 // ── /api/rules/<id> handlers (PUT/DELETE) and /api/rules/<id>/enable ───
 static esp_err_t handle_rules_item(httpd_req_t* req) {
     const char* uri = req->uri;
-    uint16_t id = parse_id_from_uri(uri, "/api/rules/");
+    const uint16_t id = parse_id_from_uri(uri, "/api/rules/");
     if (id == 0) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad id");
         return ESP_FAIL;
     }
-
-    // /api/rules/<id>/enable  → POST {"enabled":bool}
-    if (req->method == HTTP_POST && uri_ends_with(uri, "/enable")) {
-        char body[64];
-        int n = http_read_body(req, body, sizeof(body));
-        if (n <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body"); return ESP_FAIL; }
-        body[n] = '\0';
-        JsonDocument doc;
-        if (deserializeJson(doc, body, n)) {
-            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json"); return ESP_FAIL;
-        }
-        const JsonVariantConst en = doc["enabled"];   // as WS rule.enable
-        if (!en.isNull() && !en.is<bool>()) {
-            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "enabled must be true or false");
-            return ESP_FAIL;
-        }
-        EditLock lock(g_edit_mutex);   // a rule change like the others (edit_lock.h)
-        bool ok = simple_rules_enable(id, en.as<bool>());
-        httpd_resp_set_type(req, "application/json");
-        return ok
-            ? httpd_resp_sendstr(req, "{\"ok\":true}")
-            : send_change_refused(req);
+    const bool enable = req->method == HTTP_POST && uri_ends_with(uri, "/enable");
+    if (!enable && req->method != HTTP_PUT && req->method != HTTP_DELETE) {
+        httpd_resp_send_err(req, HTTPD_405_METHOD_NOT_ALLOWED, "use PUT/DELETE");
+        return ESP_FAIL;
     }
-
-    // PUT /api/rules/<id>
+    JsonDocument doc;
+    if (req->method != HTTP_DELETE && !read_request(req, doc)) return ESP_FAIL;
+    EditLock lock(g_edit_mutex);   // the rule_* functions' (ws_bridge.h)
     if (req->method == HTTP_PUT) {
-        char body[640];
-        int n = http_read_body(req, body, sizeof(body));
-        if (n <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body"); return ESP_FAIL; }
-        body[n] = '\0';
-        JsonDocument doc;
-        if (deserializeJson(doc, body, n)) {
-            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json"); return ESP_FAIL;
-        }
-        const char* name = doc["name"] | "";
-        const char* dsl  = doc["dsl"]  | (const char*)nullptr;
-        if (!dsl) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "missing dsl"); return ESP_FAIL; }
-        EditLock lock(g_edit_mutex);
-        bool ok = simple_rules_update(id, name, dsl);
-        httpd_resp_set_type(req, "application/json");
-        if (ok) return httpd_resp_sendstr(req, "{\"ok\":true}");
-        return send_json(req, "400 Bad Request", dsl_error_doc());
+        if (const char* why = rule_update(id, doc)) return send_save_refused(req, why);
+    } else if (const char* why = enable ? rule_enable(id, doc) : rule_delete(id)) {
+        return send_change_refused(req, why);
     }
-
-    // DELETE /api/rules/<id>
-    if (req->method == HTTP_DELETE) {
-        EditLock lock(g_edit_mutex);
-        bool ok = simple_rules_delete(id);
-        httpd_resp_set_type(req, "application/json");
-        return ok
-            ? httpd_resp_sendstr(req, "{\"ok\":true}")
-            : send_change_refused(req);
-    }
-
-    httpd_resp_send_err(req, HTTPD_405_METHOD_NOT_ALLOWED, "use PUT/DELETE");
-    return ESP_FAIL;
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
 bool api_rules_register(httpd_handle_t hd) {

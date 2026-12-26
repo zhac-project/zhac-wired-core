@@ -32,6 +32,7 @@
 #include "radio_state.h"
 #include "sys_state.h"
 #include "rule_store.h"
+#include "simple_rules.h"
 #include "ws_bridge.h"
 #include "log_cloud.h"
 #include "ws_server.h"
@@ -150,6 +151,10 @@ const char* health_problem() {
     return nullptr;
 }
 
+void move_rules_if_settled() {
+    if (ota_update_image_settled() && zap_store_is_ready() && zap_store_move_final()) rule_store_move(simple_rules_reload);
+}
+
 void health_tick(void*) {
     s_health_ticks++;
     if (s_move_unconfirmed) {
@@ -190,6 +195,7 @@ void health_tick(void*) {
             return;
         }
         esp_timer_stop(s_health_timer);
+        move_rules_if_settled();   // a version put back after a day's run earlier: no hour is left to count
         return;
     }
     if (s_health_ticks * kHealthTickS < kHealthDeadlineS) {
@@ -492,6 +498,7 @@ void image_hour_tick(void*) {
         nvs_commit(h) == ESP_OK)
         s_image_hours = next;
     nvs_close(h);
+    if (s_image_hours == boot_guard::kProvenHours) move_rules_if_settled();
 }
 
 bool crash_reset(esp_reset_reason_t r) {
@@ -545,6 +552,13 @@ bool ota_update_boot_guard() {
 }
 
 bool ota_update_safe_mode() { return s_safe_mode; }
+
+bool ota_update_image_settled() {
+    esp_ota_img_states_t st;   // read here: s_state is not set yet when the rules are loaded at boot
+    const bool on_trial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+                          st == ESP_OTA_IMG_PENDING_VERIFY;
+    return boot_guard::settled(s_image_hours, on_trial, esp_ota_check_rollback_is_possible());
+}
 
 static void start_health_timer() {
     esp_timer_create_args_t a{};
