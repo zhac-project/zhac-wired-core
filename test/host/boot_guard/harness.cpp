@@ -29,5 +29,10 @@ int main() {
     expect("the running image's own count carries over", image_hours(0xAABBCCDD, 7, 0xAABBCCDD) == 7);
     expect("another image's count does not", image_hours(0x11223344, 24, 0xAABBCCDD) == 0);
     expect("the count stops at a day", boot_guard::next_hour(24) == 24 && boot_guard::next_hour(5) == 6);
+
+    using boot_guard::settled;
+    expect("a day of run time settles an image", settled(24, false, true) && !settled(23, false, true));
+    expect("so does having nothing to go back to", settled(0, false, false));
+    expect("an update on trial is never settled, not even with a day from an earlier stay", !settled(24, true, true));
     return g_fail;
 }

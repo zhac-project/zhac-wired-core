@@ -16,7 +16,8 @@ contents become the release-tag annotation at `just release`.
 - **Rules no longer share the small settings area.** They move from `nvs` (64 KB) to `zhac_data` (1 MB), where the device
   list lives, so a home with many rules keeps room for device options and other settings. It happens by itself when the
   new version has run for a day, or at the first start of a hub that has no other version to go back to. **An older
-  version installed by hand after that shows no rules**; they are still there and come back with the next update.
+  version installed by hand after that shows no rules**; they are still there and come back with the next update,
+  joined by the ones made on the older version within a day.
 - **REST and WebSocket save rules and scripts through the same code.** `PUT /api/rules/<id>` takes `base` (the fingerprint
   of the text you opened) and answers `409` when the rule changed since; a refused save is always
   `{"ok": false, "err": "…"}`, also for a missing `dsl` or an `enabled` that is no boolean, which were plain text.

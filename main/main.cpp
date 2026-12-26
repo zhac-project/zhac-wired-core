@@ -328,7 +328,8 @@ extern "C" void app_main() {
     // "Rule saved" in the UI, nothing persisted, nothing listed.
     // On zhac_data, beside the device store, once no older firmware can come back by itself (it reads nvs only); an
     // image that becomes settled while it runs asks for the move then (ota_update.cpp image_hour_tick).
-    const char* data_part = zap_store_data_part();
+    // A shut device store says "nvs" when the partition is not there at all: the rules may be on it, so ask for it.
+    const char* data_part = zap_store_is_ready() ? zap_store_data_part() : "zhac_data";
     rule_store_init(std::strcmp(data_part, NVS_DEFAULT_PART_NAME) ? data_part : nullptr,
                     ota_update_image_settled() && zap_store_is_ready() && zap_store_move_final());
     rule_store_flush_init();
