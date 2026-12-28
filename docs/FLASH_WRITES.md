@@ -31,7 +31,7 @@ The three `nvs`-type partitions use ESP-IDF's NVS. Two properties of NVS matter 
 - It does not write a value that is byte-for-byte the same as the one it already holds. An unchanged rewrite costs a
   read, not a flash write.
 
-On the ESP32-S31 the firmware runs from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`), so a flash write does not switch the
+On both boards the firmware runs from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`), so a flash write does not switch the
 code cache off. A write still keeps the flash chip busy, and anything else that needs flash waits for it.
 
 ## Writes while Zigbee traffic runs

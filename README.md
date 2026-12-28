@@ -440,7 +440,7 @@ Three things differ per target; everything else is shared.
 
 ```
 sdkconfig.defaults              shared, target-neutral
-sdkconfig.defaults.esp32p4      P4: revision family, 360 MHz, QIO@40, PSRAM placement
+sdkconfig.defaults.esp32p4      P4: revision family, 360 MHz, QIO@40, runs from PSRAM
 main/eth.h                      public API — no PHY or interface in it
 main/eth_common.cpp             netif, DHCP, events, status   (no #if IDF_TARGET)
 main/board_eth.h                the seam: board_eth_new(&mac, &phy)

@@ -56,27 +56,31 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 
 # --- PSRAM placement --------------------------------------------------------
-# Near-free on P4 thanks to its separate flash/PSRAM buses and L2 cache (same
-# rationale as main-core). RODATA shifts const tables -- the ZHC catalogs and
-# string literals -- into PSRAM, offloading the flash MMU window. External BSS
-# currently moves ~112 KB of statics off internal RAM.
+# Big static buffers (.bss) go to PSRAM, off the internal RAM.
 #
-# These are per-target and not per-SKU cosmetics: which of them exist, and what
-# they cost, differs by SoC. The S31 has 512 KB SRAM against the P4's 768 KB, so
-# its file will likely lean on these harder, not less.
-CONFIG_SPIRAM_RODATA=y
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
+# Code and constant data are copied to PSRAM at boot and run from there, as on
+# the S31. Measured 2026-12-28 on v3.2 silicon:
+# - the other core no longer stops during a flash erase or write (it was
+#   9-15 ms per 4 KB);
+# - task stacks can live in PSRAM (zhac_task.h): a hub with 30 devices has
+#   315 KB of internal RAM free instead of 160 KB;
+# - a lookup of a model the library does not know takes 39 ms, not 252 ms.
+# It costs ~6 MB of the 32 MB PSRAM and 0.2-0.4 s at boot. The bootloader is the
+# same with and without it, so an OTA update can switch it on.
+# (CONFIG_SPIRAM_RODATA alone cannot be set: IDF v6.0 gives it no prompt.)
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 
 # --- Lua heap ----------------------------------------------------------------
 # Every Lua allocation in PSRAM, as on the S31. At 512 the small objects took
 # internal RAM and the internal heap swung 30-40 KB with script activity
-# (research 2026-11-18 A7). Only tasks touch Lua data, never with the cache
-# off, so this needs no XIP.
+# (research 2026-11-18 A7).
 CONFIG_LUA_ENGINE_INTERNAL_SMALL_THRESHOLD=0
 
 # --- MQTT --------------------------------------------------------------------
 # Client buffers and the outbox in PSRAM, as on the S31; the task stack stays
-# internal (no XIP on the P4) (research 2026-11-18 A8).
+# internal, where the P4 has room (research 2026-11-18 A8).
 CONFIG_MQTT_USE_CUSTOM_CONFIG=y
 CONFIG_MQTT_BUFFERS_ON_EXTERNAL_MEMORY=y
 CONFIG_MQTT_OUTBOX_DATA_ON_EXTERNAL_MEMORY=y
