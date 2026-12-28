@@ -84,8 +84,8 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # buffers with EXT_RAM_BSS_ATTR and lands in PSRAM independently of it.
 #
 # XIP_FROM_PSRAM keeps text+rodata in PSRAM so flash ops no longer disable the
-# cache, and PSRAM stays addressable throughout. The P4 runs without it (see
-# sdkconfig.defaults.esp32p4).
+# cache, and PSRAM stays addressable throughout. The P4 has it too, for
+# speed and internal RAM (sdkconfig.defaults.esp32p4).
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 
 # Only IDF v6.1 (the S31's IDF) knows this symbol; on v6.0 kconfgen reports it as

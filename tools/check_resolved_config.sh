@@ -130,6 +130,8 @@ fi
 expect CONFIG_SPIRAM y            "PSRAM is mandatory for this firmware."
 expect CONFIG_SPIRAM_MODE_HEX y   "32 MB P4 PSRAM is 16-line HEX mode."
 expect CONFIG_SPIRAM_SPEED 200    "Matches main-core."
+expect CONFIG_SPIRAM_XIP_FROM_PSRAM y \
+    "Code and constant data run from PSRAM: without it both cores stop for every flash write and the task stacks go back to internal RAM (~150 KB). An old local sdkconfig keeps it off: delete it so sdkconfig.defaults applies."
 
 # Clock and flash: main-core's validated values, not the IDF defaults
 # (400 MHz / DIO / 80 MHz) this project would otherwise land on.

@@ -52,8 +52,6 @@ CONFIG_ESP_HOSTED_SPI_FREQ_ESP32XX=10
 #   go to DMA-capable PSRAM (GDMA reaches PSRAM on the P4 and the S31; a failed
 #   PSRAM allocation falls back to internal);
 # - its four 5 KB task stacks (spi_trans, spi_rx, rpc_rx, rpc_tx) go to PSRAM.
-#   Safe without XIP-from-PSRAM because none of those tasks touches flash: the
-#   host side of esp_hosted has no NVS or partition calls, and the Wi-Fi
-#   credentials are saved by wifi_hosted from the web server's task.
+#   Both boards run from PSRAM (XIP), so a flash write does not cut them off.
 CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
 CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
