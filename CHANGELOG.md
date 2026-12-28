@@ -11,6 +11,21 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026122801] - 2026-12-28
+
+The ESP32-P4 firmware runs from PSRAM, the hub's page speaks Ukrainian, and rules get more room. Both boards.
+Sibling changes: embedded-zhc, zhac-components, www-spa and zhac-docs CHANGELOG.md.
+
+### Summary
+
+- **ESP32-P4:** almost twice as much internal memory is free, and the hub no longer stops for a moment at every write to
+  flash. Tried on chip v3.2 only: on a board with a v1.x chip the update is built and checked, but not run yet.
+- **Page** (www-spa): **English or Ukrainian**, in Settings > Appearance.
+- **Rules** move to the large storage area once the update has run for a day. **An older version installed by hand after
+  that shows no rules** until you update again. Make a backup first.
+- **Aqara and Xiaomi** (embedded-zhc): 14 sensors list their temperature, humidity, pressure, contact or light, so Home
+  Assistant gets an entity for them. **Breaking:** `illuminance` of the GZCGQ01LM is in lux.
+
 ### Changed
 
 - **Rules no longer share the small settings area.** They move from `nvs` (64 KB) to `zhac_data` (1 MB), where the device
@@ -20,7 +35,8 @@ contents become the release-tag annotation at `just release`.
   joined by the ones made on the older version within a day.
 - **REST and WebSocket save rules and scripts through the same code.** `PUT /api/rules/<id>` takes `base` (the fingerprint
   of the text you opened) and answers `409` when the rule changed since; a refused save is always
-  `{"ok": false, "err": "…"}`, also for a missing `dsl` or an `enabled` that is no boolean, which were plain text.
+  `{"ok": false, "err": "…"}`, also for a missing `dsl` or an `enabled` that is no boolean, which were plain text. API
+  version 1.3.
 - **ESP32-P4: the firmware runs from PSRAM, as on the S31.** The hub no longer stops for 9–15 ms at every flash write,
   and a hub with 30 devices has about 315 KB of internal memory free instead of 160 KB. It takes about 6 MB of the
   32 MB PSRAM, and the start is up to 0.4 s longer.
