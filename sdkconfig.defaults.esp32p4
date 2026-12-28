@@ -56,15 +56,12 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 
 # --- PSRAM placement --------------------------------------------------------
-# Near-free on P4 thanks to its separate flash/PSRAM buses and L2 cache (same
-# rationale as main-core). RODATA shifts const tables -- the ZHC catalogs and
-# string literals -- into PSRAM, offloading the flash MMU window. External BSS
-# currently moves ~112 KB of statics off internal RAM.
+# Big static buffers (.bss) go to PSRAM, off the internal RAM.
 #
-# These are per-target and not per-SKU cosmetics: which of them exist, and what
-# they cost, differs by SoC. The S31 has 512 KB SRAM against the P4's 768 KB, so
-# its file will likely lean on these harder, not less.
-CONFIG_SPIRAM_RODATA=y
+# Code and constant data stay in flash and are read through the cache. Copying
+# them to PSRAM at boot is CONFIG_SPIRAM_XIP_FROM_PSRAM, as on the S31; it is
+# off here. CONFIG_SPIRAM_RODATA cannot be set on its own: in IDF v6.0 it has no
+# prompt, only XIP selects it, and a line here was dropped without a warning.
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 
 # --- Lua heap ----------------------------------------------------------------
