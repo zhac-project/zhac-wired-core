@@ -23,6 +23,14 @@
 # option, so there is no family trap here. The bench part is rev v0.0.
 CONFIG_ESP32S31_REV_MIN_0=y
 
+# --- Ethernet MAC address: the same in every build. ---
+# IDF v6.1-beta1 (local builds, tools/s31-env.sh) defaults to FOUR and gives
+# Ethernet base MAC + 3; IDF v6.1 (CI and releases) defaults to TWO and derives
+# a locally administered address from base MAC + 1. A board that went from one
+# build to the other got a new IP address from the router. TWO is what every
+# release has used, so installed hubs keep their address.
+CONFIG_ESP32S31_UNIVERSAL_MAC_ADDRESSES_TWO=y
+
 # --- PSRAM speed: COUPLED TO ETHERNET. Do not change casually. ---
 #
 # On the S31 the EMAC's RGMII Tx clock and PSRAM share the **MPLL**, and PSRAM
