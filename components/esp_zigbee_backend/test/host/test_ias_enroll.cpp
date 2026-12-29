@@ -126,6 +126,12 @@ int main() {
         const auto r = zhc_ias::repair_cie(none, [&](uint8_t) { ++calls; return true; }, [&](uint8_t) { ++calls; return true; });
         expect("repair: no IAS endpoint, nothing sent, flag dropped", r == zhc_ias::Repair::NoZone && calls == 0);
     }
+    {
+        std::vector<int> eps;
+        zhc_ias::for_each_zone(two, [&](uint8_t ep) { eps.push_back(ep); });
+        zhc_ias::for_each_zone(none, [&](uint8_t) { eps.push_back(-1); });
+        expect("status read: every IAS endpoint, none on a device without one", eps == std::vector<int>{1, 3});
+    }
     // The interview loop (enroll_all): which endpoints, and when the device goes to the repair.
     using Seq = std::vector<Result>;
     struct Loop {

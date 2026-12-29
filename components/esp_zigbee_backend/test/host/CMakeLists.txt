@@ -157,3 +157,15 @@ add_executable(interview_task_tests test_interview_task.cpp ${IV_TYPES} ${IV_TAS
 target_include_directories(interview_task_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
     ${ZHAC_COMPONENTS}/components/zap_common/include)
 add_test(NAME interview_task COMMAND interview_task_tests)
+
+# One interview (do_interview), cut out of esp_zb_interview.cpp the same way: identity first, then the alarm zones.
+set(DO_IV ${CMAKE_CURRENT_BINARY_DIR}/do_interview.inc)
+add_custom_command(
+    OUTPUT ${DO_IV}
+    COMMAND sh -c "sed -n -e '/^struct CommitCtx {/,/^};/p' -e '/^void commit_fn(/,/^}/p' -e '/^bool do_interview(/,/^}/p' \"$0\" > \"$1\"" ${INTERVIEW_CPP} ${DO_IV}
+    DEPENDS ${INTERVIEW_CPP}
+    VERBATIM)
+add_executable(do_interview_tests test_do_interview.cpp ${DO_IV})
+target_include_directories(do_interview_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZHAC_COMPONENTS}/components/zap_common/include)
+add_test(NAME do_interview COMMAND do_interview_tests)

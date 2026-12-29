@@ -184,6 +184,11 @@ int main() {
     // ── Capacity is respected rather than overrun.
     expect_eq("configure_report refuses a short buffer",
               (long)configure_report(b, 4, 1, 0, 0x23, 0, 1, 0, 0), 0);
+    {
+        uint8_t b[8];
+        const size_t n = read_zone_status(b, sizeof(b), 0x21);
+        expect_bytes("read_zone_status: zoneStatus alone, default response off", b, n, {0x10, 0x21, 0x00, 0x02, 0x00});
+    }
     expect_eq("read_attributes refuses a short buffer",
               (long)read_attributes(b, 4, 1, (const uint8_t*)"\x01\x00", 1, 0x115F), 0);
 
