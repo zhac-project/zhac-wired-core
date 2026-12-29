@@ -11,6 +11,11 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it
+  differently, so a board that went from a local build to a release got a new IP address. Releases keep their address.
+
 ## [v2026122801] - 2026-12-28
 
 The ESP32-P4 firmware runs from PSRAM, the hub's page speaks Ukrainian, and rules get more room. Both boards.
