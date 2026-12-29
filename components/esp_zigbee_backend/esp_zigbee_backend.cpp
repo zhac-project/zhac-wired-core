@@ -1355,9 +1355,15 @@ static void coordinator_repair_on_frame(uint64_t ieee, uint16_t nwk, ZapDevice& 
                 return n && esp_zb_af_send(nwk, ep, 0x0500, f, n);
             });
         if (r != zhc_ias::Repair::Retry) clear |= ZAP_DEV_FIX_CIE;   // done, or no IAS endpoint after all
-        if (r == zhc_ias::Repair::Done)
+        if (r == zhc_ias::Repair::Done) {
             ESP_LOGI(TAG, "%016llx: IAS CIE address set to %016llx on every zone", (unsigned long long)ieee,
                      (unsigned long long)coord);
+            zhc_ias::for_each_zone(dev, [&](uint8_t ep) {   // and its status now, as after an interview
+                uint8_t f[8];
+                const size_t n = zhc_zcl::read_zone_status(f, sizeof(f), zcl_seq_next());
+                if (n) esp_zb_af_send(nwk, ep, 0x0500, f, n);
+            });
+        }
     }
     if ((dev.flags & ZAP_DEV_FIX_BINDS) &&
         dev.configure_state == static_cast<uint8_t>(ConfigureState::DONE)) clear |= ZAP_DEV_FIX_BINDS;

@@ -522,6 +522,15 @@ bool enroll_ias(const ZapDevice& work, uint64_t ieee, uint16_t nwk, bool awake) 
     }, [] { return static_cast<bool>(s_preempt); });
 }
 
+// The zone's status as it is now (zoneStatus): a zone notifies only a change, so a smoke or door sensor would show
+// nothing until its first one. The answer goes through the decoder like any frame; a definition that reads only the
+// notification (as z2m's does then) ignores it. Not waited for.
+void read_zone_status(uint16_t nwk, uint8_t ep) {
+    uint8_t f[8];
+    const size_t n = zhc_zcl::read_zone_status(f, sizeof(f), zcl_seq_next());
+    if (n) esp_zb_af_send(nwk, ep, 0x0500, f, n);
+}
+
 // ── The interview ─────────────────────────────────────────────────────────
 
 // Merge what the interview read into the live pool slot under the lock
@@ -622,15 +631,18 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
         work.support_state = static_cast<uint8_t>(SupportState::UNKNOWN);
     }
 
-    // 6. IAS zones: write the CIE address and auto-enroll, as herdsman's interview (C11). Once the device answered
-    //    (it is awake); one that does not end enrolled, or has no identity yet, gets the same at its next frame.
-    const bool ias_repair = enroll_ias(work, ieee, nwk, have_identity);
-
+    // Into the pool before the zones enrol: a zone may send its status the moment it is enrolled, and the frame of a
+    // device without a model is not decoded (a new smoke sensor showed its battery only).
     CommitCtx c{&work, false};
     if (!zigbee_pool_with_device(ieee, commit_fn, &c)) return false;
     if (c.nwk_changed) zigbee_pool_mark_dirty();   // nwk index must be rebuilt
-    if (ias_repair) {
+
+    // 6. IAS zones: write the CIE address and auto-enroll, as herdsman's interview (C11). Once the device answered
+    //    (it is awake); one that does not end enrolled, or has no identity yet, gets the same at its next frame.
+    if (enroll_ias(work, ieee, nwk, have_identity)) {
         zigbee_pool_with_device(ieee, [](ZapDevice* d, void*) { d->flags |= ZAP_DEV_FIX_CIE; }, nullptr);
+    } else {
+        zhc_ias::for_each_zone(work, [&](uint8_t ep) { read_zone_status(nwk, ep); });
     }
     zigbee_pool_snapshot(ieee, &work);             // the merged record: log and persist that
 

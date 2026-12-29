@@ -15,6 +15,11 @@ contents become the release-tag annotation at `just release`.
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it
   differently, so a board that went from a local build to a release got a new IP address. Releases keep their address.
+- **A new smoke, door, motion or leak sensor shows its state right after pairing.** The hub now has the device's model before
+  it enrols the sensor, so a status sent at that moment is no longer lost, and it asks the sensor for its status once
+  afterwards (also when a sensor is enrolled again after a reset). Before, a Tuya TS0205 smoke detector showed only its
+  battery until the first alarm or test. Some sensors answer only with a change, as in Zigbee2MQTT. Not tested on hardware
+  yet.
 
 ## [v2026122801] - 2026-12-28
 

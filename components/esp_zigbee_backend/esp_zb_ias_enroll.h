@@ -68,6 +68,14 @@ inline uint8_t ias_endpoints(const ZapDevice& d, uint8_t out[8]) {
     return n;
 }
 
+// fn(ep) for each of them.
+template <class Fn>
+void for_each_zone(const ZapDevice& d, Fn&& fn) {
+    uint8_t eps[8];
+    const uint8_t n = ias_endpoints(d, eps);
+    for (uint8_t i = 0; i < n; i++) fn(eps[i]);
+}
+
 // The interview's step 6 over the device's zones: enroll_ep(ep) -> Result (enroll() on that endpoint);
 // preempted() -> bool (another device announced). True = hand the device to the repair at its next frame (FIX_CIE).
 // Not awake (no identity: the Basic read went unanswered) or no coordinator address yet: nothing is sent, the repair

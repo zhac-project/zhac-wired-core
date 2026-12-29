@@ -234,6 +234,12 @@ inline size_t read_ias_state(uint8_t* buf, size_t cap, uint8_t tsn) {
     return read_attributes(buf, cap, tsn, kAttrs, 2, 0);
 }
 
+// Read zoneStatus (0x0002) of ssIasZone: a zone notifies only a change, so this is how its state is known before one.
+inline size_t read_zone_status(uint8_t* buf, size_t cap, uint8_t tsn) {
+    static const uint8_t kAttr[] = {0x02, 0x00};
+    return read_attributes(buf, cap, tsn, kAttr, 1, 0);
+}
+
 // The interview's read sniffer (esp_zb_interview.cpp): whether a frame from `nwk` answers the armed read. Basic: a
 // Read Attributes Response or a Report from any endpoint (both carry the identity). ssIasZone: only the Read
 // Attributes Response to this read (its TSN, from its endpoint), so a late answer to an earlier endpoint's read, a
