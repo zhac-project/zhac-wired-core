@@ -32,6 +32,8 @@
 #   release_sig/ the signed-release core (release_sig_core.h, release_keys.h, R3): a DER ECDSA signature into raw r||s, the
 #             release key that verifies it (rotation), DER edge cases under ASan; PSA verify on the IDF tree's TF-PSA-Crypto
 #             (no stubs, no MUTANT hook)
+#   hub_link/ events between hubs (hub_link_core.cpp, spec 2026-12-30): several hubs against each other on a pretended network
+#             that loses, repeats and forges messages, moves addresses and restarts hubs; the HMAC is the IDF tree's (no stubs)
 #   fuzz_replay/ the fuzz targets of test/fuzz/ (R6): the device OTA file header, the backup headers, the network import, the
 #             WebSocket JSON helpers, the rule parsers and the device command JSON, each over its committed seeds and fixed
 #             mutations of them under ASan/UBSan; the same targets run as libFuzzer jobs in CI (test/fuzz/README.md)
@@ -40,8 +42,8 @@
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
 #   sh test/host/run.sh        exit code = the suites that failed
 # Every directory here with a run.sh is a suite, the ones above and the rest (review 2026-12-16 R20: this ran 10 of
-# 30); nvs_fake/ is shared code. backup/ also needs ESP-IDF v6.0 (IDF_PATH, else ~/.espressif/v6.0/esp-idf) and
-# Python's cryptography package.
+# 30); nvs_fake/ and tfpsa.sh are shared code. backup/, release_sig/ and hub_link/ also need ESP-IDF v6.0 (IDF_PATH, else
+# ~/.espressif/v6.0/esp-idf), backup/ Python's cryptography package as well.
 fails=0
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT

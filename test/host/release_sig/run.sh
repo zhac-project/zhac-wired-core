@@ -13,22 +13,7 @@ H=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$H/../../../main" && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-relsig.XXXXXX")
 trap 'rm -rf "$W"' EXIT
-export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-IDF=${IDF_PATH:-$HOME/.espressif/v6.0/esp-idf}
-T=$IDF/components/mbedtls/mbedtls/tf-psa-crypto
-L=${TMPDIR:-/tmp}/zhac-tfpsa-host
-if [ ! -f "$L/libtfpsa.a" ]; then
-    # Same library and recipe as ../backup/run.sh: IDF wraps two private headers and adds sdkconfig.h to one file.
-    mkdir -p "$L/o" "$L/shim/mbedtls"
-    : > "$L/shim/sdkconfig.h"
-    for x in bignum ecp; do
-        printf '#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS\n#include "mbedtls/private/%s.h"\n' $x > "$L/shim/mbedtls/$x.h"
-    done
-    ls "$T"/core/*.c "$T"/drivers/builtin/src/*.c | xargs -P8 -I{} sh -c \
-        'gcc -O2 -c "$1" -I"$2/shim" -I"$3/include" -I"$3/drivers/builtin/include" -I"$3/core" \
-             -I"$3/drivers/builtin/src" -o "$2/o/$(basename "$1" .c).o"' _ {} "$L" "$T"
-    ar rcs "$L/libtfpsa.a" "$L"/o/*.o
-fi
+. "$H/../tfpsa.sh"   # T, L
 # The order of the OTA flow (R3), which lives in IDF glue the host cannot run: the signature is fetched before the image
 # download starts, hashed and verified after it and before esp_https_ota_finish() switches the boot slot. Pinned on the
 # four calls in main/ota_update.cpp; if a rename trips this, keep the order and update the patterns.
