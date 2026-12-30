@@ -6,6 +6,7 @@
 #   switch/   the "Allow script changes from the cloud" switch: a failed save never leaves it on (sys_state.cpp,
 #             system_apply_settings)
 #   rules/    rule.list paging, rule.create / update (base) / check, the rule.* pushes (ws_bridge.cpp)
+#   status_relay/ the status answer: the cloud link does not get the allowed hosts
 #   scripts/  script.list / read / part / write / check / reload, script.error, the REST handlers (ws_bridge.cpp,
 #             api_scripts.cpp), on real Lua 5.5
 #   radio_jobs/ device.bind and device.groups.add / remove / refresh on the radio-job worker (ws_bridge.cpp,
