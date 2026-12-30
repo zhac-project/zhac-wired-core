@@ -8,7 +8,7 @@
 #include "ArduinoJson.h"
 
 constexpr int REMOTE_VIRTUAL_FD = -100;
-static const char* const kHomeOnly[] = {"location", "sunrise", "sunset"};
+static const char* const kHomeOnly[] = {"location", "sunrise", "sunset", "http_allow"};
 static JsonDocument g_reply;
 
 static ArduinoJson::Allocator* psram_json() { return ArduinoJson::detail::DefaultAllocator::instance(); }
