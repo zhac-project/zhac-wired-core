@@ -85,3 +85,6 @@ const char* net_discovery_hostname();
 
 constexpr uint32_t kZapSetupWindowS = 600;
 uint32_t zap_setup_secs_left();
+
+inline bool g_random_ok = true;
+inline bool hub_random_ok() { return g_random_ok; }

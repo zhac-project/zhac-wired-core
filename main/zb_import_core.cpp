@@ -161,6 +161,8 @@ Err parse_root(JsonVariantConst root, Plan* p, Device* storage, size_t cap) {
     if (n.ext_pan == 0 || n.ext_pan == UINT64_MAX) return Err::ExtPan;
     if (!num(jn["channel"], 26, &u, false) || u < 11) return Err::Channel;
     n.channel = (uint8_t)u;
+    if (!num(jn["nwk_update_id"], 255, &u, true)) return Err::Format;
+    n.update_id = (uint8_t)u;
     if (!hex_key(jn["network_key"], n.key)) return Err::Key;
     if (!num(jn["network_key_seq"], 255, &u, true)) return Err::Format;
     if (u) return Err::KeySeq;
@@ -309,7 +311,8 @@ size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, 
         w.fmt("\"date\":\"%04d-%02d-%02dT%02d:%02d:%02d+00:00\"", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     w.fmt("}},\"coordinator_ieee\":\"%016llx\",\"pan_id\":\"%04x\",\"extended_pan_id\":\"%016llx\",", (unsigned long long)n.coordinator_ieee,
           n.pan_id, (unsigned long long)n.ext_pan);
-    w.fmt("\"nwk_update_id\":0,\"security_level\":5,\"channel\":%u,\"channel_mask\":[%u],\"network_key\":{\"key\":\"", n.channel, n.channel);
+    w.fmt("\"nwk_update_id\":%u,\"security_level\":5,\"channel\":%u,\"channel_mask\":[%u],\"network_key\":{\"key\":\"",
+          n.update_id, n.channel, n.channel);
     for (uint8_t b : n.key) w.fmt("%02x", b);   // straight into the reply: no second copy of the key on the stack
     w.fmt("\",\"sequence_number\":%u,\"frame_counter\":%u},\"devices\":[", n.key_seq, (unsigned)n.nwk_fc);
     for (size_t i = 0; i < n_rows && w.ok(); i++)
@@ -363,6 +366,7 @@ Stop apply(const Plan& p, uint32_t min_fc, uint32_t now, ApplyIo& io) {
     st.pan_id = p.net.pan_id;
     st.ext_pan = p.net.ext_pan;
     st.channel = p.net.channel;
+    st.update_id = p.net.update_id;
     memcpy(st.key, p.net.key, sizeof st.key);
     st.min_fc = min_fc;
     uint8_t blob[zbstage::kStageLen];

@@ -83,6 +83,11 @@ static void test_parse() {
     for (int i = 0; i < 16; i++) key[i] = (uint8_t)i;
     CHECK(memcmp(n.key, key, 16) == 0, "the key bytes equal the fake key");
     CHECK(n.key_seq == 0 && n.nwk_fc == 123456 && n.created == 1765900000, "key seq, frame counter, created");
+    CHECK(n.update_id == 0, "no update id in the file: 0");
+    Run u(rep(sample(), "\"nwk_frame_counter\":123456", "\"nwk_frame_counter\":123456,\"nwk_update_id\":3"));
+    CHECK(u.err == Err::None && u.plan.net.update_id == 3, "the old network's update id: its devices refuse a channel change with a lower one");
+    Run big(rep(sample(), "\"nwk_frame_counter\":123456", "\"nwk_frame_counter\":123456,\"nwk_update_id\":256"));
+    CHECK(big.err == Err::Format, "an update id over one byte: refused");
     CHECK(r.plan.n_devices == 1 && r.plan.devices == r.st.data() && r.plan.warnings == 0, "one device in the caller's storage, no warnings");
     const Device& d = r.plan.devices[0];
     CHECK(d.ieee == 0x00158d0001234567ull && d.nwk == 0xc9e8, "device ieee and nwk");
@@ -423,6 +428,7 @@ static Network ex_net() {
     n.pan_id = 0x1a6b;
     n.ext_pan = 0xdddddddd0000beefull;
     n.channel = 15;
+    n.update_id = 2;
     for (int i = 0; i < 16; i++) n.key[i] = (uint8_t)i;
     n.nwk_fc = 123456;
     return n;
@@ -452,8 +458,8 @@ static void test_export() {
     CHECK(strcmp(date, "2025-12-17T09:50:30+00:00") == 0, "internal.date reads 2025-12-17T09:50:30+00:00");
     CHECK(strcmp(d["coordinator_ieee"] | "", "00124b00abcdef12") == 0 && strcmp(d["pan_id"] | "", "1a6b") == 0 &&
           strcmp(d["extended_pan_id"] | "", "dddddddd0000beef") == 0, "coordinator ieee and extended pan 16 digits, pan id 4, lower case");
-    CHECK(d["nwk_update_id"] == 0 && d["security_level"] == 5 && d["channel"] == 15 && d["channel_mask"].is<JsonArray>() &&
-          d["channel_mask"].size() == 1 && d["channel_mask"][0] == 15, "nwk_update_id 0, security level 5, channel, channel_mask [channel]");
+    CHECK(d["nwk_update_id"] == 2 && d["security_level"] == 5 && d["channel"] == 15 && d["channel_mask"].is<JsonArray>() &&
+          d["channel_mask"].size() == 1 && d["channel_mask"][0] == 15, "nwk_update_id, security level 5, channel, channel_mask [channel]");
     JsonObject k = d["network_key"];
     CHECK(strcmp(k["key"] | "", kKeyHex) == 0 && k["sequence_number"] == 0 && k["frame_counter"] == 123456, "network key in byte order, sequence 0, frame counter");
     {   // a network whose key was changed: the number goes along, or the import would run the key under the wrong one
@@ -518,6 +524,7 @@ static void test_export_roundtrip() {
     jn["pan_id"] = d["pan_id"];
     jn["extended_pan_id"] = d["extended_pan_id"];
     jn["channel"] = d["channel"];
+    jn["nwk_update_id"] = d["nwk_update_id"];
     jn["network_key"] = d["network_key"]["key"];
     jn["network_key_seq"] = d["network_key"]["sequence_number"];
     jn["nwk_frame_counter"] = d["network_key"]["frame_counter"];
@@ -533,7 +540,7 @@ static void test_export_roundtrip() {
     Run r(imp);
     CHECK(r.err == Err::None && strcmp(r.plan.source, "zhac") == 0, "the wrapped export is a valid import");
     const Network& g = r.plan.net;
-    CHECK(g.coordinator_ieee == n.coordinator_ieee && g.pan_id == n.pan_id && g.ext_pan == n.ext_pan && g.channel == n.channel &&
+    CHECK(g.coordinator_ieee == n.coordinator_ieee && g.pan_id == n.pan_id && g.ext_pan == n.ext_pan && g.channel == n.channel && g.update_id == n.update_id &&
           memcmp(g.key, n.key, 16) == 0 && g.key_seq == n.key_seq && g.nwk_fc == n.nwk_fc && g.created == (uint32_t)kNow,
           "the same network back: addresses, channel, key, key seq, frame counter, date");
     CHECK(r.plan.n_devices == 2 && r.plan.devices[0].ieee == kRows[0].ieee && r.plan.devices[0].nwk == kRows[0].nwk &&
@@ -592,13 +599,14 @@ static zbstage::Stage st_sample() {
     s.pan_id = 0x1a62;
     s.ext_pan = 0xdddddddd0000beefull;
     s.channel = 15;
+    s.update_id = 9;
     for (int i = 0; i < 16; i++) s.key[i] = (uint8_t)i;
     s.min_fc = 0x12345400;
     return s;
 }
 
 static bool st_eq(const zbstage::Stage& a, const zbstage::Stage& b) {
-    return a.coordinator_ieee == b.coordinator_ieee && a.pan_id == b.pan_id && a.ext_pan == b.ext_pan && a.channel == b.channel &&
+    return a.coordinator_ieee == b.coordinator_ieee && a.pan_id == b.pan_id && a.ext_pan == b.ext_pan && a.channel == b.channel && a.update_id == b.update_id &&
            memcmp(a.key, b.key, 16) == 0 && a.min_fc == b.min_fc;
 }
 
@@ -622,7 +630,7 @@ static void test_stage_roundtrip() {
     const zbstage::Stage s = st_sample();
     uint8_t b[zbstage::kStageLen + 8];
     const size_t n = zbstage::encode_stage(s, b, sizeof b);
-    CHECK(n == zbstage::kStageLen && memcmp(b, "ZHACIM01", 8) == 0, "kStageLen bytes, magic and version first");
+    CHECK(n == zbstage::kStageLen && memcmp(b, "ZHACIM02", 8) == 0, "kStageLen bytes, magic and version first");
     zbstage::Stage d;
     memset(&d, 0xAA, sizeof d);
     CHECK(zbstage::decode_stage(b, n, &d) && st_eq(s, d), "it decodes to the same network: addresses, PAN, channel, key, frame counter");
@@ -667,9 +675,9 @@ static void test_stage_bad_crc() {
     };
     uint8_t v2[zbstage::kStageLen];
     memcpy(v2, b, sizeof v2);
-    v2[7] = '2';
+    v2[7] = '1';
     reseal(v2);
-    CHECK(!zbstage::decode_stage(v2, sizeof v2, &d), "version 02: refused");
+    CHECK(!zbstage::decode_stage(v2, sizeof v2, &d), "version 01: refused");
     bool chans = true;
     for (uint8_t ch : {0, 10, 27, 255}) {
         zbstage::Stage c = s;

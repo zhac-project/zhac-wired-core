@@ -2127,7 +2127,7 @@ static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& doc) {
     if (open) { send_err(fd, id, "pairing is open: close it first"); return; }   // a device joining now would get the old key
     const char* e;
     if (want_key) {
-        if (!hub_random_ok()) { send_err(fd, id, "no random numbers: the chip's noise source stands still"); return; }
+        if (!hub_random_ok()) { send_err(fd, id, "no good random numbers: on an ESP32-P4 before v3 remove the ADC pins and restart the hub"); return; }
         uint8_t k[16];
         esp_fill_random(k, sizeof(k));
         e = esp_zb_change_key(k);

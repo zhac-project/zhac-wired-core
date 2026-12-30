@@ -18,6 +18,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "hub_random.h"
 #include "net_discovery.h"
 #include "nvs.h"
 #include "pair_button.h"
@@ -297,7 +298,8 @@ void new_token(char out[33]) {
 bool store_token(nvs_handle_t h, const char* t) {
     esp_err_t e = nvs_set_str(h, "token", t);
     if (e != ESP_OK) return false;
-    s_token_old = nvs_set_u8(h, "token_new", 1) != ESP_OK;   // not saved: the page keeps asking, the token is good
+    const bool good = hub_random_ok();
+    s_token_old = nvs_set_u8(h, "token_new", good) != ESP_OK || !good;   // not saved: the page keeps asking
     return nvs_commit(h) == ESP_OK;
 }
 
@@ -551,7 +553,7 @@ void auth_init() {
         store_token(h, s_token);
     } else {
         uint8_t mark = 0;
-        s_token_old = nvs_get_u8(h, "token_new", &mark) != ESP_OK;
+        s_token_old = nvs_get_u8(h, "token_new", &mark) != ESP_OK || !mark;
     }
     size_t n = sizeof(s_pw), sl = kSaltLen, hl = kHashLen;
     s_pw_set = nvs_get_blob(h, "pw_salt", s_pw, &sl) == ESP_OK && sl == kSaltLen &&

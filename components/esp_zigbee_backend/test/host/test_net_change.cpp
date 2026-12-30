@@ -20,13 +20,15 @@ struct Node { uint8_t active = 7; int spare = -1; };
 struct Net {
     Node hub, dev[3];
     std::optional<KeyRecord> nvs;
+    uint8_t nvs_ch = 0;               // the channel the hub is moving to, 0 = none
     int steps = 0, cut_at = -1;       // the power goes at this step
     int lose = 0;                     // so many broadcasts are lost
     int save_ok = 99;                 // so many saves work
     bool self_ok = true;
     uint32_t ms = 0;
-    uint8_t ch = 15, dev_ch = 15, pending = 0;
+    uint8_t ch = 15, dev_ch = 15, pending = 0, hub_pending = 0;
     bool move_self_ok = true, hub_moves = true;
+    int  tells_lost = 0;              // so many channel requests to the devices are refused
 
     void step() { if (steps++ == cut_at) throw PowerCut{}; }
     bool save(const KeyRecord& r) { step(); if (save_ok-- <= 0) return false; nvs = r; return true; }
@@ -39,15 +41,27 @@ struct Net {
         return true;
     }
     bool switch_self(const uint8_t*, uint8_t seq) { step(); if (!self_ok) return false; hub.active = seq; return true; }
-    void wait_ms(uint32_t n) { ms += n; if (pending && ms >= 9000) { dev_ch = pending; if (hub_moves) ch = pending; } }
+    bool load(KeyRecord& r) { if (!nvs) return false; r = *nvs; return true; }
+    bool save_channel(uint8_t c) { step(); if (save_ok-- <= 0) return false; nvs_ch = c; return true; }
+    void drop_channel() { step(); nvs_ch = 0; }
+    void wait_ms(uint32_t n) {
+        step();
+        ms += n;
+        if (hub_pending && ms >= 9000 && hub_moves) ch = hub_pending;
+        if (pending && ms >= 9000) dev_ch = pending;
+    }
     uint8_t channel() { return ch; }
-    bool move_self(uint8_t c) { if (!move_self_ok) return false; if (hub_moves) pending = c; return true; }
-    void move_all(uint8_t c) { pending = c; }
+    bool move_self(uint8_t c) { step(); if (!move_self_ok) return false; hub_pending = c; return true; }
+    bool move_all(uint8_t c) { step(); if (tells_lost > 0) { tells_lost--; return false; } pending = c; return true; }
 
     void boot() {   // as the backend does once the network runs
-        if (!nvs) return;
-        if (finish_at_boot(*nvs, hub.active)) hub.active = nvs->seq;
+        if (nvs && finish_at_boot(*nvs, hub.active)) hub.active = nvs->seq;
         nvs.reset();
+        // The devices that heard it move without the hub; the hub forgets what it had not done yet.
+        if (pending) dev_ch = pending;
+        hub_pending = pending = 0;
+        ms = 0;
+        if (nvs_ch) change_channel(*this, nvs_ch);
     }
     bool together() const { for (auto& d : dev) if (d.active != hub.active) return false; return true; }
 };
@@ -93,6 +107,16 @@ int main() {
         n.boot();
         CHECK(n.hub.active == 8 && n.together() && !n.nvs);
     }
+    {   // the hub still has to switch: a second new key would take the place of the only copy of the first
+        Net n; n.self_ok = false;
+        change_key(n, key, 7);
+        const uint8_t second[16] = {9, 9, 9};
+        const char* e = change_key(n, second, 7);
+        CHECK(e && !std::strcmp(e, "restart_needed") && n.nvs && !std::memcmp(n.nvs->key, key, 16));
+        n.self_ok = true;
+        n.boot();
+        CHECK(n.hub.active == 8 && n.together());
+    }
     int cuts = 0;
     for (int at = 0;; at++) {   // the power goes at each step in turn
         Net n; n.cut_at = at;
@@ -108,7 +132,7 @@ int main() {
         else for (auto& d : n.dev) CHECK(d.active == n.hub.active || d.spare == n.hub.active);
         CHECK(!n.nvs);
     }
-    CHECK(cuts == 9);
+    CHECK(cuts > 9);
     {
         Net n;
         CHECK(change_channel(n, 25) == nullptr && n.ch == 25 && n.dev_ch == 25 && n.ms < 12000);
@@ -117,12 +141,38 @@ int main() {
     {   // a stack that refuses tells no device to leave
         Net n; n.move_self_ok = false;
         const char* e = change_channel(n, 25);
-        CHECK(e && !std::strcmp(e, "not_sent") && n.dev_ch == 15 && n.pending == 0);
+        CHECK(e && !std::strcmp(e, "not_sent") && n.dev_ch == 15 && n.pending == 0 && !n.nvs_ch);
     }
+    {   // storage full: nothing starts
+        Net n; n.save_ok = 0;
+        const char* e = change_channel(n, 25);
+        CHECK(e && !std::strcmp(e, "not_saved") && n.ch == 15 && n.dev_ch == 15 && n.hub_pending == 0);
+    }
+    {   // the radio is busy with the first requests to the devices: asked again before the hub leaves
+        Net n; n.tells_lost = 3;
+        CHECK(change_channel(n, 25) == nullptr && n.ch == 25 && n.dev_ch == 25);
+    }
+    {   // no device was ever told: that is not "done"
+        Net n; n.tells_lost = 99;
+        const char* e = change_channel(n, 25);
+        CHECK(e && !std::strcmp(e, "devices_not_told") && n.ch == 25 && n.dev_ch == 15 && !n.nvs_ch);
+    }
+    cuts = 0;
+    for (int at = 0;; at++) {   // the power goes at each step of a channel change
+        Net n; n.cut_at = at;
+        bool cut = false;
+        try { change_channel(n, 25); } catch (PowerCut&) { cut = true; }
+        if (!cut) break;
+        cuts++;
+        n.cut_at = -1;
+        n.boot();
+        CHECK(n.ch == n.dev_ch && !n.nvs_ch);
+    }
+    CHECK(cuts > 10);
     {
         Net n; n.hub_moves = false;
         const char* e = change_channel(n, 25);
-        CHECK(e && !std::strcmp(e, "hub_did_not_move") && n.ms == kChannelWaitMs);
+        CHECK(e && !std::strcmp(e, "hub_did_not_move") && n.ms == kChannelWaitMs && !n.nvs_ch);
     }
     std::printf(g_fails ? "%d FAILED\n" : "net_change OK\n", g_fails);
     return g_fails;

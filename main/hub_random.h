@@ -6,8 +6,9 @@
 // one constant mixed with a timer. hub_random.cpp switches it on before PSA crypto seeds itself; it stays on.
 #pragma once
 
-// False, with an error in the log, if the register stands still.
+// False, with an error in the log, if the register stands still or the source is off (hub_random_free_adc on a P4 v1.x).
 bool hub_random_ok();
 
-// Before the first ADC unit is opened: on the P4 the source holds the ADC.
+// Before the first ADC unit is opened: on the P4 the source holds the ADC. A v3.x chip has a second one; an older chip
+// is without a source from then on, until the pin is removed and the hub restarted.
 void hub_random_free_adc();

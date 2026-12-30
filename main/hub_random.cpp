@@ -22,7 +22,13 @@ ESP_SYSTEM_INIT_FN(hub_random_source_on, SECONDARY, BIT(0), 102) {
     return ESP_OK;
 }
 
+static bool s_off = false;
+
 bool hub_random_ok() {
+    if (s_off) {
+        ESP_LOGE("random", "an ADC pin holds this chip's random number source: keys and tokens made now can be weak");
+        return false;
+    }
     const uint32_t first = REG_READ(WDEV_RND_REG);
     for (int i = 0; i < 32; i++) {
         esp_rom_delay_us(20);
@@ -40,6 +46,8 @@ void hub_random_free_adc() {
     bootloader_random_disable();
 #if HUB_RANDOM_RING_OSCILLATOR
     trng_ll_enable();   // chip v3: its own noise source, without the ADC
+#else
+    s_off = true;
 #endif
 #endif
 }

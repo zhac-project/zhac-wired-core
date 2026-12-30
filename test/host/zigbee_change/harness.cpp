@@ -52,7 +52,7 @@ int main() {
     expect("refused while pairing is open", R"({"new_key":true})", "pairing is open: close it first", 0, 0);
     g_open = false;
     g_random = false;
-    expect("no key without random numbers", R"({"new_key":true})", "no random numbers: the chip's noise source stands still", 0, 0);
+    expect("no key without random numbers", R"({"new_key":true})", "no good random numbers: on an ESP32-P4 before v3 remove the ADC pins and restart the hub", 0, 0);
     expect("  a channel does not need them", R"({"channel":15})", "ok", 0, 15);
     g_random = true;
     g_start = "busy";

@@ -19,7 +19,7 @@ trap 'rm -rf "$W"' EXIT
 cp "$R/auth.cpp" "$R/auth.h" "$R/pair_core.h" "$R/req_filter.h" "$R/sec_headers.h" "$H/stubs.h" "$H/harness.cpp" "$W/"
 mkdir -p "$W/lwip" "$W/freertos" "$W/psa"
 for h in esp_http_server.h esp_log.h esp_random.h esp_timer.h net_discovery.h nvs.h sdkconfig.h ws_server.h \
-         zap_setup_window.h pair_button.h lwip/sockets.h freertos/FreeRTOS.h freertos/semphr.h psa/crypto.h; do
+         zap_setup_window.h pair_button.h hub_random.h lwip/sockets.h freertos/FreeRTOS.h freertos/semphr.h psa/crypto.h; do
     echo '#include "stubs.h"' > "$W/$h"
 done
 

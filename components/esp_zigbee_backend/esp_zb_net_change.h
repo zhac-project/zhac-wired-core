@@ -15,8 +15,12 @@
 
 // The number of the key in use. Under the SDK lock.
 uint8_t esp_zb_net_change_key_seq();
-// On the stack task, once the network resumed: finishes a key change the power cut short.
+// On the stack task, once the network resumed: finishes a change the power cut short.
 void esp_zb_net_change_resume();
+// Before the network is erased, and when a new one is formed: a change of the old one must not be finished on it.
+void esp_zb_net_change_forget();
+// True while the devices are getting a new key: one that joins now would get the old one.
+bool esp_zb_net_change_key_running();
 // The network's key was made by a firmware with a working noise source (a network formed, or its key changed).
 void esp_zb_net_change_mark_key();
 
@@ -39,10 +43,16 @@ constexpr int      kKeySends    = 3;
 constexpr int      kSwitchSends = 2;
 constexpr uint32_t kChannelWaitMs = 30000;   // the stack moves 9 s after the request
 
+// At boot, once the network runs. True = the hub still has to switch to r.key.
+inline bool finish_at_boot(const KeyRecord& r, uint8_t current_seq) {
+    return r.ver == 1 && r.stage == STAGE_SWITCH && r.seq != current_seq;
+}
+
 // nullptr = done; else a stable word for the page. After "not_sent" and "not_saved" the network is as it was.
 template <class Ops>
 const char* change_key(Ops& o, const uint8_t key[16], uint8_t current_seq) {
     KeyRecord r;
+    if (o.load(r) && finish_at_boot(r, current_seq)) return "restart_needed";   // it holds the only copy of that key
     r.stage = STAGE_SENT;
     r.seq = static_cast<uint8_t>(current_seq + 1);
     std::memcpy(r.key, key, sizeof(r.key));
@@ -67,23 +77,27 @@ const char* change_key(Ops& o, const uint8_t key[16], uint8_t current_seq) {
     return nullptr;
 }
 
-// At boot, once the network runs. True = the hub still has to switch to r.key.
-inline bool finish_at_boot(const KeyRecord& r, uint8_t current_seq) {
-    return r.ver == 1 && r.stage == STAGE_SWITCH && r.seq != current_seq;
-}
-
 // Each node moves on its own, 9 s after it heard the request; the hub asks itself first, so that a stack that refuses
-// tells no device to leave.
+// tells no device to leave. The channel is in NVS until the end: after a power cut the next start runs this again.
 template <class Ops>
 const char* change_channel(Ops& o, uint8_t channel) {
-    if (o.channel() == channel) return nullptr;
-    if (!o.move_self(channel)) return "not_sent";
-    o.move_all(channel);
-    for (uint32_t t = 0; t < kChannelWaitMs; t += 1000) {
-        o.wait_ms(1000);
-        if (o.channel() == channel) return nullptr;
+    const char* err = nullptr;
+    if (o.channel() != channel) {
+        if (!o.save_channel(channel)) return "not_saved";
+        if (!o.move_self(channel)) {
+            err = "not_sent";
+        } else {
+            bool told = o.move_all(channel);
+            uint32_t t = 0;
+            for (; t < kChannelWaitMs && o.channel() != channel; t += 1000) {
+                o.wait_ms(1000);
+                if (!told && o.channel() != channel) told = o.move_all(channel);
+            }
+            err = o.channel() != channel ? "hub_did_not_move" : told ? nullptr : "devices_not_told";
+        }
     }
-    return "hub_did_not_move";
+    o.drop_channel();
+    return err;
 }
 
 }  // namespace zbnet
