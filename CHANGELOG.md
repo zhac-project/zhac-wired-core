@@ -11,6 +11,17 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **Events between hubs.** Several ZHAC hubs in one network can work together, without a server or internet: the rule action
+  `hub.event house_b gate_open` fires `ON Event#house_a/gate_open` on the hub `house_b`, `hub.event * fire` goes to every hub of
+  the group, and `ON Event#*/fire` takes an event from any of them. The hubs form a group in **Settings > Neighbour hubs** with
+  one shared code, and find each other through mDNS or by an address typed in. Every message is signed with the group's key and
+  confirmed; an event that nobody confirmed is tried again for 10 seconds, then named in the log. The key allows events only.
+  Off until a group is made.
+- **API 1.4:** `GET` and `POST /api/hubs` (the group and its hubs), and `POST /api/hub-link`, which the hubs use among themselves and
+  which needs no API key: a hub in no group refuses everything there.
+
 ### Fixed
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it

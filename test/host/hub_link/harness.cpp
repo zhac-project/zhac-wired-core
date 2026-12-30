@@ -113,7 +113,7 @@ static void step(Hub& h) {
                 if (!o->on || !o->mdns || !h.mdns || o->web_server || !o->core->in_group()) continue;
                 o->core->advert(id, grp);
                 Found x{};
-                for (int i = 0; i < 6; i++) { unsigned v; sscanf(id + 2 * i, "%2x", &v); x.id.b[i] = (uint8_t)v; }
+                parse_id(id, &x.id);
                 x.ip = o->addr;
                 if (!strcmp(grp, mine)) f.push_back(x);
             }

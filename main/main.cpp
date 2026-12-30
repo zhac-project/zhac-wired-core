@@ -85,6 +85,7 @@
 #include "status_led.h"
 #include "supervisor.h"
 #include "ha_bridge.h"
+#include "hub_link.h"
 #include "spa_serve.h"
 #include "sys_state.h"
 #include "ntp_cfg.h"
@@ -334,6 +335,7 @@ extern "C" void app_main() {
                     ota_update_image_settled() && zap_store_is_ready() && zap_store_move_final());
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
+    hub_link_init();    // the neighbour hubs, for the rules' hub.event
     if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");
     // What follows a device rename, in one place: rules re-resolve names, and
     // Home Assistant, the other open pages and the remote link see the new one
@@ -403,6 +405,7 @@ extern "C" void app_main() {
         api_scripts_register(hd);
         api_system_register(hd);
         api_groups_register(hd);
+        hub_link_register(hd);     // /api/hubs, and /api/hub-link for the neighbour hubs
         api_remote_register(hd);
         backup_register(hd);
         device_ota_register(hd);   // device firmware updates (research 2026-11-18 C2)
@@ -448,6 +451,7 @@ extern "C" void app_main() {
         // configured it idles. Boots cleanly either way.
         mqtt_glue_start();
         heap_mark("mqtt_glue");
+        hub_link_start();   // events to and from the neighbour hubs
     }
     if (!safe_mode) metrics_mqtt_publisher_start();   // the <root>/bridge/metrics stream, if it is on
     heap_mark("metrics");

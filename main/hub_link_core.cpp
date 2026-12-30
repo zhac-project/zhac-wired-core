@@ -109,6 +109,8 @@ bool name_ok(const char* s) {
     return true;
 }
 
+bool parse_id(const char* hex, Id* out) { return from_hex(hex, out->b, sizeof out->b); }
+
 bool parse_ip(const char* s, uint32_t* ip) {
     unsigned v[4];
     int used = 0;
@@ -413,7 +415,7 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     if (deserializeJson(d, body, n)) return error(out, cap, 400, "bad");
     const char *op = d["op"], *from = d["from"], *m = d["mac"];
     Id id;
-    if (!op || !m || !from_hex(from, id.b, sizeof id.b)) return error(out, cap, 400, "bad");
+    if (!op || !m || !parse_id(from, &id)) return error(out, cap, 400, "bad");
     if (!strcmp(op, "hello")) return on_hello(from, d["name"], d["nonce"], m, from_ip, out, cap);
     if (strcmp(op, "event")) return error(out, cap, 400, "bad");
 
@@ -421,7 +423,7 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     Id dst;
     uint64_t session;
     const uint32_t seq = d["seq"] | 0u, hop = d["hop"] | 0u;
-    if (!from_hex(to, dst.b, sizeof dst.b) || !session_from(d["session"], &session) || !seq || !hop || hop > kHopsMax || !event_ok(event))
+    if (!parse_id(to, &dst) || !session_from(d["session"], &session) || !seq || !hop || hop > kHopsMax || !event_ok(event))
         return error(out, cap, 400, "bad");
     char text[kTextMax], sig[65];
     event_text(text, from, to, session, seq, hop, event);
@@ -447,7 +449,7 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
 int Core::on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, char* out, size_t cap) {
     uint8_t raw[16];
     Id id;
-    from_hex(from, id.b, sizeof id.b);
+    parse_id(from, &id);
     if (!name_ok(name) || !from_hex(nonce, raw, sizeof raw)) return error(out, cap, 400, "bad");
     char text[kTextMax], sig[65], me[13];
     hello_text(text, from, name, nonce);
@@ -649,7 +651,7 @@ void Core::done(const Job& job, int status, const char* answer, size_t n, int64_
     Id id;
     uint64_t session;
     Err e = !status ? Err::NO_ANSWER : Err::NOT_A_HUB;
-    if (status == 200 && from_hex(id_text, id.b, sizeof id.b) && name_ok(name) && session_from(d["session"], &session) && session) {
+    if (status == 200 && parse_id(id_text, &id) && name_ok(name) && session_from(d["session"], &session) && session) {
         const uint32_t seq = d["seq"] | 0u;
         hello_ok_text(text, me, job.nonce, id_text, name, session, seq);
         if (mac_ok(text, m)) return met(job, id, name, session, seq, now);

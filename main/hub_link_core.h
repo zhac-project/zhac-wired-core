@@ -177,6 +177,8 @@ private:
     bool     changed_ = false;
 };
 
+bool parse_id(const char* hex, Id* out);   // advert()'s form
+
 // The parts below are for the tests.
 bool hmac_sha256(const uint8_t* key, size_t key_len, const char* text, size_t n, uint8_t out[32]);
 bool name_ok(const char* s);
