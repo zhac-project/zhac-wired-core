@@ -8,9 +8,10 @@
 //   - Every hub of a group holds the same 128-bit key. A message is JSON over plain HTTP with an HMAC-SHA256 over its
 //     fields: it can be read in the network, not made or changed. The key allows raising events and nothing else.
 //   - hello: "who is at this address?" with a fresh nonce; the signed answer has that hub's identity and name, its
-//     session (random, new at each start) and the number of the last event it took from the asker.
+//     session (random, soon replaced) and the number of the last event it took from the asker.
 //   - event: goes to one hub, for one session, with the next number. A hub raises it only when the number is higher
-//     than the last one; the same number again (the answer got lost) is answered and not raised.
+//     than the last one; the same number again (the answer got lost) is answered and not raised. One for an old session
+//     is refused: an event that was held up somewhere does not happen later.
 //   - A neighbour is stored, moved or renamed only from the answer to this hub's own hello. What a hello from outside
 //     says only makes this hub ask back, so a recorded one that is sent again moves nothing.
 //
@@ -28,6 +29,7 @@ constexpr size_t   kPeersMax    = 15;
 constexpr size_t   kOutMax      = 64;      // events waiting, one for each hub they go to
 constexpr uint8_t  kHopsMax     = 8;       // simple_rules' MAX_EVENT_HOPS
 constexpr int64_t  kEventLifeMs = 10000;   // an event not delivered by then is dropped: late is worse than never
+constexpr int64_t  kSessionMs   = 10000;   // a hello gets a new session when this one is older; events count for twice as long
 constexpr int64_t  kRetryMs     = 1000;
 constexpr int64_t  kSearchGapMs = 5000;    // between searches a silent neighbour causes
 constexpr size_t   kMsgMax      = 512;     // any message or answer, with its NUL
@@ -128,7 +130,7 @@ private:
         uint32_t lost;         // events it did not get
         uint64_t session;      // the neighbour's; 0 = say hello before the next event
         uint32_t sent;         // the last number used with it
-        uint32_t taken;        // the last number taken from it, in this hub's session
+        uint32_t taken;        // the last number taken from it, since this hub started
     };
     struct Out {
         uint32_t no;
@@ -143,7 +145,7 @@ private:
     Peer*  by_id(const Id& id);
     int    by_name(const char* name) const;
     bool   name_free(const char* name, const Id& owner) const;
-    void   new_session();
+    bool   session_ok(int64_t now, int64_t max) const;
     void   start_group(const uint8_t key[16], const char* name);
     void   ask(uint32_t ip);
     void   drop(size_t i);
@@ -151,16 +153,19 @@ private:
     bool   mac(const char* text, char out[65]) const;
     bool   mac_ok(const char* text, const char* got) const;
     void   hello(uint32_t ip, Job* job);
+    bool   next_event(bool down, int64_t now, Job* job);
+    bool   next_hello(int64_t now, Job* job);
     void   met(const Job& job, const Id& id, const char* name, uint64_t session, uint32_t seq, int64_t now);
     void   failed(Peer& p, Err e, int64_t now);
-    int    on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, char* out, size_t cap);
+    int    on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, int64_t now, char* out, size_t cap);
 
     Hooks    hooks_{};
     uint8_t  s_ver_ = 0;
     uint8_t  key_[16]{};
     Id       id_{};
     char     name_[kNameMax + 1]{};
-    uint64_t session_ = 0;
+    uint64_t session_ = 0;            // 0: none, the next hello makes one
+    int64_t  session_ms_ = 0;
     size_t   n_ = 0;
     Peer     peer_[kPeersMax]{};
     size_t   n_out_ = 0;

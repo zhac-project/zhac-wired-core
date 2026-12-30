@@ -171,12 +171,8 @@ bool Core::name_free(const char* name, const Id& owner) const {
     return i < 0 || peer_[i].id == owner;
 }
 
-// Every number given out for the old session is worthless from here on.
-void Core::new_session() {
-    hooks_.random(&session_, sizeof session_);
-    if (!session_) session_ = 1;
-    for (size_t i = 0; i < n_; i++) peer_[i].taken = 0;
-}
+// Whether this hub's session is at most `max` old.
+bool Core::session_ok(int64_t now, int64_t max) const { return session_ && now - session_ms_ <= max; }
 
 void Core::ask(uint32_t ip) {
     if (!ip_ok(ip) || n_ask_ == std::size(ask_)) return;
@@ -222,7 +218,6 @@ void Core::begin(const Hooks& h, const Stored& s) {
         memcpy(p.name, s.hub[i].name, sizeof p.name);
         p.ip = ip;
     }
-    new_session();
 }
 
 bool Core::take_changed(Stored* out) {
@@ -249,7 +244,6 @@ void Core::start_group(const uint8_t key[16], const char* name) {
     memcpy(key_, key, sizeof key_);
     hooks_.random(id_.b, sizeof id_.b);
     snprintf(name_, sizeof name_, "%s", name);
-    new_session();
     changed_ = true;
     search();
 }
@@ -307,7 +301,7 @@ Err Core::remove(const char* name) {
     for (size_t j = n_out_; j-- > 0;) if (out_[j].to == peer_[i].id) drop(j);
     std::move(peer_ + i + 1, peer_ + n_, peer_ + i);
     n_--;
-    new_session();   // the last number taken from it is forgotten: what was signed for this session must not count again
+    session_ = 0;   // the last number taken from it is forgotten: what was signed for this session must not count again
     changed_ = true;
     return Err::NONE;
 }
@@ -416,7 +410,7 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     const char *op = d["op"], *from = d["from"], *m = d["mac"];
     Id id;
     if (!op || !m || !parse_id(from, &id)) return error(out, cap, 400, "bad");
-    if (!strcmp(op, "hello")) return on_hello(from, d["name"], d["nonce"], m, from_ip, out, cap);
+    if (!strcmp(op, "hello")) return on_hello(from, d["name"], d["nonce"], m, from_ip, now, out, cap);
     if (strcmp(op, "event")) return error(out, cap, 400, "bad");
 
     const char *to = d["to"], *event = d["event"];
@@ -430,7 +424,7 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     if (!mac_ok(text, m)) return error(out, cap, 403, "group");
     if (dst != id_) return error(out, cap, 409, "other");   // this address was another hub's
     Peer* p = by_id(id);
-    if (!p || session != session_ || seq < p->taken) return error(out, cap, 409, "hello");
+    if (!p || session != session_ || !session_ok(now, 2 * kSessionMs) || seq < p->taken) return error(out, cap, 409, "hello");
     event_ok_text(text, from, to, session, seq);
     if (!mac(text, sig)) return error(out, cap, 500, "crypto");
     if (seq > p->taken) {   // else the answer to it got lost: the same answer again
@@ -446,7 +440,8 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     return 200;
 }
 
-int Core::on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, char* out, size_t cap) {
+int Core::on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, int64_t now, char* out,
+                   size_t cap) {
     uint8_t raw[16];
     Id id;
     parse_id(from, &id);
@@ -461,6 +456,11 @@ int Core::on_hello(const char* from, const char* name, const char* nonce, const 
     // Nothing is stored here: this may be an old message sent again from anywhere. Ask that address who it is.
     if (!p || p->ip != ip || strcmp(p->name, name)) ask(ip);
     else if (p->seen != Seen::UP) p->greet = true;
+    if (!session_ok(now, kSessionMs)) {
+        hooks_.random(&session_, sizeof session_);
+        if (!session_) session_ = 1;
+        session_ms_ = now;
+    }
     const uint32_t taken = p ? p->taken : 0;
     id_hex(id_, me);
     hello_ok_text(text, from, nonce, me, name_, session_, taken);
@@ -486,69 +486,80 @@ void Core::hello(uint32_t ip, Job* job) {
              job->nonce, sig);
 }
 
+static void until(int64_t t, int64_t now, Job* job) { job->wait_ms = std::clamp<int64_t>(t - now, 1, job->wait_ms); }
+
 void Core::next(int64_t now, Job* job) {
     *job = Job{};
     job->group = group_;
     job->wait_ms = 60000;
     if (!in_group()) return;
-    auto until = [&](int64_t t) { job->wait_ms = std::clamp<int64_t>(t - now, 1, job->wait_ms); };
-
     for (size_t i = 0; i < n_out_;) {
         const Out& o = out_[i];
-        if (now - o.born < kEventLifeMs) { until(o.born + kEventLifeMs); i++; continue; }
+        if (now - o.born < kEventLifeMs) { until(o.born + kEventLifeMs, now, job); i++; continue; }
         if (Peer* p = by_id(o.to)) {
             p->lost++;
             logf(true, "event %s did not reach %s: %s", o.event, p->name, p->err == Err::NONE ? "no time" : err_word(p->err));
         }
         drop(i);
     }
-    // One hub's events go in their order: only its first one is due. Hubs that answered last time first.
-    for (const bool down : {false, true}) {
-        for (size_t i = 0; i < n_out_; i++) {
-            Out& o = out_[i];
-            Peer* p = by_id(o.to);
-            if ((p->seen == Seen::DOWN) != down || std::any_of(out_, out_ + i, [&](const Out& e) { return e.to == o.to; })) continue;
-            if (o.due > now) { until(o.due); continue; }
-            job->known = true;
-            job->to = p->id;
-            if (!p->session) return hello(p->ip, job);
-            if (!o.seq) o.seq = ++p->sent;
-            char text[kTextMax], sig[65] = "", me[13], to[13];
-            id_hex(id_, me);
-            id_hex(p->id, to);
-            event_text(text, me, to, p->session, o.seq, o.hop, o.event);
-            mac(text, sig);
-            job->kind = Job::EVENT;
-            job->ip = p->ip;
-            job->no = o.no;
-            snprintf(job->body, sizeof job->body, "{\"op\":\"event\",\"from\":\"%s\",\"to\":\"%s\",\"session\":\"%016" PRIx64
-                     "\",\"seq\":%" PRIu32 ",\"hop\":%u,\"event\":\"%s\",\"mac\":\"%s\"}", me, to, p->session, o.seq, o.hop, o.event, sig);
-            return;
-        }
+    // A hub that did not answer last time costs 1.5 s a try: its events wait for all the rest, also for what finds a hub
+    // that has another address now.
+    if (next_event(false, now, job) || next_hello(now, job)) return;
+    next_event(true, now, job);
+}
+
+// The next event for a hub that did not answer last time (`down`), or for one of the others.
+bool Core::next_event(bool down, int64_t now, Job* job) {
+    Out* o = nullptr;   // the one due longest: two silent hubs must not take all the turns
+    for (size_t i = 0; i < n_out_; i++) {
+        Out& e = out_[i];
+        // One hub's events go in their order: only its first one is due.
+        if ((by_id(e.to)->seen == Seen::DOWN) != down || std::any_of(out_, out_ + i, [&](const Out& x) { return x.to == e.to; })) continue;
+        if (e.due > now) until(e.due, now, job);
+        else if (!o || e.due < o->due) o = &e;
     }
+    if (!o) return false;
+    Peer* p = by_id(o->to);
+    job->known = true;
+    job->to = p->id;
+    if (!p->session) { hello(p->ip, job); return true; }
+    if (!o->seq) o->seq = ++p->sent;
+    char text[kTextMax], sig[65] = "", me[13], to[13];
+    id_hex(id_, me);
+    id_hex(p->id, to);
+    event_text(text, me, to, p->session, o->seq, o->hop, o->event);
+    mac(text, sig);
+    job->kind = Job::EVENT;
+    job->ip = p->ip;
+    job->no = o->no;
+    snprintf(job->body, sizeof job->body, "{\"op\":\"event\",\"from\":\"%s\",\"to\":\"%s\",\"session\":\"%016" PRIx64
+             "\",\"seq\":%" PRIu32 ",\"hop\":%u,\"event\":\"%s\",\"mac\":\"%s\"}", me, to, p->session, o->seq, o->hop, o->event, sig);
+    return true;
+}
+
+bool Core::next_hello(int64_t now, Job* job) {
     if (n_ask_) {
         const uint32_t ip = ask_[0];
         std::move(ask_ + 1, ask_ + n_ask_, ask_);
         n_ask_--;
-        return hello(ip, job);
+        hello(ip, job);
+        return true;
     }
     for (size_t i = 0; i < n_; i++) {
         if (!peer_[i].greet) continue;
         peer_[i].greet = false;
         job->known = true;
         job->to = peer_[i].id;
-        return hello(peer_[i].ip, job);
+        hello(peer_[i].ip, job);
+        return true;
     }
-    if (search_) {
-        if (now >= search_due_) {
-            search_ = false;
-            busy_ = true;
-            search_due_ = now + kSearchGapMs;
-            job->kind = Job::SEARCH;
-            return;
-        }
-        until(search_due_);
-    }
+    if (!search_) return false;
+    if (now < search_due_) { until(search_due_, now, job); return false; }
+    search_ = false;
+    busy_ = true;
+    search_due_ = now + kSearchGapMs;
+    job->kind = Job::SEARCH;
+    return true;
 }
 
 void Core::found(const Found* f, size_t n) {
@@ -600,14 +611,13 @@ void Core::met(const Job& job, const Id& id, const char* name, uint64_t session,
     }
     p->seen = Seen::UP;
     p->err = free ? Err::NONE : Err::NAME_TAKEN;
-    p->greet = false;
     p->ok_ms = now;
     const bool same = p->session == session;
     p->session = session;
     p->sent = same ? std::max(p->sent, seq) : seq;
     for (size_t i = 0; i < n_out_; i++) {
         if (!(out_[i].to == id)) continue;
-        if (out_[i].seq && same && seq >= out_[i].seq) { drop(i); break; }   // it had arrived, only the answer had not
+        if (out_[i].seq && seq >= out_[i].seq) { drop(i); break; }   // it had arrived, only the answer had not
         if (!same) out_[i].seq = 0;
         if (!out_[i].asked_hello) out_[i].due = now;
         break;
@@ -619,6 +629,7 @@ void Core::done(const Job& job, int status, const char* answer, size_t n, int64_
     JsonDocument d;
     if (status && deserializeJson(d, answer, n)) d.clear();
     const char *word = d["error"] | "", *m = d["mac"];
+    const bool silent = !status || status == 503;   // 503: that hub is in safe mode
     Peer* p = job.known ? by_id(job.to) : nullptr;
     if (job.known && !p) return;   // removed meanwhile
     char text[kTextMax], me[13];
@@ -642,7 +653,7 @@ void Core::done(const Job& job, int status, const char* answer, size_t n, int64_
             out_[i].due = out_[i].asked_hello ? now + kRetryMs : now;
             out_[i].asked_hello = true;
         } else {
-            failed(*p, !status ? Err::NO_ANSWER : status == 403 && !strcmp(word, "group") ? Err::OTHER_GROUP : Err::NOT_A_HUB, now);
+            failed(*p, silent ? Err::NO_ANSWER : status == 403 && !strcmp(word, "group") ? Err::OTHER_GROUP : Err::NOT_A_HUB, now);
         }
         return;
     }
@@ -650,7 +661,7 @@ void Core::done(const Job& job, int status, const char* answer, size_t n, int64_
     const char *id_text = d["id"], *name = d["name"];
     Id id;
     uint64_t session;
-    Err e = !status ? Err::NO_ANSWER : Err::NOT_A_HUB;
+    Err e = silent ? Err::NO_ANSWER : Err::NOT_A_HUB;
     if (status == 200 && parse_id(id_text, &id) && name_ok(name) && session_from(d["session"], &session) && session) {
         const uint32_t seq = d["seq"] | 0u;
         hello_ok_text(text, me, job.nonce, id_text, name, session, seq);

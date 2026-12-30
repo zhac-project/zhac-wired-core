@@ -39,6 +39,7 @@ struct Hub {
     bool on = true;
     bool web_server = false;       // not a hub any more: a device that says 200 to everything,
     std::string says = "{\"ok\":true}";   //   with this
+    int says_status = 200;
     bool mdns = true;
     std::vector<std::string> got;  // "house_a/door@1": raised here, with its hop
     std::vector<std::string> warned;
@@ -79,7 +80,7 @@ static int post(uint32_t to, uint32_t from, const std::string& body, std::string
     s_wire.push_back({to, body});
     for (Hub* h : s_net) {
         if (h->addr != to || !h->on) continue;
-        if (h->web_server) { *answer = h->says; return 200; }
+        if (h->web_server) { *answer = h->says; return h->says_status; }
         char out[kMsgMax] = "";
         Hub* was = s_now;
         s_now = h;
@@ -295,6 +296,90 @@ static void test_losses() {
     CHECK(!has(a.state(), "\"up\":false"), "  and as there again as soon as it starts, without an event");
 }
 
+// Hubs that do not answer cost the task 1.5 s a try: they must not keep it from one that would.
+static void test_silent() {
+    printf("silent hubs beside others, and events all the time\n");
+    auto often = [](Hub& a, int n) { for (int i = 0; i < n; i++) { a.send("*", "e"); run(4000); } };
+    {
+        Hub a(1), b(2), c(3);
+        group({{&a, "a"}, {&b, "b"}, {&c, "c"}});
+        b.on = false;
+        c.addr = ip(33);
+        often(a, 15);
+        CHECK(c.got.size() >= 14, "one is off, the other has a new address: that one is found");
+    }
+    {
+        Hub a(1), b(2), c(3);
+        group({{&a, "a"}, {&b, "b"}, {&c, "c"}});
+        b.addr = ip(32);
+        c.addr = ip(33);
+        often(a, 15);
+        CHECK(b.got.size() >= 14 && c.got.size() >= 14, "both have new addresses");
+    }
+    Hub a(1), b(2), c(3), d(4);
+    group({{&a, "a"}, {&b, "b"}, {&c, "c"}, {&d, "d"}});
+    a.mdns = false;
+    b.on = c.on = false;
+    s_fate = [&](Hub& h, const Job& j) { return &h == &a && j.ip == d.addr ? Fate::NO_REQUEST : Fate::OK; };
+    often(a, 3);
+    s_fate = nullptr;
+    d.got.clear();
+    often(a, 10);
+    CHECK(d.got.size() >= 9, "two are off, the third did not answer once, and no mDNS: the third gets its turn");
+}
+
+// What was given up must not happen later: a busy hub takes a request from its queue long after the sender closed it.
+static void test_late() {
+    printf("late events\n");
+    Hub a(1), b(2), c(3);
+    group({{&a, "a"}, {&b, "b"}, {&c, "c"}});
+    std::string held;
+    s_fate = [&](Hub& h, const Job& j) {
+        if (&h != &a || j.kind != Job::EVENT) return Fate::OK;
+        held = j.body;
+        return Fate::NO_REQUEST;
+    };
+    a.send("b", "gate");
+    run(12000);
+    s_fate = nullptr;
+    CHECK(warned(a, "gate") && !held.empty(), "an event is given up");
+    run(10000);
+    std::string ans;
+    CHECK(post(b.addr, a.addr, held, &ans) == 409 && b.got.empty(), "  and refused when it comes later all the same");
+    {
+        Hub x(11), y(12);   // nobody else there whose hello would make a new session
+        group({{&x, "x"}, {&y, "y"}});
+        s_fate = [&](Hub&, const Job& j) { held = j.body; return Fate::NO_REQUEST; };
+        x.send("y", "gate");
+        run(50);
+        x.on = false;
+        run(21000);
+        CHECK(post(y.addr, x.addr, held, &ans) == 409 && y.got.empty(), "  also when nothing else was said in between");
+        s_fate = nullptr;
+    }
+    run(60000);
+    a.send("b", "x");
+    run(200);
+    CHECK(only(b.got, {"a/x@1"}), "after a quiet minute an event arrives at once");
+    b.got.clear();
+    int n = 0;
+    s_fate = [&](Hub& h, const Job& j) { return &h == &a && j.kind == Job::EVENT && n++ < 1 ? Fate::NO_ANSWER : Fate::OK; };
+    a.send("b", "y");
+    run(200);
+    s_now = &b;
+    b.core->remove("c");
+    b.save();
+    run(5000);
+    s_fate = nullptr;
+    CHECK(only(b.got, {"a/y@1"}), "the answer got lost and another hub is removed there: still raised once");
+    b.web_server = true;   // b in safe mode
+    b.says = "{\"error\":\"safe_mode\"}";
+    b.says_status = 503;
+    a.send("b", "z");
+    run(500);
+    CHECK(has(a.state(), "\"error\":\"no_answer\""), "a hub in safe mode is one that does not answer, not a stranger");
+}
+
 static void test_restarts() {
     printf("restarts and old messages\n");
     Hub a(1), b(2);
@@ -463,6 +548,23 @@ static void test_under_way() {
     }
     Hub a(1), b(2);
     group({{&a, "a"}, {&b, "b"}});
+    {
+        Job j;
+        std::string ans;
+        s_now = &a;
+        a.core->search();
+        do { a.core->next(s_clock, &j); if (j.kind == Job::SEARCH) a.core->found(nullptr, 0); } while (j.kind == Job::SEARCH);
+        const int st = post(j.ip, a.addr, j.body, &ans);
+        s_now = &a;
+        a.core->rename("a2");
+        a.core->done(j, st, ans.data(), ans.size(), s_clock);
+        a.save();
+        run(3000);
+        CHECK(j.kind == Job::HELLO && b.knows("a2"), "renamed while a hello with the old name was under way: the new one is told too");
+        a.core->rename("a");
+        a.save();
+        run(3000);
+    }
     const std::string code = a.code();
     a.core->leave();
     a.save();
@@ -571,6 +673,8 @@ int main() {
     test_parts();
     test_group();
     test_losses();
+    test_silent();
+    test_late();
     test_restarts();
     test_addresses();
     test_under_way();

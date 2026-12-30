@@ -246,7 +246,12 @@ esp_err_t reply_error(httpd_req_t* req, const char* word) {   // a word the page
     return reply(req, "400 Bad Request", out);
 }
 
+esp_err_t reply_safe_mode(httpd_req_t* req) {
+    return reply(req, "503 Service Unavailable", "{\"error\":\"safe_mode\"}");
+}
+
 esp_err_t handle_get(httpd_req_t* req) {
+    if (!s_task) return reply_safe_mode(req);
     char* out = static_cast<char*>(std::malloc(hublink::kStateMax));
     if (!out) return reply(req, "500 Internal Server Error", "{\"error\":\"oom\"}");
     {
@@ -261,6 +266,7 @@ esp_err_t handle_get(httpd_req_t* req) {
 // {"op":"create","name"}, join (code, name), rename (name), add (ip), remove (name), leave, search: the answer is GET's.
 // {"op":"code"}: {"code"}.
 esp_err_t handle_post(httpd_req_t* req) {
+    if (!s_task) return reply_safe_mode(req);
     char body[192];
     const int n = http_read_body(req, body, sizeof body);
     JsonDocument d;
@@ -296,7 +302,7 @@ esp_err_t handle_post(httpd_req_t* req) {
 esp_err_t handle_link(httpd_req_t* req) {
     sec_headers(req);
     if (!auth_request_allowed(req)) return auth_reply_cross_site(req);
-    if (!s_task) return reply(req, "503 Service Unavailable", "{\"error\":\"safe_mode\"}");
+    if (!s_task) return reply_safe_mode(req);
     char body[hublink::kMsgMax], out[hublink::kMsgMax] = "{\"error\":\"bad\"}";
     const int n = http_read_body(req, body, sizeof body);
     int status = 400;
