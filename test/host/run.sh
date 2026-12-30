@@ -27,6 +27,9 @@
 #   mqtt_state/ the <root>/devices/<IEEE>/state publisher (mqtt_glue.cpp): the whole state per report, retained; a
 #             press at once, not retained; a secret never retained; a removed device's state cleared (research
 #             2026-11-18 A12)
+#   random_source/ the chip's noise source (hub_random.cpp) on before anything draws a key, on both chips; the one check that
+#             it moves
+#   zigbee_change/ zigbee.settings.set (ws_bridge.cpp): a new network key or channel started or refused
 #   zb_import/ the network import core (zb_import_core.cpp, R2): the import JSON v1 parsed and validated, the preview
 #             reply (never the network key), the device records, the frame counter target (pure C++, no stubs, no MUTANT hook)
 #   release_sig/ the signed-release core (release_sig_core.h, release_keys.h, R3): a DER ECDSA signature into raw r||s, the

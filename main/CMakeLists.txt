@@ -42,6 +42,7 @@ idf_component_register(
         "ota_sig.cpp"
         "supervisor.cpp"
         "auth.cpp"
+        "hub_random.cpp"
         "backup.cpp"
         "device_ota.cpp"
         "ota_feed_core.cpp"
@@ -105,7 +106,7 @@ idf_component_register(
         # auth.cpp: PSA hashing for the admin password; getpeername for lockout.
         mbedtls
         lwip
-        # auth.cpp: bootloader_random_enable/disable around the first-boot token (review HS-15).
+        # hub_random.cpp: bootloader_random_enable, the noise source behind esp_random().
         bootloader_support
         # IDF v6.0 split the monolithic `driver` component; `driver/gpio.h`
         # now comes from esp_driver_gpio. Requiring `driver` builds but the

@@ -73,9 +73,10 @@ uint16_t esp_zigbee_backend_pan_id(void);
 
 // The running network, for the open backup export (R2): coordinator address,
 // PAN id, extended PAN id, channel and THE NETWORK KEY in `out` (min_fc 0),
-// the outgoing NWK frame counter in `nwk_fc`. False while the stack is not
+// the outgoing NWK frame counter in `nwk_fc`, the number of the key (0 until
+// it is changed) in `key_seq`. False while the stack is not
 // running or holds no network. Wipe `out` (zbstage::wipe) once used.
-bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc);
+bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc, uint8_t* key_seq);
 
 // Wall-clock seconds for ZapDevice::last_seen, which the web UI reads as Unix
 // time. 0 until SNTP has set
@@ -103,6 +104,19 @@ bool esp_zb_groupcast_onoff(uint16_t group_id, uint8_t cmd);
 // Whether the stack keeps the code across a restart is not confirmed: add it shortly before the pairing.
 enum class InstallCodeAdd : uint8_t { OK, BUSY, FAILED };
 InstallCodeAdd esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_t len);
+
+// A new network key (16 random bytes, copied) or another channel (11..26) for the running network; its devices stay
+// (esp_zb_net_change.h). nullptr = started, about 40 s; else "not_ready", "busy", "oom", "bad_channel".
+const char* esp_zb_change_key(const uint8_t key[16]);
+const char* esp_zb_change_channel(uint8_t channel);
+// The last change since the start: what "key" / "channel" (nullptr = none), state "running" / "done" / "failed", and
+// for the last one error "not_saved", "not_sent" (nothing changed), "restart_needed", "hub_did_not_move".
+struct ZbNetChange { const char* what; const char* state; const char* error; };
+ZbNetChange esp_zb_net_change(void);
+// False for a key made by a version whose random numbers could be guessed, and until the network runs.
+bool esp_zigbee_backend_key_is_new(void);
+// 0 = no network.
+uint8_t esp_zigbee_backend_channel(void);
 
 // A device that sleeps between polls (a direct child's rx_on_when_idle, else a
 // battery power source). It misses broadcasts, groupcasts included.

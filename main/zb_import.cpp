@@ -281,7 +281,8 @@ esp_err_t handle_export(httpd_req_t* req) {
     if (!rows) return reply(req, "503 Service Unavailable", "{\"error\":\"no_memory\"}");
     zbstage::Stage st{};
     uint32_t fc = 0;
-    if (!esp_zigbee_backend_network_params(&st, &fc)) {
+    uint8_t key_seq = 0;
+    if (!esp_zigbee_backend_network_params(&st, &fc, &key_seq)) {
         heap_caps_free(rows);
         return reply(req, "503 Service Unavailable", "{\"error\":\"zigbee_not_running\"}");
     }
@@ -296,6 +297,7 @@ esp_err_t handle_export(httpd_req_t* req) {
     net.ext_pan = st.ext_pan;
     net.channel = st.channel;
     memcpy(net.key, st.key, sizeof net.key);
+    net.key_seq = key_seq;
     net.nwk_fc = zbimport::export_frame_counter(fc);
     zbstage::wipe(&st, sizeof st);
     const size_t cap = zbimport::kExportBase + zbimport::kExportPerDevice * n;

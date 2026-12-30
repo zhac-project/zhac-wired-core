@@ -456,6 +456,13 @@ static void test_export() {
           d["channel_mask"].size() == 1 && d["channel_mask"][0] == 15, "nwk_update_id 0, security level 5, channel, channel_mask [channel]");
     JsonObject k = d["network_key"];
     CHECK(strcmp(k["key"] | "", kKeyHex) == 0 && k["sequence_number"] == 0 && k["frame_counter"] == 123456, "network key in byte order, sequence 0, frame counter");
+    {   // a network whose key was changed: the number goes along, or the import would run the key under the wrong one
+        Network r = ex_net();
+        r.key_seq = 3;
+        JsonDocument dr;
+        CHECK(!deserializeJson(dr, export_str(r, kRows, 2, "v", (uint32_t)kNow)) && dr["network_key"]["sequence_number"] == 3,
+              "the key's sequence number is written");
+    }
     JsonArray dv = d["devices"];
     CHECK(dv.size() == 2 && strcmp(dv[0]["ieee_address"] | "", "00158d0001234567") == 0 && strcmp(dv[0]["nwk_address"] | "", "c9e8") == 0 &&
           strcmp(dv[1]["ieee_address"] | "", "00124b00deadbeef") == 0 && strcmp(dv[1]["nwk_address"] | "", "0001") == 0, "devices in order, 16 and 4 digits");

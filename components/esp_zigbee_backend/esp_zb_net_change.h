@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// esp_zb_net_change.h -- the order of the steps when a running network gets a new key or channel and its devices stay.
+// Pure: the stack, NVS and the clock come in as Ops, so the host test can lose frames and cut the power at every step.
+//
+// Every node keeps two keys, the active one and a spare. The hub sends the new key as the spare, then tells everybody
+// to switch, then switches itself. A device that missed it asks the hub again when it finds it cannot talk any more.
+#pragma once
+
+#include <cstdint>
+#include <cstring>
+
+#include "include/zb_import_stage.h"   // zbstage::wipe
+
+// The number of the key in use. Under the SDK lock.
+uint8_t esp_zb_net_change_key_seq();
+// On the stack task, once the network resumed: finishes a key change the power cut short.
+void esp_zb_net_change_resume();
+// The network's key was made by a firmware with a working noise source (a network formed, or its key changed).
+void esp_zb_net_change_mark_key();
+
+namespace zbnet {
+
+enum : uint8_t { STAGE_SENT = 1, STAGE_SWITCH = 2 };
+
+// In NVS from the first broadcast until the hub has switched.
+struct KeyRecord {
+    uint8_t ver = 1;
+    uint8_t stage = 0;
+    uint8_t seq = 0;
+    uint8_t key[16] = {};
+    ~KeyRecord() { zbstage::wipe(key, sizeof key); }
+};
+
+constexpr uint32_t kKeyGapMs    = 10000;   // over the 9 s a broadcast may travel, so the repeats do not overlap
+constexpr uint32_t kSwitchGapMs = 3000;
+constexpr int      kKeySends    = 3;
+constexpr int      kSwitchSends = 2;
+constexpr uint32_t kChannelWaitMs = 30000;   // the stack moves 9 s after the request
+
+// nullptr = done; else a stable word for the page. After "not_sent" and "not_saved" the network is as it was.
+template <class Ops>
+const char* change_key(Ops& o, const uint8_t key[16], uint8_t current_seq) {
+    KeyRecord r;
+    r.stage = STAGE_SENT;
+    r.seq = static_cast<uint8_t>(current_seq + 1);
+    std::memcpy(r.key, key, sizeof(r.key));
+    int sent = 0;
+    if (!o.save(r)) return "not_saved";
+    for (int i = 0; i < kKeySends; i++) {
+        sent += o.send_key(r.key, r.seq);
+        o.wait_ms(kKeyGapMs);
+    }
+    if (!sent) { o.drop(); return "not_sent"; }
+    // From here on a restart finishes the change: some devices may have switched.
+    r.stage = STAGE_SWITCH;
+    if (!o.save(r)) { o.drop(); return "not_saved"; }
+    sent = 0;
+    for (int i = 0; i < kSwitchSends; i++) {
+        sent += o.send_switch(r.seq);
+        o.wait_ms(kSwitchGapMs);
+    }
+    if (!sent) { o.drop(); return "not_sent"; }
+    if (!o.switch_self(r.key, r.seq)) return "restart_needed";   // the record stays, the next start finishes it
+    o.drop();
+    return nullptr;
+}
+
+// At boot, once the network runs. True = the hub still has to switch to r.key.
+inline bool finish_at_boot(const KeyRecord& r, uint8_t current_seq) {
+    return r.ver == 1 && r.stage == STAGE_SWITCH && r.seq != current_seq;
+}
+
+// Each node moves on its own, 9 s after it heard the request; the hub asks itself first, so that a stack that refuses
+// tells no device to leave.
+template <class Ops>
+const char* change_channel(Ops& o, uint8_t channel) {
+    if (o.channel() == channel) return nullptr;
+    if (!o.move_self(channel)) return "not_sent";
+    o.move_all(channel);
+    for (uint32_t t = 0; t < kChannelWaitMs; t += 1000) {
+        o.wait_ms(1000);
+        if (o.channel() == channel) return nullptr;
+    }
+    return "hub_did_not_move";
+}
+
+}  // namespace zbnet

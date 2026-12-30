@@ -155,6 +155,17 @@ void api_status_fill(JsonObject doc) {
     doc["zigbee_present"] = radio_present();
     doc["zigbee_ok"]      = radio_ok();
     if (const char* e = esp_zigbee_backend_last_error()) doc["radio_error"] = e;
+    if (const uint8_t ch = esp_zigbee_backend_channel()) {   // a network runs
+        doc["zigbee_channel"] = ch;
+        // Made by a version whose random numbers could be guessed: the page asks for a new one.
+        doc["zigbee_key_old"] = !esp_zigbee_backend_key_is_new();
+    }
+    if (const ZbNetChange c = esp_zb_net_change(); c.what) {   // the last new key or channel since the start
+        JsonObject o = doc["zigbee_change"].to<JsonObject>();
+        o["what"] = c.what;
+        o["state"] = c.state;
+        if (c.error) o["error"] = c.error;
+    }
     doc["device_count"]   = pool_count_active();
 
     // MQTT
@@ -168,6 +179,7 @@ void api_status_fill(JsonObject doc) {
     doc["metrics_enabled"] = sys_metrics_enabled();
     doc["ap_disabled"]     = sys_ap_disabled();
     fill_auth(doc);
+    if (auth_token_old()) doc["token_old"] = true;   // made by a version whose random numbers could be guessed; signed-in callers only
     if (sys_storage_error()) doc["storage_error"] = true;   // NVS unusable at boot; nothing erased; Settings offers the reset
     if (const char* f = sys_start_failure()) doc["start_failure"] = f;   // R13: rules, alarm or timers did not start
     // Schedules (cron rules, Lua on_cron) wait until SNTP has set the clock;

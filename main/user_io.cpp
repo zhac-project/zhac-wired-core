@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hub_random.h"
 #include "led_strip.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -292,6 +293,7 @@ bool setup_adc(const UserIoPin& p, PinRt& r) {
     if (adc_oneshot_io_to_channel(p.gpio, &r.adc_unit, &r.adc_chan) != ESP_OK) FAIL("no ADC channel");
     adc_oneshot_unit_handle_t& unit = s_adc[r.adc_unit];
     if (!unit) {
+        hub_random_free_adc();
         adc_oneshot_unit_init_cfg_t uc = {};
         uc.unit_id = r.adc_unit;
         if (adc_oneshot_new_unit(&uc, &unit) != ESP_OK) { unit = nullptr; FAIL("ADC unit busy"); }
