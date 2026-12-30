@@ -290,6 +290,7 @@ static void cmd_status(int fd, uint32_t id) {
     if (fd == REMOTE_VIRTUAL_FD) {   // where the home is stays on the hub; the sun's times would tell it too
         for (const char* key : {"location", "sunrise", "sunset"}) data.remove(key);
     }
+    if (fd == REMOTE_VIRTUAL_FD) data.remove("http_allow");   // the names of what else is in the home stay on the hub
     reply_data(fd, id, data);
 }
 

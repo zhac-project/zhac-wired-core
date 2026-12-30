@@ -6,6 +6,7 @@
 #include "stubs.h"
 #include "sys_state.h"
 #include "sun.h"
+#include "http_out.h"
 #include "log_cloud.h"   // logcloud::*, log_cloud_on_setting()
 #include "ws_bridge.h"   // the real declaration of ws_push_hub_caps()
 #include "remote_allow.h"

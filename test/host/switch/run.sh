@@ -25,6 +25,7 @@ AJ=$(cd "$H/../../../../zhac-components/components/arduinojson/src" && pwd)
 NC=$(cd "$H/../../../../zhac-components/components/ws_server/include" && pwd)   # utf8_seq.h
 RCD=$(cd "$H/../../../../zhac-components/components/remote_client" && pwd)     # remote_allow.*
 CP=$(cd "$H/../../../../zhac-components/components/cron_parser" && pwd)         # sun.*
+HO=$(cd "$H/../../../../zhac-components/components/http_out" && pwd)           # http_out_core.*
 ZB=$(cd "$H/../../../components/esp_zigbee_backend/include" && pwd)            # zb_link_stats.h, esp_zb_linkstat.h (R8)
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-switch.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -66,14 +67,15 @@ esac
 
 cd "$W"
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-FLAGS="-std=c++20 -g -fsanitize=address,undefined -Wall -Wextra -I. -I$AJ -I$NC -I$RCD/include -I$ZB -I$CP/include"
+FLAGS="-std=c++20 -g -fsanitize=address,undefined -Wall -Wextra -I. -I$AJ -I$NC -I$RCD/include -I$ZB -I$CP/include -I$HO/include"
 g++ $FLAGS -c sys_state.cpp -o sys_state.o
 g++ $FLAGS -c log_cloud_core.cpp -o log_cloud_core.o
 g++ $FLAGS -c slice_tu.cpp -o slice_tu.o
 g++ $FLAGS -c harness.cpp -o harness.o
 g++ $FLAGS -c "$RCD/remote_allow.cpp" -o remote_allow.o
 g++ $FLAGS -c "$CP/sun.cpp" -o sun.o
-g++ $FLAGS sys_state.o log_cloud_core.o slice_tu.o harness.o remote_allow.o sun.o -o harness
+g++ $FLAGS -c "$HO/http_out_core.cpp" -o http_out_core.o
+g++ $FLAGS sys_state.o log_cloud_core.o slice_tu.o harness.o remote_allow.o sun.o http_out_core.o -o harness
 set +e
 ./harness
 rc=$?

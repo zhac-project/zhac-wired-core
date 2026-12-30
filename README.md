@@ -114,7 +114,7 @@ guides are in [zhac-docs](https://github.com/zhac-project/zhac-docs#documentatio
   devices, groups, native ZCL group membership so zone remotes (MiBoxer FUT089Z and the like)
   are heard, and a live map of the mesh.
 - **Automations:** rules (a small DSL, with recipes in the web UI), device timers ("on for 30
-  minutes", "off in an hour") that the hub keeps through a restart, and Lua scripts.
+  minutes", "off in an hour") that the hub keeps through a restart, and Lua scripts. Both can call web servers you allow.
 - **Safety:** a built-in alarm with profiles for intrusion, water, fire and gas, with sirens,
   keypads and Telegram messages.
 - **The board itself:** its own pins as relays, buttons, LEDs, voltage inputs and WS2812

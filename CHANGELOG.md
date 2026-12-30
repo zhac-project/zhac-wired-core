@@ -13,6 +13,9 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
+  wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
+  `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.
 - **Rules at sunrise and sunset.** Give the hub its location in **Settings > Time** (latitude and longitude, two decimals are
   kept), and rules can start with `Time#Sunrise` or `Time#Sunset`, with minutes before or after: `Time#Sunset-30`. The hub works
   the times out itself, without internet. API: `location` in `POST /api/settings` and `settings.set`; `location`, `sunrise` and

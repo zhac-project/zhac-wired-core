@@ -148,6 +148,7 @@ idf_component_register(
         mqtt
         arduinojson
         tg_gw
+        http_out
         lua_engine
         lua_cjson
         # lua_io.cpp calls the Lua C API. `lua` is georgik/lua, which
