@@ -11,6 +11,12 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
+  wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
+  `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.
+
 ### Fixed
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it

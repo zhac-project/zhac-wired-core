@@ -92,6 +92,7 @@
 #include "ws_bridge.h"
 #include "ws_server.h"
 #include "zap_common.h"
+#include "http_out.h"
 #include "tg_gw.h"
 #include "zap_store.h"
 #include "zhc_adapter.h"
@@ -334,6 +335,8 @@ extern "C" void app_main() {
                     ota_update_image_settled() && zap_store_is_ready() && zap_store_move_final());
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
+    http_out_init();      // which hosts http.get / http.post and Lua's zhac.http_* may call, from NVS
+    simple_rules_set_http_hooks(http_out_check, http_out_run_rule);
     if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");
     // What follows a device rename, in one place: rules re-resolve names, and
     // Home Assistant, the other open pages and the remote link see the new one

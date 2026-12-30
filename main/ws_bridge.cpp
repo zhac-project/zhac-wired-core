@@ -285,6 +285,7 @@ static void cmd_status(int fd, uint32_t id) {
     // Settings page showed every toggle off and the MQTT fields blank.
     JsonDocument data(psram_json());
     api_status_fill(data.to<JsonObject>());
+    if (fd == REMOTE_VIRTUAL_FD) data.remove("http_allow");   // the names of what else is in the home stay on the hub
     reply_data(fd, id, data);
 }
 

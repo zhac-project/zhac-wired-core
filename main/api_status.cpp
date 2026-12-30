@@ -38,6 +38,7 @@
 #include "ota_feed.h"   // R10: ota_feed_extra_sources
 #include "ws_server.h"
 #include "zigbee_pool.h"
+#include "http_out.h"
 #include "log_ring.h"
 #include "log_cloud.h"
 #include "log_cloud_core.h"
@@ -71,6 +72,13 @@ void api_status_fill_metrics(JsonObject d) {
     eth_get_status(&net);
     d["link_up"] = net.link_up;
     fill_remote_state(d);
+}
+
+// The hosts that rules and scripts may call, as the owner wrote them.
+[[gnu::noinline]] static void fill_http_hosts(JsonObject doc) {
+    char hosts[HTTP_OUT_HOSTS_MAX];
+    http_out_hosts(hosts, sizeof(hosts));
+    doc["http_allow"] = hosts;
 }
 
 // What the sign-in page needs before anyone has signed in.
@@ -183,6 +191,7 @@ void api_status_fill(JsonObject doc) {
         sys_get_timezone(tz, sizeof(tz));
         doc["timezone"] = tz;
     }
+    fill_http_hosts(doc);
     link_thresholds_json(doc["link_thresholds"].to<JsonObject>(), sys_link_thresholds());   // R8: weak-link limits, as settings.set takes them
     doc["log_mqtt_enabled"] = log_sinks_get_mqtt_enabled();
     doc["log_ws_enabled"]   = log_sinks_get_ws_enabled();
