@@ -343,7 +343,7 @@ address: from the time server the router offers with its lease, if any, else fro
 `pool.ntp.org`. On a network with no internet access and a router that offers none, name a
 time server on it under Settings → Time; otherwise the hub takes the time from the browser
 that opens its web UI, and needs that again after every power cut. Until it has the
-time, a device's "last seen" shows "—" and time-based rules (`Time#Cron`) wait.
+time, a device's "last seen" shows "—" and time-based rules (`Time#Cron`, `Time#Sunset`) wait.
 
 ## Build from source
 

@@ -11,6 +11,13 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **Rules at sunrise and sunset.** Give the hub its location in **Settings > Time** (latitude and longitude, two decimals are
+  kept), and rules can start with `Time#Sunrise` or `Time#Sunset`, with minutes before or after: `Time#Sunset-30`. The hub works
+  the times out itself, without internet. API: `location` in `POST /api/settings` and `settings.set`; `location`, `sunrise` and
+  `sunset` in the status, for signed-in callers on the local network only. Scripts: `zhac.sun()`.
+
 ### Fixed
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it

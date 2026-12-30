@@ -10,6 +10,7 @@
 #include "sys_state.h"
 #include "log_cloud.h"
 #include "remote_allow.h"   // the real zhac-components one: the keys the relay keeps local
+#include "sun.h"   // the real one: where the hub is
 #include "esp_zb_linkstat.h"   // zblink::Thresholds, and the declaration of the statistics hook below (R8)
 
 #include <map>
@@ -52,7 +53,7 @@ struct Fail { esp_err_t open, set, commit; };   // injected result per stage, ES
 static Fail g_fail{ESP_OK, ESP_OK, ESP_OK};
 static esp_err_t g_fail_ro = ESP_OK;             // read-only opens (NVS not usable at boot)
 static std::map<std::string, uint8_t> g_flash;   // durable "namespace/key" -> u8
-static std::map<std::string, std::string> g_flash_str;   // durable strings, set by the cases (nvs_set_str stores none)
+static std::map<std::string, std::string> g_flash_str;   // durable strings, set by the cases or by nvs_set_str
 static int g_opens_rw = 0;                       // read-write opens (a settings write starts with one)
 static int g_flash_writes = 0;                   // commits that changed a durable value
 static int g_commits = 0;                        // commits that went through
@@ -109,7 +110,10 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char* key, char* out, size_t* len) {
     *len = need;
     return ESP_OK;
 }
-esp_err_t nvs_set_str(nvs_handle_t, const char*, const char*) { return g_fail.set; }
+esp_err_t nvs_set_str(nvs_handle_t h, const char* key, const char* v) {
+    if (g_fail.set == ESP_OK && g_fail.commit == ESP_OK) g_flash_str[g_open.at(h).ns + "/" + key] = v;
+    return g_fail.set;
+}
 }
 
 // ---- neighbours with nothing to do here ------------------------------------------------------------------
@@ -617,6 +621,8 @@ int main() {
         sys_set_timezone("UTC0");
         ck("bad timezone: refused, MQTT untouched",
            !apply("{\"mqtt_root_topic\":\"home\",\"timezone\":\"not a zone\"}") && g_mqtt_applies == 0);
+        ck("bad location: refused, MQTT untouched",
+           !apply("{\"mqtt_root_topic\":\"home\",\"location\":\"Kyiv\"}") && g_mqtt_applies == 0);
         ck("bad NTP server: refused, nothing applied",
            !apply("{\"mqtt_root_topic\":\"home\",\"ntp_server\":\"bad host\"}") && g_mqtt_applies == 0 && g_ntp_sets == 0);
         ck("bad cloud control level: refused, MQTT untouched",
@@ -633,6 +639,17 @@ int main() {
         g_mqtt_saved = true;
         ck("all good: OK", apply("{\"mqtt_root_topic\":\"home\",\"timezone\":\"EET-2\"}") && g_mqtt_applies == 2 &&
            (sys_get_timezone(tz, sizeof(tz)), !strcmp(tz, "EET-2")));
+
+        // The hub's place, for Time#Sunrise and Time#Sunset.
+        char place[24];
+        ck("a location: OK", apply("{\"location\":\"50.4501, 30.5234\"}") && (sun_location(place, sizeof(place)), !strcmp(place, "50.45,30.52")));
+        sun_set_location("");
+        sys_state_init();
+        ck("a location is there after a restart", (sun_location(place, sizeof(place)), !strcmp(place, "50.45,30.52")));
+        ck("an empty location takes it away", apply("{\"location\":\"\"}") && (sun_location(place, sizeof(place)), !place[0]));
+        sun_set_location("1,1");
+        sys_state_init();
+        ck("and it stays away", (sun_location(place, sizeof(place)), !place[0]));
     }
 
     {   // R8: `link_thresholds`: checked with everything else before anything applies, merged into the current limits,

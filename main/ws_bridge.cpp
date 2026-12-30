@@ -285,6 +285,9 @@ static void cmd_status(int fd, uint32_t id) {
     // Settings page showed every toggle off and the MQTT fields blank.
     JsonDocument data(psram_json());
     api_status_fill(data.to<JsonObject>());
+    if (fd == REMOTE_VIRTUAL_FD) {   // where the home is stays on the hub; the sun's times would tell it too
+        for (const char* key : {"location", "sunrise", "sunset"}) data.remove(key);
+    }
     reply_data(fd, id, data);
 }
 
