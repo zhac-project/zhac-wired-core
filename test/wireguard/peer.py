@@ -138,6 +138,9 @@ check(w.cmd("status").startswith("connecting"), "a wrong shared key: connecting"
 w = Peer(hub); w.cmd(conf("192.168.7.0/24", "192.168.7.77/24")); wait(lambda: w.hs == 1); time.sleep(.3)
 w.lan(ping("192.168.7.50", "192.168.7.10")); check(wait(lambda: ("192.168.7.10", "192.168.7.50", "pong", 0) in w.clear), "a tunnel with the LAN's numbers: the LAN still works")
 w.tun(ping("192.168.7.60", "192.168.7.77")); check(wait(lambda: ("192.168.7.77", "192.168.7.60", "pong", 0) in w.inside), "and so does the tunnel"); w.close()
+w = Peer(hub); w.cmd(conf("192.168.7.0/24", "192.168.7.10/24")); wait(lambda: w.hs == 1); time.sleep(.3); w.inside.clear(); w.lan(syn("192.168.7.50", "192.168.7.10"))
+check(wait(lambda: ("192.168.7.10", "192.168.7.50", "synack", 40000) in w.clear), "a tunnel address that is the hub's own on the LAN: the page still opens from the LAN"); w.close()
+
 w = Peer(hub); w.cmd(conf("10.8.0.0/24, 198.51.100.0/24")); check(wait(lambda: w.hs == 1), "the server's own address among the allowed ones: the handshake still leaves on Ethernet"); time.sleep(.3)
 w.tun(ping("10.8.0.9", "10.8.0.5")); check(wait(lambda: ("10.8.0.5", "10.8.0.9", "pong", 0) in w.inside), "and the tunnel answers"); w.close()
 bad = [l for l in open("hub.log") if "ERROR" in l or ("runtime error" in l and "/components/lwip/" not in l)]   # lwIP's own unaligned write

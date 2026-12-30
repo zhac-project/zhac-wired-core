@@ -404,10 +404,14 @@ Settings → VPN. What to know:
 
 - Turn sign-in on first: everyone in the VPN reaches the hub's web page.
 - One server, over Ethernet, IPv4 inside the tunnel, one or two ranges in `AllowedIPs`.
-- With `AllowedIPs = 0.0.0.0/0` the hub answers whoever comes through the tunnel, but its own way to the internet stays the
-  router. Nothing is passed on between the tunnel and your LAN.
-- What belongs in the tunnel never leaves outside it: while the tunnel is down those connections fail.
+- With `AllowedIPs = 0.0.0.0/0`, or any range wider than a /8, the hub answers whoever comes through the tunnel, but its
+  own way to the internet stays the router.
+- Through the VPN open the hub at its address there, not at its LAN address. Nothing is passed on to your LAN.
+- Once the tunnel is set up, what belongs in it does not leave outside it: while the server is away those connections fail.
 - If a range in `AllowedIPs` is also your LAN's, the LAN wins.
+- A full backup contains the file with its keys (encrypted with the backup password); the settings backup does not.
+- An update to a released image removes the client: whoever is connected through the VPN loses the hub. Remove the VPN in
+  Settings first, or the keys stay on the hub until its storage is reset.
 
 On your machine every sibling is resolved by path, so the firmware picks up whatever is
 checked out next to it. CI and releases do not: `release-manifest.json` names the exact

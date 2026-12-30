@@ -444,6 +444,10 @@ extern "C" void app_main() {
             if (s_remote_evt) xEventGroupSetBits(s_remote_evt, 1 << 3);
         }, nullptr);
 #endif
+#ifdef CONFIG_ZHAC_WIREGUARD
+    // Not on a dead noise source: the session keys come from it. Before whatever connects out, which may be meant for the tunnel.
+    if (!safe_mode && hub_random_ok() && !wireguard_vpn_start()) sys_note_start_failure("wireguard: not started");
+#endif
     // Safe mode leaves these unstarted; every call into them is a no-op then.
     if (!safe_mode) {
         remote_client_init();   // no-op stub when remote disabled; reads NVS
@@ -458,10 +462,6 @@ extern "C" void app_main() {
     }
     if (!safe_mode) metrics_mqtt_publisher_start();   // the <root>/bridge/metrics stream, if it is on
     heap_mark("metrics");
-#ifdef CONFIG_ZHAC_WIREGUARD
-    // Not on a dead noise source: the session keys come from it.
-    if (!safe_mode && hub_random_ok() && !wireguard_vpn_start()) sys_note_start_failure("wireguard: not started");
-#endif
     supervisor_start(hd);   // restarts the hub if the web server or the Zigbee stack stops answering
 
     if (lua_ok) {

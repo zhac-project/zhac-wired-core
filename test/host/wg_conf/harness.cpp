@@ -66,6 +66,10 @@ int main() {
     check(!wg_conf_routes(c, 0x08080808) && !wg_conf_routes(c, 0x0A090001), "nothing else does");
     parse(with(good, "10.8.0.0/24, 192.168.50.7/24", "0.0.0.0/0"), &c);
     check(wg_conf_routes(c, 0x0A080001) && !wg_conf_routes(c, 0x08080808), "0.0.0.0/0 is not the hub's way out");
+    parse(with(good, "10.8.0.0/24, 192.168.50.7/24", "0.0.0.0/1, 128.0.0.0/1"), &c);
+    check(wg_conf_routes(c, 0x0A080001) && !wg_conf_routes(c, 0x08080808) && !wg_conf_routes(c, 0xCB007105), "nor are its two halves");
+    parse(with(good, "10.8.0.0/24, 192.168.50.7/24", "10.0.0.0/8"), &c);
+    check(wg_conf_routes(c, 0x0AFF0001), "a whole private network is");
     check(!wg_conf_routes(WgConf{}, 0) && !wg_conf_routes(WgConf{}, 0x08080808), "no file, no route");
 
     err("", "private_key", "nothing");

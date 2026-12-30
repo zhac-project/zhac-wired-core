@@ -156,8 +156,8 @@ void task(void*) {
         }
         const char* now_state = "none";
         if (s_run.port) {
-            // The library keeps its clock's lower bound in flash. Asked here every 10 s, it writes on this task and not in
-            // a handshake on the TCP/IP task.
+            // The library keeps its clock's lower bound in flash. Asked here every 10 s, it writes on this task and only
+            // rarely in a handshake on the TCP/IP task.
             uint8_t ts[WIREGUARDIF_TIMESTAMP_LEN];
             wireguard_tai64n_now(ts);
             unsigned stack_left = 0;
@@ -180,7 +180,7 @@ void task(void*) {
         state = now_state;
         {
             Lock l;
-            s_state = state;
+            if (!s_fresh) s_state = state;   // another file came meanwhile: this is the old one's
         }
         ulTaskNotifyTake(pdTRUE, s_run.port ? pdMS_TO_TICKS(kTickMs) : portMAX_DELAY);
     }
@@ -213,11 +213,15 @@ void apply(const WgConf& c) {
 
 // lwIP's route lookup, on the TCP/IP task. It asks twice: with a source before it looks at the interfaces, and with none
 // after no interface's own subnet matched, so the LAN always comes first. The tunnel is returned even while it is down:
-// its output then fails, where the default way would send the packet out in clear text.
+// its output then fails, where the default way would send the packet out in clear text. An address that both have is
+// Ethernet's: IDF's hook would take the newest interface, the tunnel, and the page would no longer open from the LAN.
 netif* zhac_wg_route(const ip4_addr_t* src, const ip4_addr_t* dest) {
     if (s_on) {
-        if (!src ? wg_conf_routes(s_run, lwip_ntohl(dest->addr))
-                 : src->addr == lwip_htonl(s_run.address.ip) && src->addr != netif_ip4_addr(s_eth)->addr) return &s_nif;
+        if (!src) {
+            if (wg_conf_routes(s_run, lwip_ntohl(dest->addr))) return &s_nif;
+        } else if (src->addr == lwip_htonl(s_run.address.ip)) {
+            return src->addr == netif_ip4_addr(s_eth)->addr ? s_eth : &s_nif;
+        }
     }
     return ip4_route_src_hook(src, dest);
 }
@@ -233,6 +237,7 @@ bool wireguard_vpn_start() {
         if (nvs_get_blob(h, kKey, &s_conf, &n) != ESP_OK || n != sizeof s_conf) s_conf = {};
         nvs_close(h);
     }
+    if (s_conf.port) s_state = "connecting";
     if (zhac_task_create(task, "WireGuard", 6144, nullptr, 3, &s_task) != pdPASS) s_task = nullptr;
     return s_task;
 }

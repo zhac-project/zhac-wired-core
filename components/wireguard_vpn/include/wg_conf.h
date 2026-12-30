@@ -28,6 +28,6 @@ struct WgConf {
 // PersistentKeepalive: always 25 s) are passed over. On an error `out` holds no key.
 const char* wg_conf_parse(const char* text, size_t len, WgConf* out);
 
-// The hub's own connections to `ip` (host byte order) go into the tunnel: its subnet and the AllowedIPs, but for 0.0.0.0/0,
-// which only lets anybody in: the hub's way to the internet stays Ethernet.
+// The hub's own connections to `ip` (host byte order) go into the tunnel: its subnet and the AllowedIPs, but for a range wider
+// than a /8 (0.0.0.0/0, or its two halves), which only lets anybody in: the hub's way to the internet stays Ethernet.
 bool wg_conf_routes(const WgConf& c, uint32_t ip);

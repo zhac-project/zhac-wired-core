@@ -5,13 +5,13 @@
 # The WireGuard client against a server, on a PC: the REAL wireguard_vpn.cpp, wg_conf.cpp and library on IDF's own lwIP, with
 # peer.py as the server, the LAN and the internet around it. Run it after a change of the glue or of the library's version.
 #   bash run.sh          about half a minute
-#   bash run.sh long     a new key after 2 minutes, a server that goes silent and comes back: about 7 minutes
+#   bash run.sh long     a new key after 2 minutes, a server that goes silent and comes back: about 6 minutes
 # Not one of test/host's suites: it needs the library in managed_components (a configure with sdkconfig.defaults.wireguard
 # downloads it), ESP-IDF v6.0 (IDF_PATH, else ~/.espressif/v6.0/esp-idf) and Python's `cryptography`.
 set -euo pipefail
 export PATH=/usr/bin:$PATH ASAN_OPTIONS=detect_leaks=0   # the hub's tasks never end
 H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../.." && pwd)
-V=${GLUE:-$R/components/wireguard_vpn} L=$R/managed_components/fugo101__wireguard_lwip/src
+V=${GLUE:-$R/components/wireguard_vpn} L=${LIB:-$R/managed_components/fugo101__wireguard_lwip/src}
 I=${IDF_PATH:-$HOME/.espressif/v6.0/esp-idf}/components/lwip/lwip
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-wireguard.XXXXXX"); trap 'rm -rf "$W"' EXIT
 mkdir -p "$W"/inc/{freertos,mbedtls} "$W/o"

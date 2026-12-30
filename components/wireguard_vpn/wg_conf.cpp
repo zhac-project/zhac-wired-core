@@ -145,7 +145,7 @@ const char* wg_conf_parse(const char* text, size_t len, WgConf* out) {
 }
 
 bool wg_conf_routes(const WgConf& c, uint32_t ip) {
-    const auto in = [ip](const WgNet& n) { return n.mask && (ip & n.mask) == (n.ip & n.mask); };
+    const auto in = [ip](const WgNet& n) { return n.mask >= 0xFF000000 && (ip & n.mask) == (n.ip & n.mask); };
     if (in(c.address)) return true;
     for (size_t i = 0; i < c.allowed_count; i++)
         if (in(c.allowed[i])) return true;
