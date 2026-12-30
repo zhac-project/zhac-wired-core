@@ -59,6 +59,7 @@
 #include "esp_zb_lock.h"
 #include "esp_zb_linkstat.h"
 #include "esp_zb_lqi.h"
+#include "esp_zb_net_change.h"
 #include "esp_zb_zcl_frame.h"
 #include "esp_zigbee.h"
 #include "ezbee/aps.h"
@@ -1019,8 +1020,14 @@ uint16_t esp_zigbee_backend_pan_id(void) {
     return g && zb_network_ready() ? ezb_nwk_get_panid() : 0;
 }
 
-bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
-    if (!out || !nwk_fc || !s_running) return false;
+uint8_t esp_zigbee_backend_channel(void) {
+    if (!s_running) return 0;
+    zb_lock::Guard g;
+    return g && zb_network_ready() ? ezb_nwk_get_current_channel() : 0;
+}
+
+bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc, uint8_t* key_seq) {
+    if (!out || !nwk_fc || !key_seq || !s_running) return false;
     zb_lock::Guard g;
     if (!g || !zb_network_ready()) return false;
     ezb_extaddr_t a{};
@@ -1036,6 +1043,7 @@ bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
     if (ok) {
         *out = s;
         *nwk_fc = ezb_nwk_get_frame_counter();
+        *key_seq = esp_zb_net_change_key_seq();
     }
     zbstage::wipe(&s, sizeof s);
     return ok;
@@ -1467,6 +1475,7 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
         s_guard.network_up();   // the radio started: later crashes are not its
         coordinator_address_remember();
         nwk_frame_counter_raise();
+        esp_zb_net_change_resume();
         ESP_LOGI(TAG, "resumed network: pan 0x%04x channel %u",
                  (unsigned)ezb_nwk_get_panid(),
                  (unsigned)ezb_nwk_get_current_channel());
@@ -1481,6 +1490,7 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
         // every frame below the old coordinator's counter. zb_init raises it
         // too, but only when the PAN came within its wait.
         nwk_frame_counter_raise();
+        esp_zb_net_change_mark_key();
         spawn_group_join_task();   // first formation of this network
         ESP_LOGI(TAG, "network formed: pan 0x%04x channel %u",
                  (unsigned)ezb_nwk_get_panid(),

@@ -155,6 +155,17 @@ void api_status_fill(JsonObject doc) {
     doc["zigbee_present"] = radio_present();
     doc["zigbee_ok"]      = radio_ok();
     if (const char* e = esp_zigbee_backend_last_error()) doc["radio_error"] = e;
+    if (const uint8_t ch = esp_zigbee_backend_channel()) {   // a network runs
+        doc["zigbee_channel"] = ch;
+        // Made by a version whose random numbers could be guessed: the page asks for a new one.
+        doc["zigbee_key_old"] = !esp_zigbee_backend_key_is_new();
+    }
+    if (const ZbNetChange c = esp_zb_net_change(); c.what) {   // the last new key or channel since the start
+        JsonObject o = doc["zigbee_change"].to<JsonObject>();
+        o["what"] = c.what;
+        o["state"] = c.state;
+        if (c.error) o["error"] = c.error;
+    }
     doc["device_count"]   = pool_count_active();
 
     // MQTT

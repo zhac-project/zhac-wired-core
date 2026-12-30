@@ -69,6 +69,10 @@ add_test(NAME linkstat_no_radio_calls
          COMMAND sh -c "test -f ../../esp_zb_linkstat.cpp && ! grep -E 'ezb_zdo_|ezb_apsde_data_request|concentrator' ../../esp_zb_linkstat.cpp"
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# A new network key or channel for the running network: the order of the steps, frames lost, the power cut at each step.
+add_executable(net_change_tests test_net_change.cpp)
+add_test(NAME net_change COMMAND net_change_tests)
+
 add_executable(nvs_raw_tests test_nvs_raw.cpp)
 target_compile_definitions(nvs_raw_tests PRIVATE NVS_PIN_BIN="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/nvs_pin.bin")
 add_test(NAME nvs_raw COMMAND nvs_raw_tests)

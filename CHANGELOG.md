@@ -11,13 +11,22 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **A new Zigbee network key, or another channel, without pairing the devices again** (Settings > Zigbee network;
+  `zigbee.settings.set`). The hub sends the new key to the devices, then everybody switches, about 40 seconds; a channel
+  takes about 10. A power cut on the way is finished at the next start. Devices on mains power must be on. Battery devices
+  follow when they wake up; one that does not has to be paired again and keeps its name and rules. Make a new full backup
+  afterwards. Not tested on hardware yet.
+
 ### Security
 
 - **Keys and tokens are made from real random numbers again.** The chip's noise source was off while the firmware ran, so
   the API token, the salt of the password and the Zigbee network key of a new network were weaker than they should be, above
   all on the ESP32-S31. The source is now on from the start. **What an older version made stays as it is until you replace
   it:** change the admin password (Settings), which also makes a new API token; programs that use the token, such as Home
-  Assistant, then need the new one. Settings says so while the token is an old one. Not tested on hardware yet.
+  Assistant, then need the new one. Settings says so while the token is an old one, and the Zigbee network card while the network key is
+  (give the network a new key there). Not tested on hardware yet.
 
 ### Fixed
 

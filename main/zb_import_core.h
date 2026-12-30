@@ -35,7 +35,7 @@ struct Network {
     uint64_t ext_pan;
     uint8_t  channel;
     uint8_t  key[16];
-    uint8_t  key_seq;     // always 0: a file with another one is refused (Err::KeySeq)
+    uint8_t  key_seq;     // an import has 0 (a file with another one is refused, Err::KeySeq); an export the running one
     uint32_t nwk_fc;      // the old coordinator's outgoing NWK frame counter; 0 = unknown (0 in the file, or none)
     uint32_t created;     // unix seconds the file was made; 0 = unknown
 };
@@ -176,7 +176,7 @@ constexpr size_t kExportBase = 450, kExportPerDevice = 80;
 // Hex is lower case, in the digits parse() reads: IEEE and extended PAN 16, PAN id and NWK 4, key 32 in byte order.
 // `fw` is the firmware version text (escaped; null = empty). `now` is epoch seconds, 0 = the clock is not set: then
 // "internal" is an empty object (no date). n.nwk_fc is the frame counter to write (the caller passes the live one);
-// n.key_seq and n.created are not used. The rows go out as given, in order; no link keys. THE ONLY OUTPUT THAT HOLDS
+// n.created is not used. The rows go out as given, in order; no link keys. THE ONLY OUTPUT THAT HOLDS
 // THE NETWORK KEY: never log it, never keep the buffer longer than the reply.
 size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, const char* fw, uint32_t now, char* out, size_t cap);
 

@@ -39,6 +39,8 @@
 #include "zap_clock.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
 #include "zb_install_code.h"
+#include "zb_import_stage.h"   // zbstage::wipe
+#include "hub_random.h"
 #include "esp_zb_netmap.h"
 #include "esp_zb_linkstat.h"   // R8: link statistics (device.get link, the list's weak flags)
 #include "link_settings.h"      // R8: the weak array, the settings object
@@ -2106,12 +2108,30 @@ static void cmd_alarm_config_set(int fd, uint32_t id, JsonDocument& doc) {
 }
 
 // ── zigbee.* (network settings + network reset) ───────────────────────
-// This backend keeps its network in the esp-zigbee dataset and a build-time
-// channel mask. Saving channel/key settings nobody reads told the owner
-// something that did not happen (review F17), so they stay refused; a new
-// network with new keys comes from `zigbee.reset` (review 2026-10-24 PB-06).
-static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& /*doc*/) {
-    send_err(fd, id, "channel and network key settings are not available on this hub yet -- nothing was saved");
+// {new_key: true} or {channel: 11..26}: the running network gets it and its devices stay (esp_zb_net_change.h). The
+// answer means started; `zigbee_change` in the status says how it ends. The hub makes the key itself: one sent here
+// would cross the LAN in clear. A new network, without the devices, is `zigbee.reset`.
+static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& doc) {
+    JsonVariantConst key = doc["args"]["new_key"], channel = doc["args"]["channel"];
+    const bool want_key = key.is<bool>() && key.as<bool>();
+    if (want_key == !channel.isNull() || (!channel.isNull() && !channel.is<uint8_t>())) {
+        send_err(fd, id, "new_key: true, or channel 11-26"); return;
+    }
+    bool open = false;
+    int  left = 0;
+    device_cmd_permit_join_status(&open, &left);
+    if (open) { send_err(fd, id, "pairing is open: close it first"); return; }   // a device joining now would get the old key
+    const char* e;
+    if (want_key) {
+        if (!hub_random_ok()) { send_err(fd, id, "no random numbers: the chip's noise source stands still"); return; }
+        uint8_t k[16];
+        esp_fill_random(k, sizeof(k));
+        e = esp_zb_change_key(k);
+        zbstage::wipe(k, sizeof(k));
+    } else {
+        e = esp_zb_change_channel(channel.as<uint8_t>());
+    }
+    reply_ok_or_err(fd, id, !e, e);
 }
 // Erases the device store (zhac_data) and nvs. The Zigbee network (zb_storage)
 // stays, so the coordinator address it runs under stays too: joined devices
@@ -2122,6 +2142,7 @@ static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& /*doc*/) 
 static esp_err_t erase_storage_keeping_pin() {
     // From the partition bytes if NVS did not mount (full): the storage error this erase is offered for.
     const uint64_t pin = esp_zigbee_backend_coordinator_pin();
+    const bool key_new = esp_zigbee_backend_key_is_new();
     // zhac_data (the device store, WC-04) first: a cut between the two erases
     // then finds the store gone, never the old devices coming back.
     esp_err_t e = ESP_OK;
@@ -2133,6 +2154,8 @@ static esp_err_t erase_storage_keeping_pin() {
     if (nvs_flash_init() == ESP_OK) {
         nvs_handle_t h;
         if (nvs_open("zb_coord", NVS_READWRITE, &h) == ESP_OK) {
+            // With it whether the key is one of this firmware, or the page would ask for another.
+            if (key_new) nvs_set_u8(h, "key_new", 1);
             kept = nvs_set_u64(h, "ieee", pin) == ESP_OK && nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }

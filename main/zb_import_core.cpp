@@ -311,7 +311,7 @@ size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, 
           n.pan_id, (unsigned long long)n.ext_pan);
     w.fmt("\"nwk_update_id\":0,\"security_level\":5,\"channel\":%u,\"channel_mask\":[%u],\"network_key\":{\"key\":\"", n.channel, n.channel);
     for (uint8_t b : n.key) w.fmt("%02x", b);   // straight into the reply: no second copy of the key on the stack
-    w.fmt("\",\"sequence_number\":0,\"frame_counter\":%u},\"devices\":[", (unsigned)n.nwk_fc);
+    w.fmt("\",\"sequence_number\":%u,\"frame_counter\":%u},\"devices\":[", n.key_seq, (unsigned)n.nwk_fc);
     for (size_t i = 0; i < n_rows && w.ok(); i++)
         w.fmt("%s{\"nwk_address\":\"%04x\",\"ieee_address\":\"%016llx\",\"is_child\":false}", i ? "," : "", rows[i].nwk,
               (unsigned long long)rows[i].ieee);
