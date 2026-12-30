@@ -72,6 +72,7 @@
 #include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 #include "event_bus.h"
+#include "hub_random.h"
 #include "log_ring.h"
 #include "log_cloud.h"
 #include "lua_engine.h"
@@ -229,6 +230,7 @@ extern "C" void app_main() {
     const bool safe_mode = ota_update_boot_guard();
 
     log_chip_info();
+    hub_random_ok();   // an error in the log if the noise source stands still
     log_psram_info();
     log_heap_info();
 

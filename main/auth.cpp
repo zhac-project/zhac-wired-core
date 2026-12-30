@@ -13,7 +13,6 @@
 #include <lwip/sockets.h>   // getpeername, for the per-peer lockout
 
 #include "ArduinoJson.h"
-#include "bootloader_random.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -27,7 +26,6 @@
 #include "req_filter.h"
 #include "sdkconfig.h"
 #include "sec_headers.h"
-#include "soc/soc_caps.h"
 #include "ws_server.h"
 #include "zap_setup_window.h"
 
@@ -37,6 +35,7 @@ namespace {
 
 char s_token[33] = {};
 bool s_enabled = false;
+bool s_token_old = false;
 bool s_storage_error = false;   // zhac_auth namespace could not be opened at boot
 
 // ── Per-peer lockout (net-core CC-F8): 5 failures in 60 s blocks that peer ──
@@ -294,29 +293,20 @@ void new_token(char out[33]) {
     for (int i = 0; i < 16; i++) snprintf(out + i * 2, 3, "%02x", rnd[i]);
 }
 
-// A token drawn at boot, before the radio runs. On a chip with a radio (the
-// S31) the RNG has true entropy only while the radio or the bootloader's
-// entropy source is on, and the bootloader turns its source off before the app
-// starts: turn it on for these bytes, as IDF's nvs_sec_provider does for its
-// first-boot key. Nothing uses the ADC this early. The P4 has no radio and
-// keeps the source on; it is left alone there (review HS-15).
-void boot_token(char out[33]) {
-#if SOC_WIFI_SUPPORTED || SOC_IEEE802154_SUPPORTED || SOC_BT_SUPPORTED
-    bootloader_random_enable();
-    new_token(out);
-    bootloader_random_disable();
-#else
-    new_token(out);
-#endif
+// With the mark that this version made it: older ones drew it from a noise source that stood still (hub_random.h).
+bool store_token(nvs_handle_t h, const char* t) {
+    esp_err_t e = nvs_set_str(h, "token", t);
+    if (e != ESP_OK) return false;
+    s_token_old = nvs_set_u8(h, "token_new", 1) != ESP_OK;   // not saved: the page keeps asking, the token is good
+    return nvs_commit(h) == ESP_OK;
 }
 
 bool persist_token(const char* t) {
     nvs_handle_t h;
     if (nvs_open("zhac_auth", NVS_READWRITE, &h) != ESP_OK) return false;
-    esp_err_t e = nvs_set_str(h, "token", t);
-    if (e == ESP_OK) e = nvs_commit(h);
+    const bool ok = store_token(h, t);
     nvs_close(h);
-    return e == ESP_OK;
+    return ok;
 }
 
 // ── REST: 401 wrapper and the three auth routes ─────────────────────────────
@@ -538,7 +528,7 @@ void auth_init() {
         s_storage_error = true;
         s_enabled = true;
         s_pw_set = false;
-        boot_token(s_token);
+        new_token(s_token);
         ws_server_set_api_token(s_token);
         ESP_LOGE(TAG, "nvs_open(zhac_auth) failed -- STORAGE ERROR: sign-in forced on, "
                       "password set-up refused until storage is reset");
@@ -557,9 +547,11 @@ void auth_init() {
     s_enabled = en != 0;
     size_t len = sizeof(s_token);
     if (nvs_get_str(h, "token", s_token, &len) != ESP_OK || !s_token[0]) {
-        boot_token(s_token);
-        nvs_set_str(h, "token", s_token);
-        nvs_commit(h);
+        new_token(s_token);
+        store_token(h, s_token);
+    } else {
+        uint8_t mark = 0;
+        s_token_old = nvs_get_u8(h, "token_new", &mark) != ESP_OK;
     }
     size_t n = sizeof(s_pw), sl = kSaltLen, hl = kHashLen;
     s_pw_set = nvs_get_blob(h, "pw_salt", s_pw, &sl) == ESP_OK && sl == kSaltLen &&
@@ -627,6 +619,8 @@ bool auth_set_enabled(bool en) {
     if (e != ESP_OK) ESP_LOGE(TAG, "sign-in %s not saved: a restart brings the saved setting back", en ? "on" : "off");
     return e == ESP_OK;
 }
+
+bool auth_token_old() { return s_token_old; }
 
 bool auth_rotate_token(char* out, size_t cap) {
     if (cap < 33) return false;

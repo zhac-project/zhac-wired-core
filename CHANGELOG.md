@@ -11,6 +11,14 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Security
+
+- **Keys and tokens are made from real random numbers again.** The chip's noise source was off while the firmware ran, so
+  the API token, the salt of the password and the Zigbee network key of a new network were weaker than they should be, above
+  all on the ESP32-S31. The source is now on from the start. **What an older version made stays as it is until you replace
+  it:** change the admin password (Settings), which also makes a new API token; programs that use the token, such as Home
+  Assistant, then need the new one. Settings says so while the token is an old one. Not tested on hardware yet.
+
 ### Fixed
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it
