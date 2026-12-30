@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The same rule as in main/idf_component.yml, repeated: a default build still discovers this directory and must not
+# fetch the library. The exact version is the one whose source was reviewed (2026-12-30): read the changes before a bump.
+dependencies:
+  idf: ">=6.0"
+  fugo101/wireguard_lwip:
+    version: "==2.0.1"
+    rules:
+      - if: 'target in [esp32p4, esp32s31] && $CONFIG{ZHAC_WIREGUARD} == True'

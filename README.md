@@ -388,6 +388,27 @@ is fine:
 idf.py -B build build
 ```
 
+### WireGuard client (test variant)
+
+Off in the ordinary images and not tried on hardware yet. A hub built with it joins your own WireGuard server as a client,
+so you can open it from outside at its address in that VPN. It connects out by itself: the router needs no open port.
+
+```sh
+idf.py -B build.wg -D SDKCONFIG=build.wg/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.wireguard" build
+```
+
+(For a P4 with a v3.x chip put `sdkconfig.defaults.p4rev3x` between the two; for the S31 source `tools/s31-env.sh` first and
+add `--preview -D IDF_TARGET=esp32s31`.) On the server add a client for the hub, then paste that client's file under
+Settings → VPN. What to know:
+
+- Turn sign-in on first: everyone in the VPN reaches the hub's web page.
+- One server, over Ethernet, IPv4 inside the tunnel, one or two ranges in `AllowedIPs`.
+- With `AllowedIPs = 0.0.0.0/0` the hub answers whoever comes through the tunnel, but its own way to the internet stays the
+  router. Nothing is passed on between the tunnel and your LAN.
+- What belongs in the tunnel never leaves outside it: while the tunnel is down those connections fail.
+- If a range in `AllowedIPs` is also your LAN's, the LAN wins.
+
 On your machine every sibling is resolved by path, so the firmware picks up whatever is
 checked out next to it. CI and releases do not: `release-manifest.json` names the exact
 commit of each sibling, `build.yml` and `release.yml` check them out at those commits, and a

@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The WireGuard client, loaded after the other defaults of either board:
+#   idf.py -B build.wg -D SDKCONFIG=build.wg/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.wireguard" build
+CONFIG_ZHAC_WIREGUARD=y
+# One server.
+CONFIG_WIREGUARD_MAX_PEERS=1
+CONFIG_WIREGUARD_LOG_LEVEL_WARN=y
+# The library decrypts, and does the handshake's X25519, on the TCP/IP task.
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=8192

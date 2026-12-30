@@ -46,6 +46,7 @@
 #include "api_rules.h"
 #include "api_io.h"
 #include "api_sound.h"
+#include "api_vpn.h"
 #include "alarm.h"
 #include "device_timer.h"
 #include "sound.h"
@@ -66,6 +67,9 @@
 #include "eth.h"
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
+#endif
+#ifdef CONFIG_ZHAC_WIREGUARD
+#include "wireguard_vpn.h"
 #endif
 #include "sys_diag.h"
 #include "dgm_store.h"
@@ -402,6 +406,7 @@ extern "C" void app_main() {
         api_rules_register(hd);
         api_io_register(hd);
         api_sound_register(hd);   // 4 more URI handlers (WS_SERVER_MAX_URI_HANDLERS in ws_server.h)
+        api_vpn_register(hd);     // only with CONFIG_ZHAC_WIREGUARD
         api_scripts_register(hd);
         api_system_register(hd);
         api_groups_register(hd);
@@ -453,6 +458,10 @@ extern "C" void app_main() {
     }
     if (!safe_mode) metrics_mqtt_publisher_start();   // the <root>/bridge/metrics stream, if it is on
     heap_mark("metrics");
+#ifdef CONFIG_ZHAC_WIREGUARD
+    // Not on a dead noise source: the session keys come from it.
+    if (!safe_mode && hub_random_ok() && !wireguard_vpn_start()) sys_note_start_failure("wireguard: not started");
+#endif
     supervisor_start(hd);   // restarts the hub if the web server or the Zigbee stack stops answering
 
     if (lua_ok) {

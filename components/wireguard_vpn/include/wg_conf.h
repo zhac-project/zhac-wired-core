@@ -27,3 +27,7 @@ struct WgConf {
 // endpoint, allowed, mtu. The names and values this hub does not use (DNS, ListenPort, Table, IPv6 addresses,
 // PersistentKeepalive: always 25 s) are passed over. On an error `out` holds no key.
 const char* wg_conf_parse(const char* text, size_t len, WgConf* out);
+
+// The hub's own connections to `ip` (host byte order) go into the tunnel: its subnet and the AllowedIPs, but for 0.0.0.0/0,
+// which only lets anybody in: the hub's way to the internet stays Ethernet.
+bool wg_conf_routes(const WgConf& c, uint32_t ip);

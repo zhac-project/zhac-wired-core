@@ -19,6 +19,13 @@ contents become the release-tag annotation at `just release`.
   it:** change the admin password (Settings), which also makes a new API token; programs that use the token, such as Home
   Assistant, then need the new one. Settings says so while the token is an old one. Not tested on hardware yet.
 
+### Added
+
+- **WireGuard client, a build option that is off in the released images** (`ZHAC_WIREGUARD`, see "WireGuard client" in
+  README.md). The hub joins your own WireGuard server as a client and can then be opened from outside at its address in that
+  VPN; the router needs no open port. Settings > VPN takes the server's client file (`GET`, `PUT`, `DELETE /api/vpn`, API
+  1.4). The file's keys are stored on the hub, never shown again and never logged. Not tested on hardware yet.
+
 ### Fixed
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it

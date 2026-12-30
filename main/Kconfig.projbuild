@@ -267,6 +267,18 @@ menu "ZHAC wired-core board"
             (P4) and sdkconfig.defaults.wifi-hosted.esp32s31 (S31).
             Build with tools/build-p4-wifi-hosted.sh [rev3x|s31].
 
+    config ZHAC_WIREGUARD
+        bool "WireGuard client: reach the hub from outside through a WireGuard server"
+        default n
+        help
+            The hub joins one WireGuard network as a client (Settings > VPN
+            takes the server's client file) and is opened by its address there.
+            It dials out over Ethernet; the router needs no open port. Pulls in
+            components/wireguard_vpn and a registry library through the
+            Kconfig-gated rule in main/idf_component.yml; with this off the
+            image has no WireGuard code at all. Load sdkconfig.defaults.wireguard
+            with it: the TCP/IP task needs a larger stack.
+
     config ZHAC_IO_PINS
         string "GPIOs the owner may configure (Settings > I/O)"
         default "21,22,23,26,27,45,46,47,48" if IDF_TARGET_ESP32P4 && ZHAC_WIFI_HOSTED

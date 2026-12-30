@@ -55,6 +55,7 @@ code cache off. A write still keeps the flash chip busy, and anything else that 
 | GPIO pin levels (`nvs`) | An output pin set to restore its last level changes | 3 seconds after the last change in a burst | A few bytes per pin | The write waits until changes stop for 3 seconds. |
 | Home Assistant discovery lists (`zhac_data`) | A device's discovery set is published or retracted | When a device joins, is configured differently or is removed | A few hundred bytes per device | Skipped when the partition is nearly full; an identical list costs no flash write. |
 | Everything a person sets: sign-in, groups, sound, Wi-Fi, MQTT, NTP and Telegram options, update policy, time zone | A person saves a setting | On a person's action only | Under 1 KB each | Nothing needed. |
+| WireGuard client's clock (`nvs`, `ml_wg`), only in a build with `ZHAC_WIREGUARD` and a client file set | The library, so that a restarted hub is not taken for a replay | Every 10 minutes | 8 bytes | Nothing needed: about 140 small entries a day over a 64 KB partition. |
 | Lua scripts (`scripts`) | A person saves or deletes a script | On a person's action only | The script, written to a temporary file first, plus a backup copy | Nothing needed. |
 | Firmware update (`ota_0`, `ota_1`, a few `nvs` flags) | An update runs | Once per update | The firmware image | Nothing needed. |
 | Crash dump (`coredump`) | The hub crashes | Once per crash | Up to 64 KB | Nothing needed. |

@@ -68,5 +68,11 @@ dependencies:
     rules:
       - if: 'target in [esp32p4, esp32s31] && $CONFIG{ZHAC_WIFI_HOSTED} == True'
 
+  # The WireGuard client (ZHAC_WIREGUARD, off by default), gated the same way.
+  wireguard_vpn:
+    path: "../components/wireguard_vpn"
+    rules:
+      - if: 'target in [esp32p4, esp32s31] && $CONFIG{ZHAC_WIREGUARD} == True'
+
   # embedded-zhc is NOT a Component-Manager dependency -- it ships its own
   # CMake tree, pulled via EMBEDDED_ZHC_PATH in the root CMakeLists.txt.

@@ -61,6 +61,13 @@ int main() {
     check(!parse(good.substr(0, good.size() - 1), &c), "no line end at the end");
     check(!parse("\xEF\xBB\xBF" + good, &c), "a byte order mark");
 
+    parse(good, &c);
+    check(wg_conf_routes(c, 0x0A080001) && wg_conf_routes(c, 0xC0A83263), "the tunnel's subnet and an allowed range go into the tunnel");
+    check(!wg_conf_routes(c, 0x08080808) && !wg_conf_routes(c, 0x0A090001), "nothing else does");
+    parse(with(good, "10.8.0.0/24, 192.168.50.7/24", "0.0.0.0/0"), &c);
+    check(wg_conf_routes(c, 0x0A080001) && !wg_conf_routes(c, 0x08080808), "0.0.0.0/0 is not the hub's way out");
+    check(!wg_conf_routes(WgConf{}, 0) && !wg_conf_routes(WgConf{}, 0x08080808), "no file, no route");
+
     err("", "private_key", "nothing");
     err(with(good, "PrivateKey = " K1 "\n", ""), "private_key", "no private key");
     err(with(good, K1, "AQEB"), "private_key", "a short key");

@@ -93,6 +93,9 @@ void api_status_fill(JsonObject doc) {
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
     doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
 #endif
+#ifdef CONFIG_ZHAC_WIREGUARD
+    doc["vpn"] = true;            // /api/vpn: the web UI shows its VPN card
+#endif
     doc["ota_state"] = ota_update_state();   // "pending" while a new image is on trial
     if (const char* why = ota_update_rollback_reason()) doc["ota_rollback_reason"] = why;
     if (ota_update_store_unconfirmed()) doc["ota_store_unconfirmed"] = true;   // see ota_update.h

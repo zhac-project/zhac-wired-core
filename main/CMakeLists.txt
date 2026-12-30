@@ -66,6 +66,7 @@ idf_component_register(
         "user_io.cpp"
         "api_io.cpp"
         "api_sound.cpp"
+        "api_vpn.cpp"
         "lua_io.cpp"
         "local_dev.cpp"
         "alarm_core.cpp"
