@@ -36,7 +36,9 @@
 #include "sys_state.h"
 #include "link_settings.h"   // link_thresholds_json (R8)
 #include "ota_feed.h"   // R10: ota_feed_extra_sources
+#include "sun.h"
 #include "ws_server.h"
+#include "zap_clock.h"
 #include "zigbee_pool.h"
 #include "log_ring.h"
 #include "log_cloud.h"
@@ -71,6 +73,25 @@ void api_status_fill_metrics(JsonObject d) {
     eth_get_status(&net);
     d["link_up"] = net.link_up;
     fill_remote_state(d);
+}
+
+// Time#Sunrise, Time#Sunset: the hub's place ("" = not set) and the sun's times there, in the hub's time. Signed-in
+// callers only: it tells where the home is.
+static void fill_sun(JsonObject doc) {
+    char place[24];
+    sun_location(place, sizeof(place));
+    doc["location"] = place;
+    const time_t now = time(nullptr);
+    SunTimes sun;
+    if (!zap_clock_is_set(now) || !sun_times(now, &sun) || !sun.rise) return;
+    const auto put = [doc](const char* key, time_t at) {
+        struct tm lt;
+        char hhmm[8];
+        strftime(hhmm, sizeof(hhmm), "%H:%M", localtime_r(&at, &lt));
+        doc[key] = hhmm;
+    };
+    put("sunrise", sun.rise);
+    put("sunset", sun.set);
 }
 
 // What the sign-in page needs before anyone has signed in.
@@ -195,6 +216,7 @@ void api_status_fill(JsonObject doc) {
         sys_get_timezone(tz, sizeof(tz));
         doc["timezone"] = tz;
     }
+    fill_sun(doc);
     link_thresholds_json(doc["link_thresholds"].to<JsonObject>(), sys_link_thresholds());   // R8: weak-link limits, as settings.set takes them
     doc["log_mqtt_enabled"] = log_sinks_get_mqtt_enabled();
     doc["log_ws_enabled"]   = log_sinks_get_ws_enabled();

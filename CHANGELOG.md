@@ -13,6 +13,10 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **Rules at sunrise and sunset.** Give the hub its location in **Settings > Time** (latitude and longitude, two decimals are
+  kept), and rules can start with `Time#Sunrise` or `Time#Sunset`, with minutes before or after: `Time#Sunset-30`. The hub works
+  the times out itself, without internet. API: `location` in `POST /api/settings` and `settings.set`; `location`, `sunrise` and
+  `sunset` in the status, for signed-in callers on the local network only. Scripts: `zhac.sun()`.
 - **Events between hubs.** Several ZHAC hubs in one network can work together, without a server or internet: the rule action
   `hub.event house_b gate_open` fires `ON Event#house_a/gate_open` on the hub `house_b`, `hub.event * fire` goes to every hub of
   the group, and `ON Event#*/fire` takes an event from any of them. The hubs form a group in **Settings > Neighbour hubs** with
