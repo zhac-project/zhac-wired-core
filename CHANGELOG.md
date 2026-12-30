@@ -17,7 +17,8 @@ contents become the release-tag annotation at `just release`.
   `zigbee.settings.set`). The hub sends the new key to the devices, then everybody switches, about 40 seconds; a channel
   takes about 10. A power cut on the way is finished at the next start. Devices on mains power must be on. Battery devices
   follow when they wake up; one that does not has to be paired again and keeps its name and rules. Make a new full backup
-  afterwards. Not tested on hardware yet.
+  afterwards. A network import and export carry the count of channel changes (`nwk_update_id`), without which the devices
+  would ignore the next one. Not tested on hardware yet.
 
 ### Security
 
@@ -26,7 +27,8 @@ contents become the release-tag annotation at `just release`.
   all on the ESP32-S31. The source is now on from the start. **What an older version made stays as it is until you replace
   it:** change the admin password (Settings), which also makes a new API token; programs that use the token, such as Home
   Assistant, then need the new one. Settings says so while the token is an old one, and the Zigbee network card while the network key is
-  (give the network a new key there). Not tested on hardware yet.
+  (give the network a new key there). On an ESP32-P4 chip before v3 an `adc` pin takes that source away: the hub then
+  refuses a new network key and marks a new token until the pin is removed and the hub restarted. Not tested on hardware yet.
 
 ### Fixed
 

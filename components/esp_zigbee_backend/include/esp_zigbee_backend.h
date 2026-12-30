@@ -115,6 +115,8 @@ struct ZbNetChange { const char* what; const char* state; const char* error; };
 ZbNetChange esp_zb_net_change(void);
 // False for a key made by a version whose random numbers could be guessed, and until the network runs.
 bool esp_zigbee_backend_key_is_new(void);
+// Before the backend starts, if the random numbers are weak now: a network formed then does not count as new.
+void esp_zigbee_backend_random_is_weak(void);
 // 0 = no network.
 uint8_t esp_zigbee_backend_channel(void);
 

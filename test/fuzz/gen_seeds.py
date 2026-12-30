@@ -162,10 +162,10 @@ def dev(i, endpoints='[{"ep":1,"in":[0],"out":[]}]'):
 
 def import_stage():
     """zb_import_stage.h encode_stage(): coordinator 00124b0012345678, PAN 1a62, extended PAN dddddddddddddddd, channel 11,
-    key 00..0f, min_fc 223456; the 64-bit numbers little-endian, then the CRC-32 of the first 47 bytes."""
-    b = (b"ZHACIM01" + struct.pack("<Q", 0x00124B0012345678) + le16(0x1A62) + struct.pack("<Q", 0xDDDDDDDDDDDDDDDD) +
-         bytes([11]) + bytes(range(16)) + le32(223456))
-    assert len(b) == 47
+    key 00..0f, update id 4, min_fc 223456; the 64-bit numbers little-endian, then the CRC-32 of the first 48 bytes."""
+    b = (b"ZHACIM02" + struct.pack("<Q", 0x00124B0012345678) + le16(0x1A62) + struct.pack("<Q", 0xDDDDDDDDDDDDDDDD) +
+         bytes([11]) + bytes(range(16)) + bytes([4]) + le32(223456))
+    assert len(b) == 48
     return b + le32(zlib.crc32(b))
 
 

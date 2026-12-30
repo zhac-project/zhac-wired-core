@@ -25,12 +25,13 @@ struct Stage {
     uint64_t ext_pan;
     uint8_t  channel;      // 11..26
     uint8_t  key[16];
+    uint8_t  update_id;    // counts the network's channel changes
     uint32_t min_fc;       // the NWK frame counter the formed network sends above (backup::fc_target)
 };
 
-// "ZHACIM01" (01 is the version), the fields little-endian (64-bit ones as eui64_to_le writes them), then the
-// CRC-32 of all that: 8 + 8 + 2 + 8 + 1 + 16 + 4 + 4.
-constexpr size_t kStageLen = 51;
+// "ZHACIM02" (02 is the version), the fields little-endian (64-bit ones as eui64_to_le writes them), then the
+// CRC-32 of all that: 8 + 8 + 2 + 8 + 1 + 16 + 1 + 4 + 4.
+constexpr size_t kStageLen = 52;
 
 // The stack's EUI-64 and extended PAN id (ezb_eui64_s) are little-endian byte arrays: 00124b0012345678 is
 // 78 56 34 12 00 4b 12 00 there and on the air. The one place the hub's numbers become those bytes and back.
@@ -63,15 +64,16 @@ inline uint32_t crc32(const uint8_t* p, size_t n) {
 inline size_t encode_stage(const Stage& s, uint8_t* out, size_t cap) {
     if (!out || cap < kStageLen) return 0;
     const auto put32 = [](uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); };
-    memcpy(out, "ZHACIM01", 8);
+    memcpy(out, "ZHACIM02", 8);
     eui64_to_le(s.coordinator_ieee, out + 8);
     out[16] = (uint8_t)s.pan_id;
     out[17] = (uint8_t)(s.pan_id >> 8);
     eui64_to_le(s.ext_pan, out + 18);
     out[26] = s.channel;
     memcpy(out + 27, s.key, 16);
-    put32(out + 43, s.min_fc);
-    put32(out + 47, crc32(out, 47));
+    out[43] = s.update_id;
+    put32(out + 44, s.min_fc);
+    put32(out + 48, crc32(out, 48));
     return kStageLen;
 }
 
@@ -86,15 +88,16 @@ inline BootStep boot_step(bool mark, bool stage) {
 // False, `*out` untouched, unless `in` is exactly one whole blob of this version with a channel 11..26 (the boot path
 // shifts by it).
 inline bool decode_stage(const uint8_t* in, size_t len, Stage* out) {
-    if (!in || !out || len != kStageLen || memcmp(in, "ZHACIM01", 8) != 0) return false;
+    if (!in || !out || len != kStageLen || memcmp(in, "ZHACIM02", 8) != 0) return false;
     const auto get32 = [](const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
-    if (get32(in + 47) != crc32(in, 47) || in[26] < 11 || in[26] > 26) return false;
+    if (get32(in + 48) != crc32(in, 48) || in[26] < 11 || in[26] > 26) return false;
     out->coordinator_ieee = eui64_from_le(in + 8);
     out->pan_id = (uint16_t)(in[16] | in[17] << 8);
     out->ext_pan = eui64_from_le(in + 18);
     out->channel = in[26];
     memcpy(out->key, in + 27, 16);
-    out->min_fc = get32(in + 43);
+    out->update_id = in[43];
+    out->min_fc = get32(in + 44);
     return true;
 }
 

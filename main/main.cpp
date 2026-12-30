@@ -259,6 +259,7 @@ extern "C" void app_main() {
     sound_early_init();
     // The owner's pins: boot levels now, hooks before simple_rules/lua_engine load.
     user_io_early_init();
+    if (!hub_random_ok()) esp_zigbee_backend_random_is_weak();   // an ADC pin on a P4 v1.x
     alarm_early_init();   // the alarm panel: config + state from NVS, the Alarm device hooks
     lua_io_register();
 

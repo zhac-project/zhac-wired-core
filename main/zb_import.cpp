@@ -296,6 +296,7 @@ esp_err_t handle_export(httpd_req_t* req) {
     net.pan_id = st.pan_id;
     net.ext_pan = st.ext_pan;
     net.channel = st.channel;
+    net.update_id = st.update_id;
     memcpy(net.key, st.key, sizeof net.key);
     net.key_seq = key_seq;
     net.nwk_fc = zbimport::export_frame_counter(fc);

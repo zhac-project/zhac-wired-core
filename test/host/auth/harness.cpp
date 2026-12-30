@@ -303,6 +303,19 @@ int main() {
     expect("  and a new one is not", !auth_token_old());
     boot();
     expect("  nor after a restart", !auth_token_old());
+    g_random_ok = false;
+    {
+        char made[33];
+        auth_rotate_token(made, sizeof(made));
+    }
+    expect("one made without good random numbers is reported", auth_token_old());
+    g_random_ok = true;
+    boot();
+    expect("  also after a restart", auth_token_old());
+    {
+        char made[33];
+        auth_rotate_token(made, sizeof(made));
+    }
 
     out = boot();
     good = current_token();

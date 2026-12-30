@@ -32,7 +32,8 @@ int main() {
     expect("with the source on: no error", hub_random_ok() && g_errors == 1);
     hub_random_free_adc();
     expect("the ADC is free for the owner's pins", !g_adc_source);
-    if (kHasRing) expect("the chip's own source goes on without the ADC", g_ring);
+    if (kHasRing) expect("the chip's own source goes on without the ADC", g_ring && hub_random_ok());
+    else          expect("a chip without one says so", !hub_random_ok() && g_errors == 2);
     hub_random_free_adc();
     expect("a second ADC unit changes nothing", !g_adc_source && g_ring == kHasRing);
     return g_fails;
