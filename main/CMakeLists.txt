@@ -67,6 +67,7 @@ idf_component_register(
         "api_io.cpp"
         "home_modes_config.cpp"
         "home_modes.cpp"
+        "history.cpp"
         "api_modes.cpp"
         "api_sound.cpp"
         "lua_io.cpp"

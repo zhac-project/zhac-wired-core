@@ -90,6 +90,7 @@
     {"name": "device.groups.list"},
     {"name": "device.groups.refresh"},
     {"name": "device.groups.remove"},
+    {"name": "device.history"},
     {"name": "device.list"},
     {"name": "device.options.set"},
     {"name": "device.ota.check"},

@@ -239,6 +239,7 @@ void api_status_fill(JsonObject doc) {
     const bool remote = fill_remote_state(doc);
     doc["remote_available"] = remote;
     doc["full_backup"] = true;   // Settings › Backup offers POST /api/backup/full|restore (research 2026-11-18 C1)
+    doc["device_history"] = true;   // a device page may ask for the last 24 hours (device.history)
     doc["device_ota"] = true;    // a device page offers POST /api/device/ota (research 2026-11-18 C2)
     doc["ota_extra_feeds"] = ota_feed_extra_sources();   // R10: IKEA's and LEDVANCE's update lists are on (settings.set)
 #ifdef CONFIG_ZHAC_REMOTE_CLIENT_ENABLE

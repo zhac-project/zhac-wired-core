@@ -48,6 +48,13 @@ target_include_directories(user_io_config_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/arduinojson/src")
 add_test(NAME user_io_config COMMAND user_io_config_tests)
 
+# The last 24 hours of the devices' numbers: the ring of ten-minute points and the table of values.
+add_executable(history_core_tests test_history_core.cpp)
+target_include_directories(history_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME history_core COMMAND history_core_tests)
+
 # Home modes: PUT /api/modes validation and which values an entry takes.
 add_executable(home_modes_config_tests test_home_modes_config.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../home_modes_config.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../user_io_config.cpp)

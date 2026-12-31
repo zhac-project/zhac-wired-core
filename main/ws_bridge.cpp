@@ -20,6 +20,7 @@
 #include "alarm.h"
 #include "api_version.h"
 #include "device_timer.h"
+#include "history.h"
 #include "hub_identify.h"
 #include "local_dev.h"
 #include "ws_bridge.h"
@@ -2138,6 +2139,14 @@ static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& doc) {
     reply_ok_or_err(fd, id, !e, e);
 }
 // How loud each channel is; `zigbee_change` in the status has the values when it is done.
+static void cmd_device_history(int fd, uint32_t id, JsonDocument& doc) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (!ieee) { send_err(fd, id, "bad ieee"); return; }
+    JsonDocument data(psram_json());   // 144 points: about 4 KB of JSON
+    history_fill(ieee, doc["args"]["key"] | static_cast<const char*>(nullptr), data.to<JsonObject>());
+    if (data.overflowed()) { send_err(fd, id, "oom"); return; }
+    reply_data(fd, id, data);
+}
 static void cmd_zigbee_channel_scan(int fd, uint32_t id) {
     const char* e = esp_zb_scan_noise();
     reply_ok_or_err(fd, id, !e, e);
@@ -2312,6 +2321,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "time.set")           == 0) { cmd_time_set(fd, id, doc); return; }
     if (std::strcmp(cmd, "device.list")        == 0) { cmd_device_list(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.get")         == 0) { cmd_device_get(fd, id, doc);          return; }
+    if (std::strcmp(cmd, "device.history")     == 0) { cmd_device_history(fd, id, doc);      return; }
     if (std::strcmp(cmd, "device.rename")      == 0) { cmd_device_rename(fd, id, doc);       return; }
     if (std::strcmp(cmd, "device.delete")      == 0) { cmd_device_delete(fd, id, doc);       return; }
     if (std::strcmp(cmd, "device.attr.set")    == 0) { cmd_device_attr_set(fd, id, doc);     return; }

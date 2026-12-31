@@ -51,6 +51,7 @@
 #include "device_timer.h"
 #include "sound.h"
 #include "home_modes.h"
+#include "history.h"
 #include "user_io.h"
 #include "api_scripts.h"
 #include "api_status.h"
@@ -473,6 +474,7 @@ extern "C" void app_main() {
         lua_engine_load_all();
         ESP_LOGI(TAG, "lua_engine: scripts loaded");
     }
+    history_start();      // the 24 h charts: before the first reports
     home_modes_start();   // a value for every mode
     user_io_start();   // pin values onto the Hub I/O device, then input/ADC polling
     sound_start();     // I2S, the codec, the amplifier pin (low) and the render task

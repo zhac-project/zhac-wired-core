@@ -21,6 +21,9 @@ contents become the release-tag annotation at `just release`.
   `night`, an on/off, or a number. The modes are attributes of a device named `Home`, so rules, scripts, MQTT and Home Assistant
   read and set them like any other, and they keep their values over a restart and a power cut. Without a mode there is no such
   device. API 1.4: `GET` and `PUT /api/modes`. Not tested on hardware yet.
+- **24 hour charts.** The hub keeps every number the devices report, per ten minutes the lowest, the highest and the last, and
+  the device page draws them. In memory only, at most 512 values (0.9 MB of PSRAM); after a restart it begins anew. WebSocket
+  command `device.history`. Not tested on hardware yet.
 - **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
   wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
   `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.
