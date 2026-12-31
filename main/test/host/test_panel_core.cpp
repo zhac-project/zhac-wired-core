@@ -62,11 +62,19 @@ static const panel::Hooks kHooks = {
 static const char kSession[] = "0123456789abcdef0123456789abcdef";
 static std::unique_ptr<panel::Session> g_s;
 
+struct Memory : ArduinoJson::Allocator {
+    bool none = false;
+    void* allocate(size_t n) override { return none ? nullptr : malloc(n); }
+    void deallocate(void* p) override { free(p); }
+    void* reallocate(void* p, size_t n) override { return none ? nullptr : realloc(p, n); }
+};
+static Memory g_memory;
+
 static void fresh() {
     g_sent.clear();
     g_set.clear();
     g_accept = true;
-    g_s = std::make_unique<panel::Session>(kHooks, ArduinoJson::detail::DefaultAllocator::instance(), kSession);
+    g_s = std::make_unique<panel::Session>(kHooks, &g_memory, kSession);
 }
 static std::string frame(uint8_t op, const std::string& topic, const std::string& text = "", bool retain = false) {
     std::string f(4, '\0');
@@ -209,6 +217,16 @@ static void test_apply() {
     pub(kBridge, kAnnounce, true);
     const JsonDocument q = json(last(kApply));
     CHECK(name_of(q["editable_meta"], "light." H "_light") == "lights " && name_of(q["editable_meta"], "cover.a4c1380000000004_cover") == "a'b c()", "a name cannot break the panel's parser");
+
+    fresh();
+    sub(st("switch", "a4c1380000000002_state"));   // its list is made now
+    g_sent.clear();
+    g_memory.none = true;
+    pub(kBridge, kAnnounce, true);
+    g_memory.none = false;
+    CHECK(last(kApply) == "<none>", "no memory: no list");
+    pub("tab5_lvgl/config/AABBCC/bridge/request", "");
+    CHECK(last(kApply) != "<none>", "the panel's next question brings it");
 }
 
 static void test_limits() {

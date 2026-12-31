@@ -85,7 +85,7 @@ private:
     void apply(std::string_view config);
     void push_all(bool force);
     void push(size_t from, size_t to, bool force, bool only_control = false);
-    void send_doc(std::string_view base, const char* suffix, JsonVariantConst doc);
+    bool send_doc(std::string_view base, const char* suffix, JsonVariantConst doc);
     size_t state_text(const Entity& e, JsonObjectConst attrs, bool online);
     void control_doc(const Entity& e, JsonObjectConst attrs, bool online, JsonDocument& out);
 

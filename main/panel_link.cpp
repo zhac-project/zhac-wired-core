@@ -3,8 +3,8 @@
 //
 // Two tasks meet here. The web server's changes the settings; the panels' own server has the connections and does all
 // their work (frames come in there, and pump() runs there too). Events only leave a mark, on whatever task they come.
-// s_mu guards the settings and the marks; no NVS, socket or device call is made under it. A token is a secret: it is
-// shown once, only its hash is kept, and it is never in a log.
+// s_mu guards the settings and the marks; no NVS or device call is made under it, and no socket call but the short one
+// that asks for pump(). A token is a secret: it is shown once, only its hash is kept, and it is never in a log.
 #include "panel_link.h"
 
 #include <algorithm>
@@ -19,7 +19,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
-#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -49,6 +48,7 @@ constexpr char     kNs[] = "zhac_panels", kOn[] = "on";
 constexpr size_t   kPanels = 4, kDevices = 64, kTokenLen = 32;
 constexpr uint16_t kPort = 8090;
 constexpr int64_t  kReadUs = 8 * 1000 * 1000;   // for a request, a frame, and a stranger's stay
+constexpr int64_t  kSendUs = 10 * 1000 * 1000;  // for all that one frame or one round of news sends to a panel
 
 struct Stored {   // a panel in NVS: up to its last device
     uint8_t  ver;       // 1; 0: none
@@ -71,7 +71,7 @@ struct Slot {
 struct Conn {   // the panels' server only
     int             fd;      // 0: free
     httpd_handle_t  hd;
-    int64_t         since;
+    int64_t         since;   // it came, or was asked to go
     Slot*           slot;    // null until the token was right
     uint32_t        gen, rev;
     panel::Session* s;       // null until the handshake is done
@@ -83,9 +83,9 @@ EXT_RAM_BSS_ATTR Slot s_slot[kPanels];
 bool           s_on = false, s_started = false;
 httpd_handle_t s_hd = nullptr;    // of the running server
 bool           s_work = false;    // a mark waits for pump()
-int64_t        s_queued = 0;      // when pump() was asked for, 0: it is not
+int64_t        s_queued = 0;      // when pump() was asked for; 0: it is done
 EXT_RAM_BSS_ATTR Conn s_conn[kPanels + 1];   // one more: a panel that comes back before its old connection is found dead
-int64_t        s_frame_until = 0;
+int64_t        s_frame_until = 0, s_send_until = 0;
 char           s_session[33];
 
 struct Lock {
@@ -98,6 +98,13 @@ Conn* conn(int fd) {
     return nullptr;
 }
 
+// The close is a message to the server itself. It names the place, not the socket: a second one could end the next connection.
+void hang_up(Conn& c) {
+    c.dead  = true;
+    c.since = esp_timer_get_time();
+    httpd_sess_trigger_close(c.hd, c.fd);   // pump() repeats it, if it was lost
+}
+
 // ── what the core asks of the hub, on the panels' server ──
 
 void publish(void* ctx, const char* topic, const char* text, size_t n, bool retain) {
@@ -105,6 +112,7 @@ void publish(void* ctx, const char* topic, const char* text, size_t n, bool reta
     if (c.dead) return;
     const size_t t = strlen(topic), size = panel::kHeader + t + n;
     auto* buf = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM));
+    bool sent = false;   // else it asks for everything when it is back
     if (buf) {
         panel::header(buf, panel::kPub, retain, t);
         memcpy(buf + panel::kHeader, topic, t);
@@ -113,12 +121,10 @@ void publish(void* ctx, const char* topic, const char* text, size_t n, bool reta
         f.type    = HTTPD_WS_TYPE_BINARY;
         f.payload = buf;
         f.len     = size;
-        c.dead    = httpd_ws_send_frame_async(c.hd, c.fd, &f) != ESP_OK;
+        sent = httpd_ws_send_frame_async(c.hd, c.fd, &f) == ESP_OK;
         heap_caps_free(buf);
-    } else {
-        c.dead = true;   // it asks for everything when it is back
     }
-    if (c.dead) httpd_sess_trigger_close(c.hd, c.fd);   // pump() repeats it
+    if (!sent) hang_up(c);
 }
 
 size_t devices_of(const Conn& c, uint64_t out[kDevices]) {
@@ -126,6 +132,13 @@ size_t devices_of(const Conn& c, uint64_t out[kDevices]) {
     if (c.slot->gen != c.gen) return 0;
     memcpy(out, c.slot->p.dev, sizeof c.slot->p.dev);
     return c.slot->p.count;
+}
+
+// Asked at every read and every command: the settings change at once, the panel's list only with the next pump().
+bool theirs(void* ctx, uint64_t ieee) {
+    uint64_t dev[kDevices];
+    const size_t n = devices_of(*static_cast<Conn*>(ctx), dev);
+    return std::find(dev, dev + n, ieee) != dev + n;
 }
 
 bool present(uint64_t ieee, ZapDevice* d) { return zigbee_pool_snapshot(ieee, d) && !zap_dev_is_removed(d); }
@@ -146,7 +159,8 @@ void devices(void* ctx, void (*each)(const panel::Device&, void*), void* user) {
     }
 }
 
-bool attrs(void*, uint64_t ieee, JsonObject out) {
+bool attrs(void* ctx, uint64_t ieee, JsonObject out) {
+    if (!theirs(ctx, ieee)) return false;
     uint16_t n = 0;
     ShadowAttr* sa = device_shadow_copy_attrs(ieee, &n);
     shadow_attrs_json(out, ieee, sa, n);
@@ -155,13 +169,14 @@ bool attrs(void*, uint64_t ieee, JsonObject out) {
     return present(ieee, &d) && !zhac_adapter_device_offline(ieee);
 }
 
-bool set(void*, uint64_t ieee, JsonObjectConst message) {
+bool set(void* ctx, uint64_t ieee, JsonObjectConst message) {
+    if (!theirs(ctx, ieee)) return false;
     const DevCmdResult r = device_cmd_set_json(ieee, message, -1);
     if (!device_cmd_accepted(r)) ESP_LOGW(TAG, "0x%016" PRIX64 ": a panel's command was refused: %s", ieee, device_cmd_result_str(r));
     return device_cmd_accepted(r);
 }
 
-bool history(void*, uint64_t ieee, const char* key, float out[panel::kHistoryPoints]) { return history_day(ieee, key, out); }
+bool history(void* ctx, uint64_t ieee, const char* key, float out[panel::kHistoryPoints]) { return theirs(ctx, ieee) && history_day(ieee, key, out); }
 
 int64_t now(void*) {
     const time_t t = time(nullptr);
@@ -190,7 +205,8 @@ void forget(Conn& c) {
 
 void end(Conn& c, bool revoked) {
     forget(c);
-    if (revoked && !c.dead) {
+    if (c.dead) return;
+    if (revoked) {
         uint8_t why[2] = {1008 >> 8, 1008 & 0xff};   // the panel then says that its token is not valid
         httpd_ws_frame_t f{};
         f.type = HTTPD_WS_TYPE_CLOSE;
@@ -198,22 +214,18 @@ void end(Conn& c, bool revoked) {
         f.len = sizeof why;
         httpd_ws_send_frame_async(c.hd, c.fd, &f);
     }
-    c.dead = true;
-    httpd_sess_trigger_close(c.hd, c.fd);
+    hang_up(c);
 }
 
 void pump(void*) {
-    {
-        Lock l;
-        s_queued = 0;
-    }
     for (Conn& c : s_conn) {
         if (!c.fd) continue;
-        if (c.dead || (!c.s && esp_timer_get_time() - c.since > kReadUs)) {
-            httpd_sess_trigger_close(c.hd, c.fd);
+        const int64_t t = esp_timer_get_time();
+        if (c.dead || !c.s) {
+            if (t - c.since > kReadUs) hang_up(c);
             continue;
         }
-        if (!c.s) continue;
+        s_send_until = t + kSendUs;
         uint64_t dev[kDevices], dirty;
         size_t n;
         bool revoked, reload;
@@ -237,13 +249,15 @@ void pump(void*) {
         for (size_t i = 0; i < n; i++) if (dirty >> i & 1) c.s->changed(dev[i]);
         show(c, true);
     }
+    Lock l;
+    s_queued = 0;
 }
 
 void tick(void*) {
     static uint8_t n = 0;
     Lock l;
     const int64_t t = esp_timer_get_time();
-    if (!s_hd || (!s_work && ++n % 8) || (s_queued && t - s_queued < 5 * 1000 * 1000)) return;   // every two seconds for strangers
+    if (!s_hd || (!s_work && ++n % 8) || (s_queued && t - s_queued < 30 * 1000 * 1000)) return;   // every two seconds for strangers; again if the message was lost
     if (httpd_queue_work(s_hd, pump, nullptr) != ESP_OK) return;
     s_queued = t;
     s_work   = false;
@@ -263,9 +277,12 @@ int recv_in_time(httpd_handle_t, int fd, char* buf, size_t len, int flags) {
     return r < 0 ? sock_err() : r;
 }
 
-int send_all(httpd_handle_t, int fd, const char* buf, size_t len, int flags) {   // half a frame would garble all that follows
-    if (!buf) return HTTPD_SOCK_ERR_INVALID;
+// Whole or not at all: half a frame would garble all that follows. send() may take its five seconds and send one byte.
+int send_all(httpd_handle_t, int fd, const char* buf, size_t len, int flags) {
+    const Conn* c = conn(fd);
+    if (!buf || !c) return HTTPD_SOCK_ERR_INVALID;
     for (size_t done = 0; done < len;) {
+        if (c->s && esp_timer_get_time() > s_send_until) return HTTPD_SOCK_ERR_FAIL;
         const int r = send(fd, buf + done, len - done, flags);
         if (r <= 0) return sock_err();
         done += r;
@@ -279,6 +296,7 @@ esp_err_t on_open(httpd_handle_t hd, int fd) {
     *c = {.fd = fd, .hd = hd, .since = esp_timer_get_time(), .slot = nullptr, .gen = 0, .rev = 0, .s = nullptr, .dead = false};
     const int on = 1;   // a frame is two writes
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    for (const Conn& o : s_conn) if (o.s) httpd_sess_update_lru_counter(hd, o.fd);   // without a free place a stranger goes, not a panel
     httpd_sess_set_recv_override(hd, fd, recv_in_time);
     httpd_sess_set_send_override(hd, fd, send_all);
     return ESP_OK;
@@ -353,7 +371,8 @@ esp_err_t on_frame(httpd_req_t* req) {
     if (!c) return ESP_FAIL;
     if (req->method == HTTP_GET) {   // IDF 6.0 comes here after the handshake as well; 6.1 has its own callback
         if (c->slot && !c->s) return after_handshake(req);
-        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "This port is for HomeTiles panels.");
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "This port is for HomeTiles panels.");
+        return ESP_FAIL;   // hang up
     }
     struct Deadline {
         Deadline() { s_frame_until = esp_timer_get_time() + kReadUs; }
@@ -370,6 +389,7 @@ esp_err_t on_frame(httpd_req_t* req) {
         f.payload = buf;
         e = httpd_ws_recv_frame(req, &f, f.len);
     }
+    s_send_until = esp_timer_get_time() + kSendUs;
     if (e == ESP_OK && f.type == HTTPD_WS_TYPE_BINARY && f.final) {
         c->s->rx(buf, f.len);
         show(*c, true);
@@ -413,9 +433,7 @@ bool start_server() {
         for (EventType t : {EventType::DEVICE_JOIN, EventType::DEVICE_LEAVE}) ok = event_bus_subscribe(t, on_pool, nullptr, 4) != EVENT_SUB_INVALID && ok;
         if (!ok) ESP_LOGE(TAG, "no timer or event subscription: the panels do not follow the devices");
     }
-    uint8_t rnd[16];
-    esp_fill_random(rnd, sizeof rnd);
-    for (size_t i = 0; i < sizeof rnd; i++) snprintf(s_session + 2 * i, 3, "%02x", rnd[i]);
+    auth_new_token(s_session);
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port       = kPort;
@@ -427,7 +445,7 @@ bool start_server() {
 #if defined(CONFIG_SPIRAM_XIP_FROM_PSRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
     cfg.task_caps         = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;   // as ws_server.cpp
 #endif
-    cfg.lru_purge_enable  = true;    // a panel pings every 15 s: it is never the oldest for long
+    cfg.lru_purge_enable  = true;    // on_open() keeps the panels
     cfg.keep_alive_enable = true;
     cfg.keep_alive_idle   = 10;
     cfg.keep_alive_interval = 5;
@@ -630,9 +648,7 @@ esp_err_t handle_post(httpd_req_t* req) {
     }
     char secret[kTokenLen + 1] = "";
     if (token) {
-        uint8_t rnd[kTokenLen / 2];
-        esp_fill_random(rnd, sizeof rnd);
-        for (size_t k = 0; k < sizeof rnd; k++) snprintf(secret + 2 * k, 3, "%02x", rnd[k]);
+        auth_new_token(secret);
         if (!hash_token(secret, p.token)) return reply_error(req, "failed");
     }
     if (!store(i, p, token || is("remove"))) return reply_error(req, "not_saved");

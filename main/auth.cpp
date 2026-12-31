@@ -289,12 +289,6 @@ PwCheck password_check(httpd_req_t* req, const char* pw) {
     return PwCheck::WRONG;
 }
 
-void new_token(char out[33]) {
-    uint8_t rnd[16];
-    esp_fill_random(rnd, sizeof(rnd));
-    for (int i = 0; i < 16; i++) snprintf(out + i * 2, 3, "%02x", rnd[i]);
-}
-
 // With the mark that this version made it: older ones drew it from a noise source that stood still (hub_random.h).
 bool store_token(nvs_handle_t h, const char* t) {
     esp_err_t e = nvs_set_str(h, "token", t);
@@ -453,7 +447,7 @@ esp_err_t handle_pair_start(httpd_req_t* req) {
     if (!s_enabled) return reply(req, nullptr, "{\"ok\":true,\"auth\":false}");
     if (!pair_button_present()) return reply(req, "501 Not Implemented", "{\"error\":\"no_button\"}");
     char id[33];
-    new_token(id);   // 128 bits from the hardware RNG
+    auth_new_token(id);   // 128 bits from the hardware RNG
     pair::Start st;
     {
         PairGuard g;
@@ -519,6 +513,12 @@ esp_err_t handle_pair_poll(httpd_req_t* req) {
 
 }  // namespace
 
+void auth_new_token(char out[33]) {
+    uint8_t rnd[16];
+    esp_fill_random(rnd, sizeof(rnd));
+    for (int i = 0; i < 16; i++) snprintf(out + i * 2, 3, "%02x", rnd[i]);
+}
+
 void auth_init() {
     if (!s_fail_mtx) s_fail_mtx = xSemaphoreCreateMutex();
     if (!s_pair_mtx) s_pair_mtx = xSemaphoreCreateMutex();
@@ -532,7 +532,7 @@ void auth_init() {
         s_storage_error = true;
         s_enabled = true;
         s_pw_set = false;
-        new_token(s_token);
+        auth_new_token(s_token);
         ws_server_set_api_token(s_token);
         ESP_LOGE(TAG, "nvs_open(zhac_auth) failed -- STORAGE ERROR: sign-in forced on, "
                       "password set-up refused until storage is reset");
@@ -551,7 +551,7 @@ void auth_init() {
     s_enabled = en != 0;
     size_t len = sizeof(s_token);
     if (nvs_get_str(h, "token", s_token, &len) != ESP_OK || !s_token[0]) {
-        new_token(s_token);
+        auth_new_token(s_token);
         store_token(h, s_token);
     } else {
         uint8_t mark = 0;
@@ -629,7 +629,7 @@ bool auth_token_old() { return s_token_old; }
 bool auth_rotate_token(char* out, size_t cap) {
     if (cap < 33) return false;
     char fresh[33];
-    new_token(fresh);
+    auth_new_token(fresh);
     if (!persist_token(fresh)) return false;
     {
         // One step under the pairing lock: the slot is emptied before the new token exists, so a pickup in

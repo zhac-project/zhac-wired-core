@@ -452,8 +452,10 @@ Entity* Session::find_id(const char* id) {
 
 void Session::apply(string_view config) {
     ensure();
-    applied_ = sig_;
-    if (!n_) return;   // an empty list would wipe the panel's tiles
+    if (!n_) {   // an empty list would wipe the panel's tiles
+        applied_ = sig_;
+        return;
+    }
     JsonDocument d(alloc_);
     for (const char* l : kLists) d[l].to<JsonArray>();
     d["scene_map"].to<JsonObject>();
@@ -478,13 +480,14 @@ void Session::apply(string_view config) {
             m["available"] = online;
         }
     }
-    if (d.overflowed()) return;
-    send_doc(config, "/bridge/apply", d);
+    if (d.overflowed() || !send_doc(config, "/bridge/apply", d)) return;   // the panel asks again
+    applied_ = sig_;
     push_all(true);
 }
 
 void Session::reload() {
     if (!built_) return;
+    push_all(false);   // what is not the panel's any more is "unavailable" now
     build();
     if (announced_ && sig_ != applied_) apply(config_);
 }
@@ -650,15 +653,16 @@ void Session::announce(string_view config, string_view text) {
     apply(config);
 }
 
-void Session::send_doc(string_view base, const char* suffix, JsonVariantConst doc) {
+bool Session::send_doc(string_view base, const char* suffix, JsonVariantConst doc) {
     char topic[160];
     snprintf(topic, sizeof topic, "%.*s%s", static_cast<int>(base.size()), base.data(), suffix);
     const size_t n = measureJson(doc);
     char* text = n < sizeof text_ ? text_ : static_cast<char*>(alloc_->allocate(n + 1));
-    if (!text) return;
+    if (!text) return false;
     serializeJson(doc, text, n + 1);
     h_.send(h_.ctx, topic, text, n, !strcmp(suffix, "/bridge/apply"));
     if (text != text_) alloc_->deallocate(text);
+    return true;
 }
 
 void Session::command(string_view what, string_view text) {
@@ -740,7 +744,8 @@ void Session::history(string_view config, string_view text) {
         for (const char* k : {"entity_id", "hours", "request_id"}) if (!q[k].isNull()) d[k] = q[k];
         d["history_available"] = false;
         d["error"] = "history_unavailable";
-        return send_doc(config, "/history/response", d);
+        send_doc(config, "/history/response", d);
+        return;
     }
     const unsigned hours = q["hours"] | 24u, period = q["period_minutes"] | 5u;
     if (!hours || !period || hours > 24 * 31 || period > kDayMinutes) return;

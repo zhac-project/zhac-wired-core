@@ -180,13 +180,15 @@ DevCmdResult device_cmd_set_json(uint64_t a, JsonVariantConst v, int32_t, char*,
 }
 static std::string last_set() { std::lock_guard l(s_dev_mutex); return s_sets.empty() ? "" : s_sets.back().second; }
 
+void auth_new_token(char out[33]) { static std::atomic<unsigned> n{0}; snprintf(out, 33, "%08x%08x%08x%08x", rand(), rand(), rand(), ++n); }
 esp_err_t auth_register_uri(httpd_handle_t hd, const httpd_uri_t* u) { return httpd_register_uri_handler(hd, u); }
 
 // ── sockets ──
 
 static constexpr int kPanelPort = 8090, kPagePort = 18090;
-static int dial(int port) {
+static int dial(int port, int rcvbuf = 0) {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (rcvbuf) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(static_cast<uint16_t>(port));
@@ -195,6 +197,18 @@ static int dial(int port) {
     const int on = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     return fd;
+}
+// The hub's end of `fd`, which is in this process too, gets a send buffer as small as a board's.
+static void small_send_buffer(int fd) {
+    sockaddr_in me{}, peer{};
+    socklen_t n = sizeof me;
+    getsockname(fd, reinterpret_cast<sockaddr*>(&me), &n);
+    for (int i = 3; i < 1024; i++) {
+        n = sizeof peer;
+        if (getpeername(i, reinterpret_cast<sockaddr*>(&peer), &n) || peer.sin_port != me.sin_port) continue;
+        const int size = 1;   // the least there is
+        setsockopt(i, SOL_SOCKET, SO_SNDBUF, &size, sizeof size);
+    }
 }
 static bool write_all(int fd, const std::string& s) {
     for (size_t at = 0; at < s.size();) {
@@ -246,7 +260,7 @@ static std::string add(const char* name, std::initializer_list<int> dev) {
 }
 
 struct Panel {
-    int fd = -1, close_code = 0;
+    int fd = -1, close_code = 0, rcvbuf = 0;
     bool closed = false;
     std::string in;
     std::map<std::string, std::string> got;   // topic → the last payload
@@ -260,7 +274,7 @@ struct Panel {
         closed = false;
         in.clear();
         got.clear();
-        if ((fd = dial(kPanelPort)) < 0) return 0;
+        if ((fd = dial(kPanelPort, rcvbuf)) < 0) return 0;
         write_all(fd, "GET / HTTP/1.1\r\nHost: 192.168.0.20:8090\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: hometiles.v1\r\nAuthorization: Bearer " + token +
                       "\r\nX-HomeTiles-Features: tunnel\r\nX-HomeTiles-Firmware: v0.9.7\r\n\r\n");
@@ -319,9 +333,15 @@ struct Panel {
         return until([&] { auto it = got.find(topic); return it != got.end() && it->second.find(part) != std::string::npos; }, ms);
     }
     bool ends(int ms = 6000) { return until([&] { return closed; }, ms); }
+    bool alive(int ms = 6000) { return ws(9, "hi") && until([&, n = pongs] { return pongs > n; }, ms); }
+    void press(int dev) { msg(panel::kPub, "hometiles/cmnd/switch", "{\"entity_id\":\"switch." + obj(dev, "state") + "\",\"state\":\"on\"}"); }
 
     static std::string state(int dev, const char* domain, const char* key) { return std::string("ha/statestream/") + domain + "/" + obj(dev, key) + "/state"; }
     static constexpr const char* kApply = "tab5_lvgl/config/AABBCC/bridge/apply";
+    void announce() {
+        msg(panel::kPub, "tab5_lvgl/config/AABBCC/bridge",
+            R"({"device_id":"AABBCC","base_topic":"hometiles","ha_prefix":"ha/statestream","device_name":"Hall","model":"Sunton","sensors":[]})", true);
+    }
     // As the panel does it: its will, its subscriptions, its announcement.
     bool start(const std::string& token, std::initializer_list<int> dev) {
         if (dial_in(token) != 101) return false;
@@ -329,8 +349,7 @@ struct Panel {
         msg(panel::kPub, "hometiles/stat/connected", "1", true);
         sub(kApply);
         for (int i : dev) { sub(state(i, "switch", "state")); sub(state(i, "sensor", "power")); }
-        msg(panel::kPub, "tab5_lvgl/config/AABBCC/bridge",
-            R"({"device_id":"AABBCC","base_topic":"hometiles","ha_prefix":"ha/statestream","device_name":"Hall","model":"Sunton","sensors":[]})", true);
+        announce();
         for (int i : dev) if (!gets(kApply, obj(i, "state"))) return false;
         return true;
     }
@@ -388,19 +407,20 @@ int main() {
     CHECK(p[0].gets(Panel::state(2, "sensor", "power"), "12.5") && p[1].gets(Panel::state(2, "sensor", "power"), "12.5"), "a new value comes to both panels that show it");
     printf("        after %lld ms\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
     CHECK(!p[2].gets(Panel::state(2, "sensor", "power"), "12.5", 400), "and not to a third");
-    p[0].msg(panel::kPub, "hometiles/cmnd/switch", "{\"entity_id\":\"switch." + obj(1, "state") + "\",\"state\":\"on\"}");
+    p[0].press(1);
     CHECK(until([] { return !last_set().empty(); }), "a press switches the device");
     { std::lock_guard l(s_dev_mutex); s_sets.clear(); }
-    p[2].msg(panel::kPub, "hometiles/cmnd/switch", "{\"entity_id\":\"switch." + obj(1, "state") + "\",\"state\":\"on\"}");
-    CHECK(p[2].ws(9, "hi") && p[2].until([&] { return p[2].pongs == 1; }) && last_set().empty(), "a panel cannot switch what it was not given; a ping is answered");
+    p[2].press(1);
+    CHECK(p[2].alive() && last_set().empty(), "a panel cannot switch what it was not given; a ping is answered");
 
     printf("strangers and bad clients\n");
     {
         const int fd = dial(kPanelPort);
         std::string in;
         write_all(fd, "GET / HTTP/1.1\r\nHost: hub\r\n\r\n");
-        while (in.find("\r\n\r\n") == std::string::npos && more(fd, in, 5000) > 0) {}
-        CHECK(in.find(" 404 ") != std::string::npos, "a browser gets 404");
+        int r;
+        while ((r = more(fd, in, 5000)) > 0) {}
+        CHECK(in.find(" 404 ") != std::string::npos && r < 0, "a browser gets 404, and the hub hangs up");
         close(fd);
     }
     {
@@ -411,14 +431,16 @@ int main() {
         s_shift += 9 * 1000 * 1000;
         CHECK(more(fd, in, 6000) != 0, "half a request: the hub hangs up");
         close(fd);
-        CHECK(p[0].ws(9, "hi") && p[0].until([&] { return p[0].pongs == 1; }), "and still serves the others");
+        CHECK(p[0].alive(), "and still serves the others");
     }
     {
         int idle[8];
         for (int& fd : idle) fd = dial(kPanelPort);
-        CHECK(p[3].comes(tok[3], {1, 5, 6}), "a panel gets in beside eight silent connections");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(p[0].alive() && p[1].alive() && p[2].alive() && p[3].alive(), "eight silent connections push no panel out");
+        p[3].hang_up();
+        CHECK(p[3].comes(tok[3], {1, 5, 6}), "and one gets in beside them");
         for (int fd : idle) if (fd >= 0) close(fd);
-        CHECK(p[0].comes(tok[0], {1, 2}) && p[1].comes(tok[1], {2, 3}) && p[2].comes(tok[2], {4}) && p[3].comes(tok[3], {1, 5, 6}), "and all four are back when these are gone");
     }
 
     printf("a panel comes back, gets another token, other devices\n");
@@ -426,18 +448,59 @@ int main() {
         Panel again;
         CHECK(again.start(tok[0], {1, 2}) && p[0].ends(), "its new connection ends the old one");
         CHECK(!page("GET")["panels"][0]["connected"].isNull() && page("GET")["panels"][0]["connected"] == true, "and it is shown as connected");
+        { std::lock_guard l(s_dev_mutex); s_sets.clear(); }
         const std::string fresh = op(R"({"op":"token","id":1})")["token"] | "";
+        again.press(1);   // before the hub gets round to closing the connection
         CHECK(fresh.size() == 32 && again.ends() && again.close_code == 1008, "a new token: the old connection is told that its token is not valid");
+        CHECK(last_set().empty(), "and switches nothing any more");
         CHECK(again.dial_in(tok[0]) == 401, "the old token does not work any more");
         tok[0] = fresh;
         CHECK(p[0].start(tok[0], {1, 2}), "the new one does");
         d = op("{\"op\":\"update\",\"id\":1,\"name\":\"Hall 2\",\"devices\":" + list({3}) + "}");
+        p[0].press(1);
         CHECK(d["panels"][0]["name"] == "Hall 2" && p[0].gets(Panel::kApply, obj(3, "state")) && p[0].got[Panel::kApply].find(obj(1, "state")) == std::string::npos, "other devices come at once");
+        CHECK(p[0].alive() && last_set().empty(), "one that was taken away is not switched any more");
+        CHECK(p[0].got[Panel::state(1, "switch", "state")] == "unavailable" && p[0].got[Panel::state(1, "sensor", "power")] == "unavailable", "and its tiles say that it is not there");
         { std::lock_guard l(s_dev_mutex); s_dev[ieee(3)].name = "Boiler"; }
         panel_link_device_changed(ieee(3));
         CHECK(p[0].gets(Panel::kApply, "Boiler"), "a new name too");
+        const std::string three = Panel::state(3, "switch", "state");
+        p[0].sub(three);
+        CHECK(p[0].gets(three, "off"), "(it shows its only device)");
+        decltype(s_dev)::node_type gone;
+        { std::lock_guard l(s_dev_mutex); gone = s_dev.extract(ieee(3)); }
+        event(EventType::DEVICE_LEAVE, ieee(3));
+        CHECK(p[0].gets(three, "unavailable"), "the panel's last device leaves the hub: its tile says so");
+        { std::lock_guard l(s_dev_mutex); s_dev.insert(std::move(gone)); }
+        event(EventType::DEVICE_JOIN, ieee(3));
+        CHECK(p[0].gets(three, "off"), "and shows it again when it is back");
         op(R"({"op":"remove","id":1})");
         CHECK(p[0].ends() && p[0].close_code == 1008 && p[0].dial_in(tok[0]) == 401, "a removed panel is cut off");
+    }
+
+    printf("a panel that takes its data slowly\n");
+    {
+        std::string all64 = "[";
+        for (int i = 101; i <= 164; i++) {
+            char b[24];
+            snprintf(b, sizeof b, "%s\"0x%016llX\"", i > 101 ? "," : "", static_cast<unsigned long long>(ieee(i)));
+            all64 += b;
+            std::lock_guard l(s_dev_mutex);
+            s_dev[ieee(i)] = {"A plug with a long name " + std::to_string(i)};
+        }
+        Panel slow;
+        slow.rcvbuf = 1;
+        CHECK(slow.dial_in(op("{\"op\":\"add\",\"name\":\"Slow\",\"devices\":" + all64 + "]}")["token"] | "") == 101, "it connects");
+        small_send_buffer(slow.fd);
+        slow.announce();
+        std::atomic<bool> stop{false};
+        std::thread reads([&] { char b[256]; while (!stop) { (void)!recv(slow.fd, b, sizeof b, MSG_DONTWAIT); std::this_thread::sleep_for(std::chrono::milliseconds(200)); } });
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        s_shift += 20 * 1000 * 1000;
+        CHECK(p[1].alive(8000), "the others do not wait for it to the end");
+        stop = true;
+        reads.join();
+        op(R"({"op":"remove","id":1})");
     }
 
     printf("what is wrong is refused, and nothing changes\n");
@@ -452,7 +515,7 @@ int main() {
     fake_nvs_cut(0);
     CHECK(word(R"({"op":"token","id":2})") == "not_saved" && word(R"({"op":"enable","on":false})") == "not_saved", "the flash refuses: so does the hub");
     fake_nvs_cut(-1);
-    CHECK(p[1].ws(9, "x") && p[1].until([&, n = p[1].pongs] { return p[1].pongs > n; }), "and the panel stays");
+    CHECK(p[1].alive(), "and the panel stays");
 
     printf("off and on, a restart\n");
     all = true;
