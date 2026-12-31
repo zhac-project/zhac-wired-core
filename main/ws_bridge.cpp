@@ -20,6 +20,7 @@
 #include "alarm.h"
 #include "api_version.h"
 #include "device_timer.h"
+#include "history.h"
 #include "hub_identify.h"
 #include "local_dev.h"
 #include "ws_bridge.h"
@@ -39,6 +40,8 @@
 #include "zap_clock.h"
 #include "esp_zigbee_backend.h"   // esp_zigbee_backend_wall_clock_s
 #include "zb_install_code.h"
+#include "zb_import_stage.h"   // zbstage::wipe
+#include "hub_random.h"
 #include "esp_zb_netmap.h"
 #include "esp_zb_linkstat.h"   // R8: link statistics (device.get link, the list's weak flags)
 #include "link_settings.h"      // R8: the weak array, the settings object
@@ -70,6 +73,7 @@
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
 #endif
+#include "net_addr.h"
 #include "net_discovery.h"
 #include "radio_state.h"
 #include "esp_partition.h"
@@ -285,6 +289,10 @@ static void cmd_status(int fd, uint32_t id) {
     // Settings page showed every toggle off and the MQTT fields blank.
     JsonDocument data(psram_json());
     api_status_fill(data.to<JsonObject>());
+    if (fd == REMOTE_VIRTUAL_FD) {   // where the home is stays on the hub; the sun's times would tell it too
+        for (const char* key : {"location", "sunrise", "sunset"}) data.remove(key);
+    }
+    if (fd == REMOTE_VIRTUAL_FD) data.remove("http_allow");   // the names of what else is in the home stay on the hub
     reply_data(fd, id, data);
 }
 
@@ -608,7 +616,7 @@ static void device_row(JsonObject o, const ZapDevice& d) {
     o["lqi"]          = d.link_quality;
     o["battery"]      = d.battery_pct;
     o["ep_count"]     = d.endpoint_count;
-    if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Alarm, Hub Sound: UIs hide the Zigbee buttons
+    if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Home, Alarm, Hub Sound: UIs hide the Zigbee buttons
     else if (const uint8_t weak = esp_zb_linkstat_flags(d.ieee_addr)) link_add_weak(o, weak);   // R8: only when there is one
 }
 
@@ -2106,12 +2114,48 @@ static void cmd_alarm_config_set(int fd, uint32_t id, JsonDocument& doc) {
 }
 
 // ── zigbee.* (network settings + network reset) ───────────────────────
-// This backend keeps its network in the esp-zigbee dataset and a build-time
-// channel mask. Saving channel/key settings nobody reads told the owner
-// something that did not happen (review F17), so they stay refused; a new
-// network with new keys comes from `zigbee.reset` (review 2026-10-24 PB-06).
-static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& /*doc*/) {
-    send_err(fd, id, "channel and network key settings are not available on this hub yet -- nothing was saved");
+// {new_key: true} or {channel: 11..26}: the running network gets it and its devices stay (esp_zb_net_change.h). The
+// answer means started; `zigbee_change` in the status says how it ends. The hub makes the key itself: one sent here
+// would cross the LAN in clear. A new network, without the devices, is `zigbee.reset`.
+static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& doc) {
+    JsonVariantConst key = doc["args"]["new_key"], channel = doc["args"]["channel"];
+    const bool want_key = key.is<bool>() && key.as<bool>();
+    if (want_key == !channel.isNull() || (!channel.isNull() && !channel.is<uint8_t>())) {
+        send_err(fd, id, "new_key: true, or channel 11-26"); return;
+    }
+    bool open = false;
+    int  left = 0;
+    device_cmd_permit_join_status(&open, &left);
+    if (open) { send_err(fd, id, "pairing is open: close it first"); return; }   // a device joining now would get the old key
+    const char* e;
+    if (want_key) {
+        if (!hub_random_ok()) { send_err(fd, id, "no good random numbers: on an ESP32-P4 before v3 remove the ADC pins and restart the hub"); return; }
+        uint8_t k[16];
+        esp_fill_random(k, sizeof(k));
+        e = esp_zb_change_key(k);
+        zbstage::wipe(k, sizeof(k));
+    } else {
+        e = esp_zb_change_channel(channel.as<uint8_t>());
+    }
+    reply_ok_or_err(fd, id, !e, e);
+}
+static void cmd_device_history(int fd, uint32_t id, JsonDocument& doc) {
+    const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
+    if (!ieee) { send_err(fd, id, "bad ieee"); return; }
+    JsonDocument data(psram_json());   // 144 points: about 4 KB of JSON
+    history_fill(ieee, doc["args"]["key"] | static_cast<const char*>(nullptr), data.to<JsonObject>());
+    if (data.overflowed()) { send_err(fd, id, "oom"); return; }
+    reply_data(fd, id, data);
+}
+// How loud each channel is; `zigbee_noise` in the status has the values when it is done. The hub is deaf for part of the
+// time: not while a device may be joining.
+static void cmd_zigbee_channel_scan(int fd, uint32_t id) {
+    bool open = false;
+    int  left = 0;
+    device_cmd_permit_join_status(&open, &left);
+    if (open) { send_err(fd, id, "pairing is open: close it first"); return; }
+    const char* e = esp_zb_scan_noise();
+    reply_ok_or_err(fd, id, !e, e);
 }
 // Erases the device store (zhac_data) and nvs. The Zigbee network (zb_storage)
 // stays, so the coordinator address it runs under stays too: joined devices
@@ -2122,6 +2166,7 @@ static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& /*doc*/) 
 static esp_err_t erase_storage_keeping_pin() {
     // From the partition bytes if NVS did not mount (full): the storage error this erase is offered for.
     const uint64_t pin = esp_zigbee_backend_coordinator_pin();
+    const bool key_new = esp_zigbee_backend_key_is_new();
     // zhac_data (the device store, WC-04) first: a cut between the two erases
     // then finds the store gone, never the old devices coming back.
     esp_err_t e = ESP_OK;
@@ -2133,6 +2178,8 @@ static esp_err_t erase_storage_keeping_pin() {
     if (nvs_flash_init() == ESP_OK) {
         nvs_handle_t h;
         if (nvs_open("zb_coord", NVS_READWRITE, &h) == ESP_OK) {
+            // With it whether the key is one of this firmware, or the page would ask for another.
+            if (key_new) nvs_set_u8(h, "key_new", 1);
             kept = nvs_set_u64(h, "ieee", pin) == ESP_OK && nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
@@ -2258,8 +2305,9 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
         }
         return;
     }
+    net_addr_signed_in(fd);   // here and not at "auth": with sign-in off a page never sends that
     if (std::strcmp(cmd, "auth")               == 0) { reply_auth_ok(fd, id); return; }
-    // The hub's own devices (Hub I/O, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
+    // The hub's own devices (Hub I/O, Home, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
     static constexpr const char* kZigbeeOnly[] = {"device.bind", "device.reinterview", "device.configure",
                                                   "device.groups.add", "device.groups.remove", "device.groups.refresh",
                                                   "device.ota.get", "device.ota.check", "device.ota.start",
@@ -2280,6 +2328,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "time.set")           == 0) { cmd_time_set(fd, id, doc); return; }
     if (std::strcmp(cmd, "device.list")        == 0) { cmd_device_list(fd, id, doc);         return; }
     if (std::strcmp(cmd, "device.get")         == 0) { cmd_device_get(fd, id, doc);          return; }
+    if (std::strcmp(cmd, "device.history")     == 0) { cmd_device_history(fd, id, doc);      return; }
     if (std::strcmp(cmd, "device.rename")      == 0) { cmd_device_rename(fd, id, doc);       return; }
     if (std::strcmp(cmd, "device.delete")      == 0) { cmd_device_delete(fd, id, doc);       return; }
     if (std::strcmp(cmd, "device.attr.set")    == 0) { cmd_device_attr_set(fd, id, doc);     return; }
@@ -2336,6 +2385,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "script.write")       == 0) { cmd_script_write(fd, id, doc);        return; }
     if (std::strcmp(cmd, "script.reload")      == 0) { cmd_script_reload(fd, id);            return; }
     if (std::strcmp(cmd, "zigbee.settings.set") == 0) { cmd_zigbee_settings_set(fd, id, doc); return; }
+    if (std::strcmp(cmd, "zigbee.channel_scan") == 0) { cmd_zigbee_channel_scan(fd, id); return; }
     if (std::strcmp(cmd, "zigbee.reset")        == 0) { cmd_zigbee_reset(fd, id);             return; }
     if (std::strcmp(cmd, "system.storage_reset") == 0) { cmd_storage_reset(fd, id);           return; }
     if (std::strcmp(cmd, "system.restart")       == 0) { cmd_system_restart(fd, id);          return; }

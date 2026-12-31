@@ -11,6 +11,78 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026123101] - 2026-12-31
+
+Wall panels connect straight to the hub, rules get conditions and home modes, and several hubs can work together. Both boards.
+Sibling changes: embedded-zhc, zhac-components, www-spa and zhac-docs CHANGELOG.md.
+
+### Summary
+
+- **A hub installed before 2026-12-10 cannot take this version over the network:** the image has outgrown its 6 MB firmware slots
+  (P4 6.39 MB, S31 6.33 MB). Reinstall it once from the [browser flasher](https://zhac.org/flash/) with **Erase the whole flash
+  first** unticked: the Zigbee network, devices, rules and settings stay. The OTA page says so before it changes anything.
+- **HomeTiles wall panels** work with the hub alone: no broker, no server, no internet.
+- **Rules** ask before they act (`IF`), wait (`FOR`), start at sunrise and sunset, call web servers and reach other hubs.
+- **Replace the API token and the network key** that an older version made: they are weaker than they should be (Security, below).
+- Tried on an ESP32-P4 with chip v3.2: the panels. Not tried on hardware: what is marked so below, and the S31 with this version.
+
+### Added
+
+- **Wall panels.** Up to four HomeTiles panels connect straight to the hub over your own network, without a broker, a server or
+  internet, and with the firmware they have: **Settings > Wall panels**. Each panel has its own token and shows and switches only
+  the devices you choose for it; it cannot open a lock or change the alarm. Off until you switch it on; then the hub listens on port 8090.
+  API 1.4: `GET` and `POST /api/panels`. Tried with one panel on an ESP32-P4; not with several at once, and not on the S31.
+- **Rules can ask before they act, and wait.** `IF` reads up to four conditions when the trigger fires: a value of any device, a
+  time range (`22:00..06:00`, `Sunset..Sunrise`), weekdays. `FOR 10m` runs the rule only after its comparison has held for that
+  long: `ON door#contact=0 FOR 10m IF Home#mode="away" DO sound.play siren ENDON`. Going back to an older firmware leaves such
+  rules out instead of running them without their condition. A rule you already have stops working only if its trigger names a
+  device with ` IF ` in the name, or with ` FOR ` before a number (`Lamp FOR 2`): give the device's address there.
+- **Home modes.** In **Settings > Home modes** you name what the whole home can be set to: a choice such as `home`, `away`,
+  `night`, an on/off, or a number. The modes are attributes of a device named `Home`, so rules, scripts, MQTT and Home Assistant
+  read and set them like any other, and they keep their values over a restart and a power cut. Without a mode there is no such
+  device. API 1.4: `GET` and `PUT /api/modes`. Not tested on hardware yet.
+- **24 hour charts.** The hub keeps every number the devices report, per ten minutes the lowest, the highest and the last, and
+  the device page draws them. In memory only, at most 512 values (0.9 MB of PSRAM); after a restart it begins anew. WebSocket
+  command `device.history`. Not tested on hardware yet.
+- **A fixed IP address.** **Settings > Ethernet** sets the hub's address, netmask, gateway and DNS server, or goes back to DHCP. A new
+  address is on trial for five minutes and is stored only when you have signed in on it and its gateway answers; otherwise the hub goes
+  back by itself. If the gateway does not answer after a restart or a replug, because the router is a new one for example, the
+  hub takes an address from the router after about five minutes; without a gateway it cannot notice that. API 1.4: `GET` and `PUT /api/net/address`. Hubs on DHCP work as before. Not tested on hardware yet.
+- **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
+  wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
+  `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.
+- **Rules at sunrise and sunset.** Give the hub its location in **Settings > Time** (latitude and longitude, two decimals are
+  kept), and rules can start with `Time#Sunrise` or `Time#Sunset`, with minutes before or after: `Time#Sunset-30`. The hub works
+  the times out itself, without internet. API: `location` in `POST /api/settings` and `settings.set`; `location`, `sunrise` and
+  `sunset` in the status, for signed-in callers on the local network only. Scripts: `zhac.sun()`.
+- **Events between hubs.** Several ZHAC hubs in one network can work together, without a server or internet: the rule action
+  `hub.event house_b gate_open` fires `ON Event#house_a/gate_open` on the hub `house_b`, `hub.event * fire` goes to every hub of
+  the group, and `ON Event#*/fire` takes an event from any of them. The hubs form a group in **Settings > Neighbour hubs** with
+  one shared code, and find each other through mDNS or by an address typed in. Every message is signed with the group's key and
+  confirmed; an event that nobody confirmed is tried again for 10 seconds, then named in the log. The key allows events only.
+  Off until a group is made.
+- **API 1.4:** `GET` and `POST /api/hubs` (the group and its hubs), and `POST /api/hub-link`, which the hubs use among themselves and
+  which needs no API key: a hub in no group refuses everything there.
+- **How loud the Zigbee channels are** (Settings > Zigbee network > Measure noise; `zigbee.channel_scan` on the WebSocket). The
+  hub listens to one channel after the other for 46 ms, ten times (25 s in all, in which messages from devices may come late or be lost), and says whether 11, 15, 20 or 25
+  is clearly quieter than the channel in use. Not tested on hardware yet.
+- **A new Zigbee network key, or another channel, without pairing the devices again** (Settings > Zigbee network;
+  `zigbee.settings.set`). The hub sends the new key to the devices, then everybody switches, about 40 seconds; a channel
+  takes about 10. A power cut on the way is finished at the next start. Devices on mains power must be on. Battery devices
+  follow when they wake up; one that does not has to be paired again and keeps its name and rules. Make a new full backup
+  afterwards. A network import and export carry the count of channel changes (`nwk_update_id`), without which the devices
+  would ignore the next one. Not tested on hardware yet.
+
+### Security
+
+- **Keys and tokens are made from real random numbers again.** The chip's noise source was off while the firmware ran, so
+  the API token, the salt of the password and the Zigbee network key of a new network were weaker than they should be, above
+  all on the ESP32-S31. The source is now on from the start. **What an older version made stays as it is until you replace
+  it:** change the admin password (Settings), which also makes a new API token; programs that use the token, such as Home
+  Assistant, then need the new one. Settings says so while the token is an old one, and the Zigbee network card while the network key is
+  (give the network a new key there). On an ESP32-P4 chip before v3 an `adc` pin takes that source away: the hub then
+  refuses a new network key and marks a new token until the pin is removed and the hub restarted. Not tested on hardware yet.
+
 ### Fixed
 
 - **ESP32-S31, local builds:** the Ethernet MAC address is now the one the releases use. IDF v6.1-beta1 and v6.1 derive it

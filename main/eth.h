@@ -3,8 +3,10 @@
 #pragma once
 #include <cstdint>
 
+struct NetAddr;   // net_addr_core.h
+
 // Bring up the internal EMAC + external RMII PHY and attach it to
-// esp_netif with the default DHCP client. Safe to call once, from
+// esp_netif, with an address from DHCP or the fixed one (net_addr.h). Safe to call once, from
 // app_main, after nvs_flash_init. Never aborts: a missing or dead PHY
 // logs an error and leaves the link down so the rest of the firmware
 // (rules, local logging, and later the radio) still runs.
@@ -32,6 +34,13 @@ struct NetStatus {
     char     ip6_global[46];   // first global or unique-local address seen
 };
 void eth_get_status(NetStatus* out);
+
+// For net_addr.cpp. The address the interface has (ip 0: none yet); telling it which one to have (ip 0: ask the router);
+// does a device of this network answer -- asks, and says what is known: false first, true a moment later.
+bool    eth_link_up();
+NetAddr eth_address();
+void    eth_use(const NetAddr& a);
+bool    eth_host_answers(uint32_t ip);
 
 // Restore the public fallback time server after a DHCP renewal dropped it
 // (review F36). Cheap; call every few minutes.

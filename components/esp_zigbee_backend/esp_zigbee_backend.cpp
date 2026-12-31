@@ -59,6 +59,7 @@
 #include "esp_zb_lock.h"
 #include "esp_zb_linkstat.h"
 #include "esp_zb_lqi.h"
+#include "esp_zb_net_change.h"
 #include "esp_zb_zcl_frame.h"
 #include "esp_zigbee.h"
 #include "ezbee/aps.h"
@@ -1019,8 +1020,14 @@ uint16_t esp_zigbee_backend_pan_id(void) {
     return g && zb_network_ready() ? ezb_nwk_get_panid() : 0;
 }
 
-bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
-    if (!out || !nwk_fc || !s_running) return false;
+uint8_t esp_zigbee_backend_channel(void) {
+    if (!s_running) return 0;
+    zb_lock::Guard g;
+    return g && zb_network_ready() ? ezb_nwk_get_current_channel() : 0;
+}
+
+bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc, uint8_t* key_seq) {
+    if (!out || !nwk_fc || !key_seq || !s_running) return false;
     zb_lock::Guard g;
     if (!g || !zb_network_ready()) return false;
     ezb_extaddr_t a{};
@@ -1032,10 +1039,12 @@ bool esp_zigbee_backend_network_params(zbstage::Stage* out, uint32_t* nwk_fc) {
     s.pan_id = ezb_nwk_get_panid();
     s.ext_pan = zbstage::eui64_from_le(x.u8);
     s.channel = ezb_nwk_get_current_channel();
+    s.update_id = ezb_nwk_get_update_id();
     const bool ok = ezb_secur_get_network_key(s.key) == EZB_ERR_NONE;
     if (ok) {
         *out = s;
         *nwk_fc = ezb_nwk_get_frame_counter();
+        *key_seq = esp_zb_net_change_key_seq();
     }
     zbstage::wipe(&s, sizeof s);
     return ok;
@@ -1122,6 +1131,7 @@ static void network_reset_if_marked() {
     // Normally no device is left: they were forgotten before the restart. One
     // that came back (a cut before that finished) was on the old network too.
     const uint16_t stale = esp_zigbee_backend_forget_all_devices();
+    esp_zb_net_change_forget();
     e = nvs_flash_erase_partition(CONFIG_ZHAC_ZB_STORAGE_PARTITION);
     if (e == ESP_OK && nvs_erase_key(h, kPinKey) == ESP_OK) nvs_commit(h);   // new network, radio's address
     nvs_close(h);
@@ -1208,6 +1218,7 @@ __attribute__((noinline)) static void network_import_if_marked() {
                       "import again, or restore the full backup");
         return;
     }
+    esp_zb_net_change_forget();
     e = nvs_flash_erase_partition(CONFIG_ZHAC_ZB_STORAGE_PARTITION);
     if (e != ESP_OK) {
         zbstage::wipe(&s_import, sizeof s_import);
@@ -1246,6 +1257,7 @@ static void import_params_apply() {
     const uint32_t mask = 1u << s_import.channel;   // 11..26: decode_stage checked it
     const ezb_err_t ek = ezb_secur_set_network_key(s_import.key);
     ezb_nwk_set_panid(s_import.pan_id);
+    ezb_nwk_set_update_id(s_import.update_id);   // devices follow a channel change only with a higher one
     ezb_set_use_extended_panid(&ext);
     const ezb_err_t ep = ezb_bdb_set_primary_channel_set(mask);
     const ezb_err_t es = ezb_bdb_set_secondary_channel_set(mask);
@@ -1435,6 +1447,9 @@ static void schedule_radio_retry() {
 // BDB completion signals carry a status; only SUCCESS means there is a
 // network. Formation or a resume that failed used to count as formed, and the
 // readiness fast path then skipped the PAN check (review F12).
+static bool s_weak_random = false;
+void esp_zigbee_backend_random_is_weak(void) { s_weak_random = true; }
+
 static bool bdb_signal_ok(const ezb_app_signal_t* sig, const char* what) {
     const auto* p = static_cast<const ezb_bdb_signal_simple_params_t*>(ezb_app_signal_get_params(sig));
     if (p && p->status == EZB_BDB_STATUS_SUCCESS) return true;
@@ -1467,6 +1482,7 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
         s_guard.network_up();   // the radio started: later crashes are not its
         coordinator_address_remember();
         nwk_frame_counter_raise();
+        esp_zb_net_change_resume();
         ESP_LOGI(TAG, "resumed network: pan 0x%04x channel %u",
                  (unsigned)ezb_nwk_get_panid(),
                  (unsigned)ezb_nwk_get_current_channel());
@@ -1481,6 +1497,8 @@ static bool on_app_signal(const ezb_app_signal_t* app_signal) {
         // every frame below the old coordinator's counter. zb_init raises it
         // too, but only when the PAN came within its wait.
         nwk_frame_counter_raise();
+        esp_zb_net_change_forget();
+        if (!s_weak_random) esp_zb_net_change_mark_key();
         spawn_group_join_task();   // first formation of this network
         ESP_LOGI(TAG, "network formed: pan 0x%04x channel %u",
                  (unsigned)ezb_nwk_get_panid(),
@@ -1948,6 +1966,10 @@ bool esp_zigbee_backend_network_up(void) {
 bool zigbee_permit_join(uint8_t duration_s) {   // zigbee_mgr.h
     if (!s_running) {
         ESP_LOGW(TAG, "permit_join refused: stack not running");
+        return false;
+    }
+    if (duration_s && esp_zb_net_change_key_running()) {
+        ESP_LOGW(TAG, "permit_join refused: the network is getting a new key");
         return false;
     }
     zb_lock::Guard g;

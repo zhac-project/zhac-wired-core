@@ -21,7 +21,8 @@ static int g_fail = 0, g_checks = 0;
     std::printf("FAIL: %s (line %d)\n  got:  %s\n  want: %s\n", (m), __LINE__, g_.c_str(), w_.c_str()); g_fail++; } } while (0)
 
 static std::vector<std::string> g_replies;
-static std::set<int> g_authed;
+static std::set<int> g_authed, g_opened;
+void net_addr_signed_in(int fd) { if (fd >= 0) g_opened.insert(fd); }
 void ws_server_reply(int, const char* buf, size_t len) { g_replies.emplace_back(buf, len); }
 bool ws_server_fd_is_authed(int fd) { return g_authed.count(fd) != 0; }
 void ws_server_fd_set_authed(int fd) { g_authed.insert(fd); }
@@ -66,6 +67,7 @@ int main() {
     // a signed-in socket's command goes to its handler (the stub counts it and sends nothing)
     CHECK_EQ(send(5, R"({"id":12,"cmd":"ping"})"), "<0 replies>", "signed_in_command_dispatched: no reply from the slice");
     CHECK(h_cmds() == 1, "signed_in_command_dispatched: the handler ran once");
+    CHECK(g_opened == std::set<int>{5}, "a command of a signed-in browser counts as the hub opened on its address, nothing else");
 
     std::printf("%s (%d checks, %d failed)\n", g_fail ? "FAILED" : "ALL PASSED", g_checks, g_fail);
     return g_fail;

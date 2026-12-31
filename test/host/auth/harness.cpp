@@ -29,17 +29,14 @@ static int64_t     g_now_us = 1000000;
 static uint32_t    g_setup_left = 0;               // the first-claim window
 static std::string g_serial;                       // what auth.cpp printed on the console
 static std::string g_log;                          // every ESP_LOG line, "<level> <tag>: <text>"
+static int         g_signed_in = 0;   // net_addr_signed_in calls
+void net_addr_signed_in(int) { g_signed_in++; }
 static bool        g_button = true;                // pair_button_present(): the board has a button
 static int         g_watch_on = 0, g_watch_off = 0, g_watch_failed = 0;   // pair_button_watch calls
 static bool        g_watch_fail = false;           // the pin or its timer will not start
 static size_t      g_last_fill_len = 0;
 
 int64_t esp_timer_get_time() { return g_now_us; }
-static bool g_entropy_on = false;      // between bootloader_random_enable and _disable
-static int  g_entropy_calls = 0;
-static bool g_last_fill_entropy = false;
-void bootloader_random_enable(void)  { g_entropy_on = true;  g_entropy_calls++; }
-void bootloader_random_disable(void) { g_entropy_on = false; g_entropy_calls++; }
 void host_log(const char* level, const char* tag, const char* fmt, ...) {
     char buf[512];
     va_list ap;
@@ -61,7 +58,6 @@ void esp_fill_random(void* buf, size_t len) {
         x ^= x << 13; x ^= x >> 7; x ^= x << 17;
         static_cast<uint8_t*>(buf)[i] = static_cast<uint8_t>(x >> 32);
     }
-    g_last_fill_entropy = g_entropy_on;
 }
 // Mutexes that are told apart (auth_init makes the lockout's first, the pairing slot's second), and a hook that
 // runs when one is given back: a test uses it to put another task's step in at exactly that point.
@@ -257,14 +253,7 @@ int main() {
     const char* kWrong = "00000000000000000000000000000000";
     auth_init();                                  // nothing stored, default off
     auth_register(nullptr);
-    // The first token is drawn at boot, before the radio runs (HS-15). A chip with a radio (the S31) has
-    // true entropy then only with the bootloader's source turned on again; the P4 keeps its source on.
-#if SOC_WIFI_SUPPORTED || SOC_IEEE802154_SUPPORTED || SOC_BT_SUPPORTED
-    expect("radio chip: the boot token is drawn with the entropy source on", g_last_fill_entropy);
-    expect("  which is off again before the radio starts", !g_entropy_on && g_entropy_calls == 2);
-#else
-    expect("no radio: the entropy source is left as it is", g_entropy_calls == 0);
-#endif
+    expect("the first token is this version's", !auth_token_old());
     expect("sign-in starts off", !auth_enabled());
     expect("no token installed while off", g_ws_token.empty());
 
@@ -305,6 +294,31 @@ int main() {
     expect("the console's token no longer signs in", !auth_check_token(boot_token.c_str(), 9));
     g_setup_left = 0;
 
+    // A token from a version whose random numbers could be guessed has no mark; the page asks for a new one.
+    g_nvs.erase("token_new");
+    boot();
+    expect("a token stored by an older version is reported", auth_token_old());
+    {
+        char made[33];
+        auth_rotate_token(made, sizeof(made));
+    }
+    expect("  and a new one is not", !auth_token_old());
+    boot();
+    expect("  nor after a restart", !auth_token_old());
+    g_random_ok = false;
+    {
+        char made[33];
+        auth_rotate_token(made, sizeof(made));
+    }
+    expect("one made without good random numbers is reported", auth_token_old());
+    g_random_ok = true;
+    boot();
+    expect("  also after a restart", auth_token_old());
+    {
+        char made[33];
+        auth_rotate_token(made, sizeof(made));
+    }
+
     out = boot();
     good = current_token();
     expect("password set: the console hides the token",
@@ -337,7 +351,11 @@ int main() {
     expect("a login answer says nosniff and no-referrer, once", sec());
     post("/api/auth/setup", 11, "{\"password\":\"another-one-1\"}");
     expect("  a refused set-up too", g_status != "200 OK" && sec());
+    g_signed_in = 0;
     expect("  a gated route's 401 too", post("/api/auth/password", 12, "{}") == "401 Unauthorized" && sec());
+    expect("  and nobody signed in there", g_signed_in == 0);
+    post("/api/auth/password", 13, "{}", "application/json", g_ws_token);
+    expect("  the right key counts as opened on the hub's address", g_signed_in == 1);
     expect("  and its answer once signed in",
            post("/api/auth/password", 12, "{\"x\":1}", "application/json", good) == "400 Bad Request" && sec());
 

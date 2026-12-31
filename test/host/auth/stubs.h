@@ -29,8 +29,6 @@ void host_log(const char* level, const char* tag, const char* fmt, ...) __attrib
 
 int64_t esp_timer_get_time();
 void    esp_fill_random(void* buf, size_t len);
-void    bootloader_random_enable(void);    // bootloader_random.h: the entropy source the radio chips lack at boot
-void    bootloader_random_disable(void);
 
 typedef void* SemaphoreHandle_t;
 #define pdTRUE 1
@@ -79,6 +77,9 @@ void ws_server_set_api_token(const char* token);
 void ws_server_fd_deauth_all();
 void ws_server_close_unauthed();
 
+// net_addr.h: a new address of the hub is kept once somebody signed in on it.
+void net_addr_signed_in(int fd);
+
 // pair_button.h: the BOOT-button reader (its timer and GPIO live in the firmware; the harness drives auth_pair_tick).
 bool pair_button_present();
 bool pair_button_watch(bool on);
@@ -87,3 +88,6 @@ const char* net_discovery_hostname();
 
 constexpr uint32_t kZapSetupWindowS = 600;
 uint32_t zap_setup_secs_left();
+
+inline bool g_random_ok = true;
+inline bool hub_random_ok() { return g_random_ok; }

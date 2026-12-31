@@ -114,13 +114,18 @@ guides are in [zhac-docs](https://github.com/zhac-project/zhac-docs#documentatio
   devices, groups, native ZCL group membership so zone remotes (MiBoxer FUT089Z and the like)
   are heard, and a live map of the mesh.
 - **Automations:** rules (a small DSL, with recipes in the web UI), device timers ("on for 30
-  minutes", "off in an hour") that the hub keeps through a restart, and Lua scripts.
+  minutes", "off in an hour") that the hub keeps through a restart, and Lua scripts. Rules can check conditions
+  (`IF`), wait (`FOR`), follow sunrise and sunset, and use home modes. Rules and scripts can call web servers you allow.
 - **Safety:** a built-in alarm with profiles for intrusion, water, fire and gas, with sirens,
   keypads and Telegram messages.
 - **The board itself:** its own pins as relays, buttons, LEDs, voltage inputs and WS2812
   strips; sounds through a speaker connected to the board; a status LED on the S31 board.
 - **Integrations:** MQTT with a state topic per device, Home Assistant discovery (Settings →
   MQTT), REST and WebSocket APIs.
+- **Wall panels:** up to four HomeTiles touch panels connect straight to the hub over your network,
+  without a broker or a server ([PANELS.md](https://github.com/zhac-project/zhac-docs/blob/master/PANELS.md)).
+- **Several hubs:** a rule on one hub can start a rule on another one in the same network
+  ([HUBS.md](https://github.com/zhac-project/zhac-docs/blob/master/HUBS.md); not tried between two boards yet).
 - **Web UI:** devices, the mesh map, groups, the alarm, rules, scripts, logs, diagnostics
   (tasks, heap, unhandled frames), updates and backups. A boot guard keeps the UI up if the
   radio ever dies.
@@ -343,7 +348,7 @@ address: from the time server the router offers with its lease, if any, else fro
 `pool.ntp.org`. On a network with no internet access and a router that offers none, name a
 time server on it under Settings → Time; otherwise the hub takes the time from the browser
 that opens its web UI, and needs that again after every power cut. Until it has the
-time, a device's "last seen" shows "—" and time-based rules (`Time#Cron`) wait.
+time, a device's "last seen" shows "—" and time-based rules (`Time#Cron`, `Time#Sunset`) wait.
 
 ## Build from source
 

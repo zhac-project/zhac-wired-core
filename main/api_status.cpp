@@ -36,8 +36,11 @@
 #include "sys_state.h"
 #include "link_settings.h"   // link_thresholds_json (R8)
 #include "ota_feed.h"   // R10: ota_feed_extra_sources
+#include "sun.h"
 #include "ws_server.h"
+#include "zap_clock.h"
 #include "zigbee_pool.h"
+#include "http_out.h"
 #include "log_ring.h"
 #include "log_cloud.h"
 #include "log_cloud_core.h"
@@ -71,6 +74,32 @@ void api_status_fill_metrics(JsonObject d) {
     eth_get_status(&net);
     d["link_up"] = net.link_up;
     fill_remote_state(d);
+}
+
+// Time#Sunrise, Time#Sunset: the hub's place ("" = not set) and the sun's times there, in the hub's time. Signed-in
+// callers only: it tells where the home is.
+static void fill_sun(JsonObject doc) {
+    char place[24];
+    sun_location(place, sizeof(place));
+    doc["location"] = place;
+    const time_t now = time(nullptr);
+    SunTimes sun;
+    if (!zap_clock_is_set(now) || !sun_times(now, &sun) || !sun.rise) return;
+    const auto put = [doc](const char* key, time_t at) {
+        struct tm lt;
+        char hhmm[8];
+        strftime(hhmm, sizeof(hhmm), "%H:%M", localtime_r(&at, &lt));
+        doc[key] = hhmm;
+    };
+    put("sunrise", sun.rise);
+    put("sunset", sun.set);
+}
+
+// The hosts that rules and scripts may call, as the owner wrote them.
+[[gnu::noinline]] static void fill_http_hosts(JsonObject doc) {
+    char hosts[HTTP_OUT_HOSTS_MAX];
+    http_out_hosts(hosts, sizeof(hosts));
+    doc["http_allow"] = hosts;
 }
 
 // What the sign-in page needs before anyone has signed in.
@@ -155,6 +184,27 @@ void api_status_fill(JsonObject doc) {
     doc["zigbee_present"] = radio_present();
     doc["zigbee_ok"]      = radio_ok();
     if (const char* e = esp_zigbee_backend_last_error()) doc["radio_error"] = e;
+    if (const uint8_t ch = esp_zigbee_backend_channel()) {   // a network runs
+        doc["zigbee_channel"] = ch;
+        // Made by a version whose random numbers could be guessed: the page asks for a new one.
+        doc["zigbee_key_old"] = !esp_zigbee_backend_key_is_new();
+    }
+    if (const ZbNetChange c = esp_zb_net_change(); c.what) {   // the last new key or channel since the start
+        JsonObject o = doc["zigbee_change"].to<JsonObject>();
+        o["what"] = c.what;
+        o["state"] = c.state;
+        if (c.error) o["error"] = c.error;
+    }
+    if (const ZbNoise z = esp_zb_noise(); z.state) {   // the last noise scan since the start
+        JsonObject o = doc["zigbee_noise"].to<JsonObject>();
+        o["state"] = z.state;
+        if (z.error) o["error"] = z.error;
+        if (z.noise) {   // channels 11..26 in dBm, null = the radio gave no value
+            JsonArray v = o["values"].to<JsonArray>();
+            for (int i = 0; i < 16; i++) { if (z.noise[i] == 127) v.add(nullptr); else v.add(z.noise[i]); }
+            o["best"] = z.best;
+        }
+    }
     doc["device_count"]   = pool_count_active();
 
     // MQTT
@@ -168,6 +218,7 @@ void api_status_fill(JsonObject doc) {
     doc["metrics_enabled"] = sys_metrics_enabled();
     doc["ap_disabled"]     = sys_ap_disabled();
     fill_auth(doc);
+    if (auth_token_old()) doc["token_old"] = true;   // made by a version whose random numbers could be guessed; signed-in callers only
     if (sys_storage_error()) doc["storage_error"] = true;   // NVS unusable at boot; nothing erased; Settings offers the reset
     if (const char* f = sys_start_failure()) doc["start_failure"] = f;   // R13: rules, alarm or timers did not start
     // Schedules (cron rules, Lua on_cron) wait until SNTP has set the clock;
@@ -183,6 +234,8 @@ void api_status_fill(JsonObject doc) {
         sys_get_timezone(tz, sizeof(tz));
         doc["timezone"] = tz;
     }
+    fill_sun(doc);
+    fill_http_hosts(doc);
     link_thresholds_json(doc["link_thresholds"].to<JsonObject>(), sys_link_thresholds());   // R8: weak-link limits, as settings.set takes them
     doc["log_mqtt_enabled"] = log_sinks_get_mqtt_enabled();
     doc["log_ws_enabled"]   = log_sinks_get_ws_enabled();
@@ -191,6 +244,7 @@ void api_status_fill(JsonObject doc) {
     const bool remote = fill_remote_state(doc);
     doc["remote_available"] = remote;
     doc["full_backup"] = true;   // Settings › Backup offers POST /api/backup/full|restore (research 2026-11-18 C1)
+    doc["device_history"] = true;   // a device page may ask for the last 24 hours (device.history)
     doc["device_ota"] = true;    // a device page offers POST /api/device/ota (research 2026-11-18 C2)
     doc["ota_extra_feeds"] = ota_feed_extra_sources();   // R10: IKEA's and LEDVANCE's update lists are on (settings.set)
 #ifdef CONFIG_ZHAC_REMOTE_CLIENT_ENABLE

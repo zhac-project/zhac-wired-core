@@ -6,7 +6,7 @@
 // api_system.cpp / main.cpp; here they get their own small module so the
 // settings + status + token handlers can share them.
 //
-// NVS: namespace "sys_cfg"  keys: metrics_en (u8), ap_disabled (u8), timezone (str),
+// NVS: namespace "sys_cfg"  keys: metrics_en (u8), ap_disabled (u8), timezone (str), location (str),
 //                                 metrics_mqtt (u8), metrics_mqtt_s (u8), remote_scripts (u8),
 //                                 log_cloud (u8), remote_level (u8), remote_alarm (u8),
 //                                 link_lqi, link_rssi (the magnitude, 0 = off), link_routes, link_fail, link_rejoin (u8)
@@ -47,6 +47,7 @@ bool sys_set_ap_disabled(bool dis);      // persists sys_cfg/ap_disabled
 bool sys_set_timezone(const char* tz);   // persists sys_cfg/timezone + setenv("TZ"); false = refused or not saved
 bool sys_timezone_ok(const char* tz);    // what sys_set_timezone takes (review 2026-12-16 R19: checked first)
 void sys_get_timezone(char* out, size_t cap);   // what is applied, "" if nothing
+bool sys_set_location(const char* place);   // sun.h: "50.45,30.52", "" = none; persists sys_cfg/location; false = refused or not saved
 
 // "Stream metrics to MQTT" (metrics_mqtt.cpp): on/off and seconds between
 // publishes, 1..60, 60 until set.

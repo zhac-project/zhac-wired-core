@@ -23,6 +23,8 @@
 #include "ArduinoJson.h"
 #include "esp_log.h"
 #include "eth.h"
+#include "http_body.h"
+#include "net_addr.h"
 #include "net_discovery.h"
 
 static const char* TAG = "api_net";
@@ -61,6 +63,30 @@ static esp_err_t handle_net_status(httpd_req_t* req) {
     doc["duplex"]     = st.duplex_full ? "full" : "half";
     doc["hostname"]   = net_discovery_hostname();
     return send_json(req, doc);
+}
+
+// How the hub gets its address (Settings > Ethernet): net_addr.h.
+static esp_err_t handle_address_get(httpd_req_t* req) {
+    JsonDocument doc;
+    net_addr_state(doc.to<JsonObject>());
+    return send_json(req, doc);
+}
+
+static esp_err_t handle_address_put(httpd_req_t* req) {
+    char body[512], err[128] = "no body, or one over 512 bytes";
+    NetAddr next;
+    const int n = http_read_body(req, body, sizeof(body));
+    JsonDocument doc;
+    if (n <= 0 || !net_addr_from_json(body, static_cast<size_t>(n), &next, err, sizeof(err))) {
+        doc["error"] = static_cast<const char*>(err);
+        httpd_resp_set_status(req, "400 Bad Request");
+        send_json(req, doc);
+        return ESP_FAIL;
+    }
+    doc["trial_s"] = net_addr_differs(next) ? NetAddrCore::kTrialS : 0;
+    const esp_err_t e = send_json(req, doc);
+    net_addr_set(next);   // after the answer: it closes this connection
+    return e;
 }
 
 // Compatibility shim -- same key set net-core's /api/wifi/status emits.
@@ -119,6 +145,8 @@ bool api_net_register(httpd_handle_t hd) {
     if (!hd) return false;
     static const Route kRoutes[] = {
         {"/api/net/status",      HTTP_GET,  handle_net_status},
+        {"/api/net/address",     HTTP_GET,  handle_address_get},
+        {"/api/net/address",     HTTP_PUT,  handle_address_put},
         {"/api/wifi/status",     HTTP_GET,  handle_wifi_status_compat},
         {"/api/wifi",            HTTP_GET,  handle_wifi_status_compat},
         {"/api/wifi/scan",       HTTP_GET,  handle_wifi_scan_compat},

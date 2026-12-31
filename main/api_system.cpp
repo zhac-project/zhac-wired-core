@@ -12,9 +12,11 @@
 
 #include "ArduinoJson.h"
 #include "esp_log.h"
+#include "http_out.h"
 #include "mqtt_glue.h"
 #include "ota_feed.h"   // R10: ota_feed_set_extra_sources
 #include "ntp_cfg.h"
+#include "sun.h"
 #include "sys_state.h"
 #include "esp_zb_linkstat.h"   // esp_zb_linkstat_set_thresholds
 #include "link_settings.h"      // apply_link_thresholds
@@ -47,6 +49,8 @@ bool system_apply_settings(const char* json, size_t len) {
     if (!mqtt_glue_check_settings(doc)) return false;
     if (doc["ntp_server"].is<const char*>() && !ntp_cfg_server_ok(doc["ntp_server"].as<const char*>())) return false;
     if (doc["timezone"].is<const char*>() && !sys_timezone_ok(doc["timezone"].as<const char*>())) return false;
+    if (doc["location"].is<const char*>() && !sun_location_ok(doc["location"].as<const char*>())) return false;
+    if (doc["http_allow"].is<const char*>() && !http_hosts_ok(doc["http_allow"].as<const char*>())) return false;
     if (!doc["remote_level"].isNull() && sys_remote_level_parse(doc["remote_level"].as<const char*>()) < 0) return false;
     if (!doc["log_to_cloud"].isNull()) {
         logcloud::Level lvl{};
@@ -69,6 +73,8 @@ bool system_apply_settings(const char* json, size_t len) {
 
     // System flags (sys_state applies at once, then persists; a failed save answers false, as for auth_enabled below).
     if (doc["timezone"].is<const char*>() && !sys_set_timezone(doc["timezone"].as<const char*>())) return false;
+    if (doc["location"].is<const char*>() && !sys_set_location(doc["location"].as<const char*>())) return false;
+    if (doc["http_allow"].is<const char*>() && !http_out_set_hosts(doc["http_allow"].as<const char*>())) return false;
     if (doc["metrics_enabled"].is<bool>() && !sys_set_metrics_enabled(doc["metrics_enabled"].as<bool>())) return false;
     if (doc["metrics_mqtt_interval_s"].is<long>() &&
         !sys_set_metrics_mqtt_interval_s(doc["metrics_mqtt_interval_s"].as<long>())) return false;

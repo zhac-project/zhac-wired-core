@@ -6,6 +6,7 @@
 #   switch/   the "Allow script changes from the cloud" switch: a failed save never leaves it on (sys_state.cpp,
 #             system_apply_settings)
 #   rules/    rule.list paging, rule.create / update (base) / check, the rule.* pushes (ws_bridge.cpp)
+#   status_relay/ the status answer: the cloud link does not get the home's place, the sun's times and the allowed hosts
 #   scripts/  script.list / read / part / write / check / reload, script.error, the REST handlers (ws_bridge.cpp,
 #             api_scripts.cpp), on real Lua 5.5
 #   radio_jobs/ device.bind and device.groups.add / remove / refresh on the radio-job worker (ws_bridge.cpp,
@@ -27,11 +28,19 @@
 #   mqtt_state/ the <root>/devices/<IEEE>/state publisher (mqtt_glue.cpp): the whole state per report, retained; a
 #             press at once, not retained; a secret never retained; a removed device's state cleared (research
 #             2026-11-18 A12)
+#   random_source/ the chip's noise source (hub_random.cpp) on before anything draws a key, on both chips; the one check that
+#             it moves
+#   zigbee_change/ zigbee.settings.set (ws_bridge.cpp): a new network key or channel started or refused
 #   zb_import/ the network import core (zb_import_core.cpp, R2): the import JSON v1 parsed and validated, the preview
 #             reply (never the network key), the device records, the frame counter target (pure C++, no stubs, no MUTANT hook)
 #   release_sig/ the signed-release core (release_sig_core.h, release_keys.h, R3): a DER ECDSA signature into raw r||s, the
 #             release key that verifies it (rotation), DER edge cases under ASan; PSA verify on the IDF tree's TF-PSA-Crypto
 #             (no stubs, no MUTANT hook)
+#   panel_link/ wall panels on the hub (panel_core.cpp, panel_link.cpp, spec 2026-12-31): four panels at once on the IDF trees' own web
+#             servers, over 127.0.0.1
+#   hub_link/ events between hubs (hub_link_core.cpp, spec 2026-12-30): several hubs against each other on a pretended network
+#             that loses, repeats and forges messages, moves addresses and restarts hubs; the HMAC is the IDF tree's (no stubs)
+#   home_modes/ the Home device (home_modes.cpp): writes, saves that change the modes, a restart
 #   fuzz_replay/ the fuzz targets of test/fuzz/ (R6): the device OTA file header, the backup headers, the network import, the
 #             WebSocket JSON helpers, the rule parsers and the device command JSON, each over its committed seeds and fixed
 #             mutations of them under ASan/UBSan; the same targets run as libFuzzer jobs in CI (test/fuzz/README.md)
@@ -40,8 +49,8 @@
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
 #   sh test/host/run.sh        exit code = the suites that failed
 # Every directory here with a run.sh is a suite, the ones above and the rest (review 2026-12-16 R20: this ran 10 of
-# 30); nvs_fake/ is shared code. backup/ also needs ESP-IDF v6.0 (IDF_PATH, else ~/.espressif/v6.0/esp-idf) and
-# Python's cryptography package.
+# 30); nvs_fake/ and tfpsa.sh are shared code. backup/, release_sig/, hub_link/ and panel_link/ also need ESP-IDF v6.0 (IDF_PATH, else
+# ~/.espressif/v6.0/esp-idf), backup/ Python's cryptography package as well.
 fails=0
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT

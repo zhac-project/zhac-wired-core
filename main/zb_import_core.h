@@ -34,8 +34,9 @@ struct Network {
     uint16_t pan_id;
     uint64_t ext_pan;
     uint8_t  channel;
+    uint8_t  update_id;   // counts the channel changes; 0 = none, or not in the file
     uint8_t  key[16];
-    uint8_t  key_seq;     // always 0: a file with another one is refused (Err::KeySeq)
+    uint8_t  key_seq;     // an import has 0 (a file with another one is refused, Err::KeySeq); an export the running one
     uint32_t nwk_fc;      // the old coordinator's outgoing NWK frame counter; 0 = unknown (0 in the file, or none)
     uint32_t created;     // unix seconds the file was made; 0 = unknown
 };
@@ -171,12 +172,12 @@ constexpr size_t kExportBase = 450, kExportPerDevice = 80;
 // into an import), NUL-terminated, and its length; 0 when it does not fit `cap` (never cut JSON) or `rows` is null
 // with n_rows > 0. A failed call leaves an empty string, not a piece of the key.
 //   {"metadata":{"format":"zigpy/open-coordinator-backup","version":1,"source":"zhac@<fw>","internal":{"date":"..."}},
-//    "coordinator_ieee","pan_id","extended_pan_id","nwk_update_id":0,"security_level":5,"channel","channel_mask":[channel],
+//    "coordinator_ieee","pan_id","extended_pan_id","nwk_update_id","security_level":5,"channel","channel_mask":[channel],
 //    "network_key":{"key","sequence_number":0,"frame_counter"},"devices":[{"nwk_address","ieee_address","is_child":false}]}
 // Hex is lower case, in the digits parse() reads: IEEE and extended PAN 16, PAN id and NWK 4, key 32 in byte order.
 // `fw` is the firmware version text (escaped; null = empty). `now` is epoch seconds, 0 = the clock is not set: then
 // "internal" is an empty object (no date). n.nwk_fc is the frame counter to write (the caller passes the live one);
-// n.key_seq and n.created are not used. The rows go out as given, in order; no link keys. THE ONLY OUTPUT THAT HOLDS
+// n.created is not used. The rows go out as given, in order; no link keys. THE ONLY OUTPUT THAT HOLDS
 // THE NETWORK KEY: never log it, never keep the buffer longer than the reply.
 size_t open_backup_json(const Network& n, const ExportRow* rows, size_t n_rows, const char* fw, uint32_t now, char* out, size_t cap);
 

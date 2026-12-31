@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "nvs.h"
+#include "sun.h"
 #include "auth.h"
 #include "zb_link_stats.h"
 
@@ -152,6 +153,9 @@ void sys_state_init() {
             setenv("TZ", tz, 1);
             tzset();
         }
+        char place[24];
+        sz = sizeof(place);
+        if (nvs_get_str(h, "location", place, &sz) == ESP_OK) sun_set_location(place);
         nvs_close(h);
     }
 
@@ -204,6 +208,17 @@ bool sys_set_timezone(const char* tz) {
 }
 
 void sys_get_timezone(char* out, size_t cap) { snprintf(out, cap, "%s", s_tz); }
+
+bool sys_set_location(const char* place) {
+    if (!sun_set_location(place)) return false;
+    char kept[24];
+    sun_location(kept, sizeof(kept));
+    nvs_handle_t h;
+    if (nvs_open("sys_cfg", NVS_READWRITE, &h) != ESP_OK) return false;
+    const bool saved = nvs_set_str(h, "location", kept) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return saved;
+}
 
 bool sys_metrics_mqtt_enabled()    { return s_metrics_mqtt; }
 int  sys_metrics_mqtt_interval_s() { return s_metrics_mqtt_s; }

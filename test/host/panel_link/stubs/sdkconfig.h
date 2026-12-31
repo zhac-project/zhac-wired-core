@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Host stub: see ../run.sh.
+#pragma once
+#define CONFIG_IDF_TARGET_LINUX 1
+#define CONFIG_HTTPD_MAX_REQ_HDR_LEN 1024
+#define CONFIG_HTTPD_MAX_URI_LEN 512
+#define CONFIG_HTTPD_ERR_RESP_NO_DELAY 1
+#define CONFIG_HTTPD_PURGE_BUF_LEN 32
+#define CONFIG_HTTPD_WS_SUPPORT 1
+#define CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT 1
+#ifdef IDF_6_1
+#define CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT 1
+#endif
+#define CONFIG_HTTPD_SERVER_EVENT_POST_TIMEOUT 2000
+#define CONFIG_LWIP_MAX_SOCKETS 24
+#define CONFIG_LWIP_UDP_RECVMBOX_SIZE 6

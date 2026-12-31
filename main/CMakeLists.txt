@@ -42,6 +42,7 @@ idf_component_register(
         "ota_sig.cpp"
         "supervisor.cpp"
         "auth.cpp"
+        "hub_random.cpp"
         "backup.cpp"
         "device_ota.cpp"
         "ota_feed_core.cpp"
@@ -64,9 +65,20 @@ idf_component_register(
         "user_io_config.cpp"
         "user_io.cpp"
         "api_io.cpp"
+        "home_modes_config.cpp"
+        "net_addr_core.cpp"
+        "net_addr.cpp"
+        "home_modes.cpp"
+        "history.cpp"
+        "api_modes.cpp"
         "api_sound.cpp"
         "lua_io.cpp"
         "local_dev.cpp"
+        "hub_link_core.cpp"
+        "hub_link_post.cpp"
+        "hub_link.cpp"
+        "panel_core.cpp"
+        "panel_link.cpp"
         "alarm_core.cpp"
         "alarm.cpp"
         "device_timer_core.cpp"
@@ -102,7 +114,7 @@ idf_component_register(
         # auth.cpp: PSA hashing for the admin password; getpeername for lockout.
         mbedtls
         lwip
-        # auth.cpp: bootloader_random_enable/disable around the first-boot token (review HS-15).
+        # hub_random.cpp: bootloader_random_enable, the noise source behind esp_random().
         bootloader_support
         # IDF v6.0 split the monolithic `driver` component; `driver/gpio.h`
         # now comes from esp_driver_gpio. Requiring `driver` builds but the
@@ -144,6 +156,7 @@ idf_component_register(
         mqtt
         arduinojson
         tg_gw
+        http_out
         lua_engine
         lua_cjson
         # lua_io.cpp calls the Lua C API. `lua` is georgik/lua, which

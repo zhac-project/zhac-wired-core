@@ -47,6 +47,9 @@ esp_err_t nvs_set_u64(nvs_handle_t, const char* key, uint64_t v) {
     g_nvs[g_open_ns + "/" + key] = v;
     return ESP_OK;
 }
+esp_err_t nvs_set_u8(nvs_handle_t h, const char* key, uint8_t v) { return nvs_set_u64(h, key, v); }
+static bool g_key_new = false;
+bool esp_zigbee_backend_key_is_new(void) { return g_key_new; }
 static esp_partition_t g_store_part{};
 const esp_partition_t* esp_partition_find_first(int, int, const char* label) {
     return std::string(label) == "zhac_data" ? &g_store_part : nullptr;
@@ -77,7 +80,7 @@ static void expect(const char* what, bool ok) {
 }
 static void reset() {
     g_nvs.clear(); g_order.clear();
-    g_nvs_init = true; g_store_erased = false; g_store_erase_fails = false; g_raw_pin = 0;
+    g_nvs_init = true; g_store_erased = false; g_store_erase_fails = false; g_raw_pin = 0; g_key_new = false;
 }
 // What the restart's flush handlers would manage to write after the erase.
 static bool late_write_lands() {
@@ -97,6 +100,13 @@ int main() {
            g_nvs.count("zb_coord/ieee") && g_nvs["zb_coord/ieee"] == 0x00124B0001020304ull);
     expect("nothing else survives", g_nvs.size() == 1);
     expect("NVS is left shut: the restart's flush writes nothing back", !late_write_lands());
+
+    reset();
+    g_nvs["zb_coord/ieee"] = 0x1122ull;
+    g_nvs["zb_coord/key_new"] = 1;
+    g_key_new = true;
+    expect("a network key of this version: erase succeeds", erase_storage_keeping_pin() == ESP_OK);
+    expect("  and the page does not ask for another key", g_nvs.count("zb_coord/key_new") && g_nvs.size() == 2);
 
     reset();
     g_nvs["rules/r1"] = 7;

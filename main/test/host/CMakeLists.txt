@@ -48,6 +48,29 @@ target_include_directories(user_io_config_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/arduinojson/src")
 add_test(NAME user_io_config COMMAND user_io_config_tests)
 
+# The last 24 hours of the devices' numbers: the ring of ten-minute points and the table of values.
+add_executable(history_core_tests test_history_core.cpp)
+target_include_directories(history_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME history_core COMMAND history_core_tests)
+
+# The hub's own address: PUT /api/net/address validation, the trial of a new one, a network that changed.
+add_executable(net_addr_core_tests test_net_addr_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../net_addr_core.cpp)
+target_include_directories(net_addr_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME net_addr_core COMMAND net_addr_core_tests)
+
+# Home modes: PUT /api/modes validation and which values an entry takes.
+add_executable(home_modes_config_tests test_home_modes_config.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../home_modes_config.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../user_io_config.cpp)
+target_include_directories(home_modes_config_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME home_modes_config COMMAND home_modes_config_tests)
+
 # Alarm panel: the state machine, the keypad code policy and the config JSON
 # (spec 2026-11-24 security mode).
 add_executable(alarm_core_tests test_alarm_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../alarm_core.cpp)
@@ -66,6 +89,17 @@ target_include_directories(device_timer_core_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/device_cmd/include"
     "${ZHAC_COMPONENTS}/components/zap_common/include")
 add_test(NAME device_timer_core COMMAND device_timer_core_tests)
+
+# Wall panels: the frames, the list of entities, their states, a panel's commands and its charts, on what the hub's own
+# discovery makes of a device.
+add_executable(panel_core_tests test_panel_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../panel_core.cpp
+    "${ZHAC_COMPONENTS}/components/ha_bridge/ha_discovery.cpp")
+target_include_directories(panel_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src"
+    "${ZHAC_COMPONENTS}/components/ha_bridge/include"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME panel_core COMMAND panel_core_tests)
 
 # Hub sounds: the built-in sound table and the synthesizer (spec 2026-11-25 hub sounds).
 add_executable(sound_synth_tests test_sound_synth.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../sound_synth.cpp

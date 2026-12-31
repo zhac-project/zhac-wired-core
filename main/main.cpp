@@ -45,10 +45,14 @@
 #include "api_remote.h"
 #include "api_rules.h"
 #include "api_io.h"
+#include "api_modes.h"
 #include "api_sound.h"
 #include "alarm.h"
 #include "device_timer.h"
 #include "sound.h"
+#include "home_modes.h"
+#include "history.h"
+#include "local_dev.h"
 #include "user_io.h"
 #include "api_scripts.h"
 #include "api_status.h"
@@ -72,6 +76,7 @@
 #include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 #include "event_bus.h"
+#include "hub_random.h"
 #include "log_ring.h"
 #include "log_cloud.h"
 #include "lua_engine.h"
@@ -85,6 +90,8 @@
 #include "status_led.h"
 #include "supervisor.h"
 #include "ha_bridge.h"
+#include "hub_link.h"
+#include "panel_link.h"
 #include "spa_serve.h"
 #include "sys_state.h"
 #include "ntp_cfg.h"
@@ -92,6 +99,7 @@
 #include "ws_bridge.h"
 #include "ws_server.h"
 #include "zap_common.h"
+#include "http_out.h"
 #include "tg_gw.h"
 #include "zap_store.h"
 #include "zhc_adapter.h"
@@ -229,6 +237,7 @@ extern "C" void app_main() {
     const bool safe_mode = ota_update_boot_guard();
 
     log_chip_info();
+    hub_random_ok();   // an error in the log if the noise source stands still
     log_psram_info();
     log_heap_info();
 
@@ -257,7 +266,9 @@ extern "C" void app_main() {
     sound_early_init();
     // The owner's pins: boot levels now, hooks before simple_rules/lua_engine load.
     user_io_early_init();
+    if (!hub_random_ok()) esp_zigbee_backend_random_is_weak();   // an ADC pin on a P4 v1.x
     alarm_early_init();   // the alarm panel: config + state from NVS, the Alarm device hooks
+    home_modes_early_init();
     lua_io_register();
 
     // ── Radio ────────────────────────────────────────────────────────
@@ -286,6 +297,7 @@ extern "C" void app_main() {
     // hours after a reboot or a firmware flash.
     user_io_attach_device();   // the Hub I/O device: after the pool restore, before its shadow
     alarm_attach_device();     // the Alarm device, likewise
+    home_modes_attach_device();   // the Home device, if modes are set up
     sound_attach_device();     // the Hub Sound device (a speaker's codec answered), likewise
     device_timer_init();       // the stored device timers, their device_cmd hook and the task
     zigbee_pool_lock();
@@ -334,6 +346,10 @@ extern "C" void app_main() {
                     ota_update_image_settled() && zap_store_is_ready() && zap_store_move_final());
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
+    hub_link_init();    // the neighbour hubs, for the rules' hub.event
+    panel_link_init();  // the wall panels' settings
+    http_out_init();      // which hosts http.get / http.post and Lua's zhac.http_* may call, from NVS
+    simple_rules_set_http_hooks(http_out_check, http_out_run_rule);
     if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");
     // What follows a device rename, in one place: rules re-resolve names, and
     // Home Assistant, the other open pages and the remote link see the new one
@@ -341,6 +357,7 @@ extern "C" void app_main() {
     device_cmd_set_changed_hook([](uint64_t ieee) {
         simple_rules_reload();
         ha_bridge_device_changed(ieee);
+        panel_link_device_changed(ieee);
         ws_push_device("device.renamed", ieee);
     });
     // And what a hard remove must take with it from this core's own stores: the
@@ -399,10 +416,13 @@ extern "C" void app_main() {
         api_net_register(hd);      // replaces mono's api_wifi_register
         api_rules_register(hd);
         api_io_register(hd);
+        api_modes_register(hd);
         api_sound_register(hd);   // 4 more URI handlers (WS_SERVER_MAX_URI_HANDLERS in ws_server.h)
         api_scripts_register(hd);
         api_system_register(hd);
         api_groups_register(hd);
+        hub_link_register(hd);     // /api/hubs, and /api/hub-link for the neighbour hubs
+        panel_link_register(hd);   // /api/panels; the panels themselves have their own server
         api_remote_register(hd);
         backup_register(hd);
         device_ota_register(hd);   // device firmware updates (research 2026-11-18 C2)
@@ -448,6 +468,7 @@ extern "C" void app_main() {
         // configured it idles. Boots cleanly either way.
         mqtt_glue_start();
         heap_mark("mqtt_glue");
+        hub_link_start();   // events to and from the neighbour hubs
     }
     if (!safe_mode) metrics_mqtt_publisher_start();   // the <root>/bridge/metrics stream, if it is on
     heap_mark("metrics");
@@ -458,11 +479,14 @@ extern "C" void app_main() {
         lua_engine_load_all();
         ESP_LOGI(TAG, "lua_engine: scripts loaded");
     }
+    history_start();      // the 24 h charts: before the first reports
+    home_modes_start();   // a value for every mode
     user_io_start();   // pin values onto the Hub I/O device, then input/ADC polling
     sound_start();     // I2S, the codec, the amplifier pin (low) and the render task
     alarm_start();     // watch sensors and keypads, publish the panel state, start its task
     device_timer_start();   // watch on/off reports and leaves (its task, started by init, restores the timers once the stack is up)
     zhc_shadow_resume_timers();   // motion that was on when the hub restarted still ends (rules and alarm listen by now)
+    if (!safe_mode) panel_link_start();   // the wall panels, if they are on: every device and value is there
 
     // Start the pump LAST: every service its subscribers reach (ws_server,
     // remote_client, mqtt) is initialised, so a drained event cannot call into
@@ -511,6 +535,10 @@ extern "C" void app_main() {
         // sees a status snapshot at mount and on WS reconnect, so CPU% would
         // freeze at whatever it read when the tab was opened.
         sys_diag_push_tick();
-        if ((tick % 6) == 0) { log_heap_info(); sys_diag_log_stacks(); }
+        if ((tick % 6) == 0) {
+            log_heap_info();
+            sys_diag_log_stacks();
+            local_dev_seen(kHomeIeee);   // no task of its own: a mode nobody changed for two days is not a device that left
+        }
     }
 }
