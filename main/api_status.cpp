@@ -194,6 +194,11 @@ void api_status_fill(JsonObject doc) {
         o["what"] = c.what;
         o["state"] = c.state;
         if (c.error) o["error"] = c.error;
+        if (c.noise) {   // channels 11..26 in dBm, null = the radio gave no value
+            JsonArray v = o["noise"].to<JsonArray>();
+            for (int i = 0; i < 16; i++) { if (c.noise[i] == 127) v.add(nullptr); else v.add(c.noise[i]); }
+            o["best"] = c.best;
+        }
     }
     doc["device_count"]   = pool_count_active();
 

@@ -109,9 +109,13 @@ InstallCodeAdd esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_
 // (esp_zb_net_change.h). nullptr = started, about 40 s; else "not_ready", "busy", "oom", "bad_channel".
 const char* esp_zb_change_key(const uint8_t key[16]);
 const char* esp_zb_change_channel(uint8_t channel);
-// The last change since the start: what "key" / "channel" (nullptr = none), state "running" / "done" / "failed", and
-// for the last one error "not_saved", "not_sent" (nothing changed), "restart_needed", "hub_did_not_move".
-struct ZbNetChange { const char* what; const char* state; const char* error; };
+// How loud channels 11..26 are; about 25 s, the network goes on. Not while one of the two above runs.
+const char* esp_zb_scan_noise(void);
+// The last of these since the start: what "key" / "channel" / "scan" (nullptr = none), state "running" / "done" / "failed", and
+// for the last one error "not_saved", "not_sent" (nothing changed), "restart_needed", "hub_did_not_move", "no_answer".
+// noise (of a scan that is done, else nullptr): 16 values in dBm, 127 = none; best = the channel to use (the one in use, if
+// no other is clearly quieter).
+struct ZbNetChange { const char* what; const char* state; const char* error; const int8_t* noise; uint8_t best; };
 ZbNetChange esp_zb_net_change(void);
 // False for a key made by a version whose random numbers could be guessed, and until the network runs.
 bool esp_zigbee_backend_key_is_new(void);

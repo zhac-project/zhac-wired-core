@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 #include "include/zb_import_stage.h"   // zbstage::wipe
 
@@ -98,6 +99,35 @@ const char* change_channel(Ops& o, uint8_t channel) {
     }
     o.drop_channel();
     return err;
+}
+
+constexpr int      kNoiseRounds = 10;
+constexpr uint32_t kNoiseGapMs  = 100;    // at home between two channels, for the frames that waited
+constexpr int      kNoValue     = 127;
+constexpr int      kBetterDb    = 10;     // a move is not free: devices that sleep may have to be paired again
+
+// How loud the channels are: v[c - 11] = the strongest signal on channel c in dBm, averaged over the rounds. The hub
+// listens for 46 ms at a time and hears nothing of its own network meanwhile. A Wi-Fi access point without traffic sends
+// every 102 ms, so it is in every second round, a busy one in each. kNoValue = the radio gave none for this channel.
+template <class Ops>
+const char* scan_noise(Ops& o, int8_t v[16]) {
+    int sum[16] = {}, n[16] = {}, missed = 0;
+    for (int i = 0; i < kNoiseRounds * 16; i++) {
+        const int c = i % 16, dbm = o.listen(static_cast<uint8_t>(11 + c));
+        if (dbm != kNoValue) { sum[c] += dbm; n[c]++; missed = 0; }
+        else if (++missed == 3) return "no_answer";
+        o.wait_ms(kNoiseGapMs);
+    }
+    for (int c = 0; c < 16; c++) v[c] = static_cast<int8_t>(n[c] ? sum[c] / n[c] : kNoValue);
+    return nullptr;
+}
+
+// The channel to use: the quietest of the four between the usual Wi-Fi channels, or the one in use when none of them is
+// kBetterDb quieter (the network's own devices are in its value).
+inline uint8_t quietest(const int8_t v[16], uint8_t current) {
+    uint8_t best = 11;
+    for (const uint8_t c : {15, 20, 25}) if (v[c - 11] < v[best - 11]) best = c;
+    return v[current - 11] - v[best - 11] >= kBetterDb ? best : current;
 }
 
 }  // namespace zbnet

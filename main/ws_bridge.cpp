@@ -2137,6 +2137,11 @@ static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& doc) {
     }
     reply_ok_or_err(fd, id, !e, e);
 }
+// How loud each channel is; `zigbee_change` in the status has the values when it is done.
+static void cmd_zigbee_channel_scan(int fd, uint32_t id) {
+    const char* e = esp_zb_scan_noise();
+    reply_ok_or_err(fd, id, !e, e);
+}
 // Erases the device store (zhac_data) and nvs. The Zigbee network (zb_storage)
 // stays, so the coordinator address it runs under stays too: joined devices
 // know the coordinator by it, and on a network moved to another board it is
@@ -2363,6 +2368,7 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
     if (std::strcmp(cmd, "script.write")       == 0) { cmd_script_write(fd, id, doc);        return; }
     if (std::strcmp(cmd, "script.reload")      == 0) { cmd_script_reload(fd, id);            return; }
     if (std::strcmp(cmd, "zigbee.settings.set") == 0) { cmd_zigbee_settings_set(fd, id, doc); return; }
+    if (std::strcmp(cmd, "zigbee.channel_scan") == 0) { cmd_zigbee_channel_scan(fd, id); return; }
     if (std::strcmp(cmd, "zigbee.reset")        == 0) { cmd_zigbee_reset(fd, id);             return; }
     if (std::strcmp(cmd, "system.storage_reset") == 0) { cmd_storage_reset(fd, id);           return; }
     if (std::strcmp(cmd, "system.restart")       == 0) { cmd_system_restart(fd, id);          return; }

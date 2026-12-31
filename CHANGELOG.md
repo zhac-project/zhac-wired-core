@@ -36,6 +36,9 @@ contents become the release-tag annotation at `just release`.
   Off until a group is made.
 - **API 1.4:** `GET` and `POST /api/hubs` (the group and its hubs), and `POST /api/hub-link`, which the hubs use among themselves and
   which needs no API key: a hub in no group refuses everything there.
+- **How loud the Zigbee channels are** (Settings > Zigbee network > Measure noise; `zigbee.channel_scan` on the WebSocket). The
+  hub listens to one channel after the other for 46 ms, ten times, while the network goes on, and says whether 11, 15, 20 or 25
+  is clearly quieter than the channel in use. Not tested on hardware yet.
 - **A new Zigbee network key, or another channel, without pairing the devices again** (Settings > Zigbee network;
   `zigbee.settings.set`). The hub sends the new key to the devices, then everybody switches, about 40 seconds; a channel
   takes about 10. A power cut on the way is finished at the next start. Devices on mains power must be on. Battery devices

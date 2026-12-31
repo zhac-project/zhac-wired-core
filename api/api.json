@@ -149,6 +149,7 @@
     {"name": "wifi.disconnect"},
     {"name": "wifi.scan"},
     {"name": "wifi.status"},
+    {"name": "zigbee.channel_scan"},
     {"name": "zigbee.install_code.add"},
     {"name": "zigbee.permit_join"},
     {"name": "zigbee.permit_join.status"},

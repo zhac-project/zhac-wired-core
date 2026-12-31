@@ -174,6 +174,39 @@ int main() {
         const char* e = change_channel(n, 25);
         CHECK(e && !std::strcmp(e, "hub_did_not_move") && n.ms == kChannelWaitMs && !n.nvs_ch);
     }
+    {   // the noise scan: every channel in turn, ten times, home between two of them
+        struct Air {
+            int calls = 0, ms = 0, last = 0, silent = -1, mute_after = 999;
+            int listen(uint8_t c) {
+                CHECK(c == 11 + calls % 16 && ms >= last + (calls ? 100 : 0));
+                last = ms;
+                const int round = calls++ / 16;
+                if (c == silent || calls > mute_after) return kNoValue;
+                return c == 13 ? (round % 2 ? -40 : -90) : c == 15 ? -95 : c == 20 ? -61 : -80;   // 13: a beacon in every second window
+            }
+            void wait_ms(uint32_t n) { ms += static_cast<int>(n); }
+        } a;
+        int8_t v[16];
+        CHECK(scan_noise(a, v) == nullptr && a.calls == 160);
+        CHECK(v[0] == -80 && v[2] == -65 && v[4] == -95 && v[9] == -61);
+        CHECK(quietest(v, 20) == 15);
+
+        Air b; b.silent = 26;               // the radio gives nothing for one channel: the others count
+        CHECK(scan_noise(b, v) == nullptr && v[15] == kNoValue && v[14] == -80);
+        Air c; c.mute_after = 40;           // it stopped answering
+        const char* e = scan_noise(c, v);
+        CHECK(e && !std::strcmp(e, "no_answer") && c.calls == 43);
+    }
+    {   // which channel to take: one of 11, 15, 20, 25, and only for 10 dB
+        int8_t v[16];
+        std::memset(v, -80, sizeof v);
+        CHECK(quietest(v, 13) == 13);
+        v[4] = -89; CHECK(quietest(v, 20) == 20);
+        v[4] = -90; CHECK(quietest(v, 20) == 15);
+        v[7] = -99; CHECK(quietest(v, 20) == 15);   // 18 is quieter, but lies under a Wi-Fi channel
+        v[4] = kNoValue; CHECK(quietest(v, 20) == 20);
+        v[9] = kNoValue; CHECK(quietest(v, 20) == 11);
+    }
     std::printf(g_fails ? "%d FAILED\n" : "net_change OK\n", g_fails);
     return g_fails;
 }

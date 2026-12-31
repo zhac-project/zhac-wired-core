@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// esp_zb_net_change.cpp -- a new network key or another channel for the running network (steps: esp_zb_net_change.h).
+// esp_zb_net_change.cpp -- a new network key or another channel for the running network, and how loud the channels are
+// (steps: esp_zb_net_change.h).
 //
 // THE KEY passes through here: it is never logged, and every copy is wiped once it is used.
 #include "esp_zb_net_change.h"
@@ -41,11 +42,17 @@ constexpr uint32_t kStack    = 6144;
 
 std::atomic<bool>        s_busy{false};
 std::atomic<bool>        s_key_new{false};
-std::atomic<const char*> s_what{nullptr};      // "key" / "channel": the last change since the start
+std::atomic<const char*> s_what{nullptr};      // "key" / "channel" / "scan": the last one since the start
 std::atomic<const char*> s_error{nullptr};
 TaskHandle_t             s_task = nullptr;
-uint8_t                  s_channel = 0;        // the job: 0 = the key below
+enum class Job : uint8_t { KEY, CHANNEL, SCAN };
+Job                      s_job = Job::KEY;
+uint8_t                  s_channel = 0;
 uint8_t                  s_key[16];
+int8_t                   s_noise[16];          // of the last scan, read once it is "done"
+uint8_t                  s_best = 0;
+std::atomic<bool>        s_listening{false};
+std::atomic<int>         s_heard{zbnet::kNoValue};
 
 bool nvs_write(esp_err_t (*op)(nvs_handle_t, const void*), const void* arg) {
     nvs_handle_t h;
@@ -127,13 +134,41 @@ struct StackOps {
         if (e != 0) ESP_LOGW(TAG, "the devices could not be told about channel %u (%d)", (unsigned)channel, e);
         return e == 0;
     }
+
+    // One channel per request: the stack goes back to its own after each, and frames wait only that long.
+    int listen(uint8_t channel) {
+        ezb_nwk_scan_req_t req{};
+        req.scan_type = EZB_NWK_SCAN_TYPE_ED;
+        req.scan_duration = 1;                 // (2^1 + 1) * 15.36 ms
+        req.scan_channels = 1u << channel;
+        req.ed_scan_cb = [](ezb_nwk_ed_scan_result_t* r, void*) {   // on the stack task; nullptr = the end
+            if (r) s_heard.store(r->max_rssi);
+            else   s_listening.store(false);
+        };
+        {
+            zb_lock::Guard g;
+            if (!g) return zbnet::kNoValue;
+            s_heard.store(zbnet::kNoValue);
+            s_listening.store(true);
+            if (const auto e = ezb_nwk_scan(&req); e != EZB_ERR_NONE) {
+                ESP_LOGW(TAG, "channel %u: no scan (%d)", (unsigned)channel, static_cast<int>(e));
+                return zbnet::kNoValue;
+            }
+        }
+        for (int i = 0; i < 100 && s_listening.load(); i++) wait_ms(20);
+        return s_listening.load() ? zbnet::kNoValue : s_heard.load();
+    }
 };
 
 void run_job() {
     StackOps ops;
     const char* err;
-    if (s_channel) {
+    if (s_job == Job::CHANNEL) {
         err = zbnet::change_channel(ops, s_channel);
+    } else if (s_job == Job::SCAN) {
+        err = zbnet::scan_noise(ops, s_noise);
+        const uint8_t own = ops.channel();
+        if (!err) s_best = own ? zbnet::quietest(s_noise, own) : 0;
     } else {
         uint8_t seq = 0;
         bool ok;
@@ -146,8 +181,8 @@ void run_job() {
         if (!err) esp_zb_net_change_mark_key();
         zbstage::wipe(s_key, sizeof s_key);
     }
-    if (err) ESP_LOGE(TAG, "new %s: %s", s_what.load(), err);
-    else     ESP_LOGW(TAG, "new %s: done", s_what.load());
+    if (err) ESP_LOGE(TAG, "%s: %s", s_what.load(), err);
+    else     ESP_LOGW(TAG, "%s: done", s_what.load());
     s_error.store(err);
 }
 
@@ -159,7 +194,7 @@ void task_change(void*) {
     }
 }
 
-const char* start(const char* what, uint8_t channel, const uint8_t* key) {
+const char* start(Job job, uint8_t channel, const uint8_t* key) {
     if (!esp_zigbee_backend_network_up()) return "not_ready";
     if (s_busy.exchange(true)) return "busy";
     if (!s_task && zhac_task_create(task_change, "TaskZbChange", kStack, nullptr, 3, &s_task) != pdPASS) {
@@ -167,9 +202,10 @@ const char* start(const char* what, uint8_t channel, const uint8_t* key) {
         s_busy.store(false);
         return "oom";
     }
+    s_job = job;
     s_channel = channel;
     if (key) memcpy(s_key, key, sizeof s_key);
-    s_what.store(what);
+    s_what.store(job == Job::KEY ? "key" : job == Job::CHANNEL ? "channel" : "scan");
     s_error.store(nullptr);
     xTaskNotifyGive(s_task);
     return nullptr;
@@ -177,18 +213,21 @@ const char* start(const char* what, uint8_t channel, const uint8_t* key) {
 
 }  // namespace
 
-const char* esp_zb_change_key(const uint8_t key[16]) { return start("key", 0, key); }
+const char* esp_zb_change_key(const uint8_t key[16]) { return start(Job::KEY, 0, key); }
 const char* esp_zb_change_channel(uint8_t channel) {
-    return channel < 11 || channel > 26 ? "bad_channel" : start("channel", channel, nullptr);
+    return channel < 11 || channel > 26 ? "bad_channel" : start(Job::CHANNEL, channel, nullptr);
 }
+const char* esp_zb_scan_noise(void) { return start(Job::SCAN, 0, nullptr); }
 
 ZbNetChange esp_zb_net_change(void) {
     const char* what = s_what.load();
     const char* err = s_error.load();
-    return {what, !what ? nullptr : s_busy.load() ? "running" : err ? "failed" : "done", err};
+    ZbNetChange c{what, !what ? nullptr : s_busy.load() ? "running" : err ? "failed" : "done", err, nullptr, 0};
+    if (s_job == Job::SCAN && what && !err && !s_busy.load()) { c.noise = s_noise; c.best = s_best; }
+    return c;
 }
 
-bool esp_zb_net_change_key_running() { return s_busy.load() && s_channel == 0; }
+bool esp_zb_net_change_key_running() { return s_busy.load() && s_job == Job::KEY; }
 
 void esp_zb_net_change_forget() {
     drop(kRecKey);
