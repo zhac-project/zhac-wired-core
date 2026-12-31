@@ -18,3 +18,5 @@ bool local_dev_is(uint64_t ieee);
 // when it is new. Not wanted: removed, but only with `announce`, which also tells everybody (a join or a leave) that the
 // device or its exposes changed. app_main at boot, else under g_edit_mutex.
 void local_dev_reconcile(uint64_t ieee, const char* name, const char* model, bool want, bool announce);
+// The device is always there: its last_seen is now (when there is a clock). Nothing if it is not set up.
+void local_dev_seen(uint64_t ieee);

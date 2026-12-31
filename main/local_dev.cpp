@@ -105,3 +105,11 @@ void local_dev_reconcile(uint64_t ieee, const char* name, const char* model, boo
         event_bus_publish(ev);
     }
 }
+
+void local_dev_seen(uint64_t ieee) {
+    const time_t now = time(nullptr);
+    if (now <= 1577836800) return;
+    zigbee_pool_lock();
+    if (ZapDevice* d = pool_find_by_ieee(ieee)) d->last_seen = static_cast<uint32_t>(now);
+    zigbee_pool_unlock();
+}

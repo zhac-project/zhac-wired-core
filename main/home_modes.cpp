@@ -44,18 +44,20 @@ DevCmdResult local_cmd(uint64_t, const char* key, const DevCmdValue* v) {
     switch (v->kind) {
     case DEVCMD_BOOL:  text = v->b ? "1" : "0"; break;
     case DEVCMD_INT:   std::snprintf(num, sizeof(num), "%lld", static_cast<long long>(v->i)); break;
-    case DEVCMD_FLOAT: std::snprintf(num, sizeof(num), "%.6g", v->f); break;
+    case DEVCMD_FLOAT: std::snprintf(num, sizeof(num), "%.17g", v->f); break;   // all of it: 2.5 is refused, not rounded
     case DEVCMD_STR:   text = v->s ? v->s : ""; break;
     }
     ZclAttribute a{};
+    bool soon;
     {
         std::lock_guard<std::mutex> l(s_mu);
         const HomeMode* m = s_cfg ? home_modes_find(*s_cfg, key) : nullptr;
         if (!m) return DEVCMD_NO_CONVERTER;
         if (!home_mode_value(*s_cfg, *m, text, &a)) return DEVCMD_BAD_VALUE;
+        soon = m->type != HomeMode::NUMBER;   // a number may follow a sensor: with the other states, not a flash write each
     }
     keep(a);
-    device_shadow_persist_soon(kHomeIeee);   // a power cut right after "away" must not bring "home" back
+    if (soon) device_shadow_persist_soon(kHomeIeee);   // a power cut right after "away" must not bring "home" back
     return DEVCMD_OK;
 }
 
@@ -67,7 +69,7 @@ size_t local_exposes(uint64_t, char* buf, size_t cap) {
         for (uint8_t i = 0; s_cfg && i < s_cfg->count; i++) {
             const HomeMode& m = s_cfg->mode[i];
             JsonObject o = list.add<JsonObject>();
-            o["name"] = m.name;
+            o["name"] = static_cast<const char*>(m.name);   // copied: a char[N] is kept by pointer, and a save frees it
             o["type"] = m.type == HomeMode::LIST ? "enum" : m.type == HomeMode::SWITCH ? "binary" : "numeric";
             o["access"] = 7;
             if (m.type == HomeMode::NUMBER) { o["value_min"] = m.min; o["value_max"] = m.max; o["value_step"] = 1; }

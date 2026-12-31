@@ -110,7 +110,7 @@ void home_modes_to_json(const HomeModes& c, JsonArray rows) {
     for (uint8_t i = 0; i < c.count; i++) {
         const HomeMode& m = c.mode[i];
         JsonObject o = rows.add<JsonObject>();
-        o["name"] = m.name;
+        o["name"] = static_cast<const char*>(m.name);   // copied: a char[N] would be kept by pointer
         o["type"] = kTypes[m.type];
         if (m.type == HomeMode::NUMBER) { o["min"] = m.min; o["max"] = m.max; }
         if (m.type == HomeMode::LIST) {
