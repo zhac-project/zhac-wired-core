@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Sourced by the suites that need the firmware's crypto library on the host (backup, release_sig, hub_link): TF-PSA-Crypto
+# Sourced by the suites that need the firmware's crypto library on the host (backup, release_sig, hub_link, panel_link): TF-PSA-Crypto
 # from the ESP-IDF v6.0 tree (IDF_PATH, else ~/.espressif/v6.0/esp-idf), compiled once into $TMPDIR/zhac-tfpsa-host.
 # Sets T (its sources: $T/include, $T/drivers/builtin/include) and L (link "$L/libtfpsa.a").
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++

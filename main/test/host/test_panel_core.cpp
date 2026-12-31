@@ -187,7 +187,7 @@ static void test_apply() {
     CHECK(number && state, "a number and a word are told apart");
     const JsonObjectConst b = a["binary_sensor_meta"][0];
     CHECK(b["entity_id"] == "binary_sensor.a4c1380000000005_contact" && b["device_class"] == "door" && b["state"] == "off" && b["available"] == true, "a closed door is off");
-    CHECK(g_s->entities() > 8 && g_s->left_out() == 0 && !std::strcmp(g_s->name(), "Hall") && !std::strcmp(g_s->model(), "Sunton"), "what the settings page shows");
+    CHECK(g_s->entities() > 8 && g_s->left_out() == 0 && !std::strcmp(g_s->model(), "Sunton"), "what the settings page shows");
 
     pub("tab5_lvgl/config/AABBCC/bridge/request", "");
     CHECK(count(kApply) == 1, "a plain question is not answered while nothing changed");

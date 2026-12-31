@@ -81,8 +81,10 @@ CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 
 # --- Network ----------------------------------------------------------------
-# Socket pool: 3 internal httpd + 9 user WS + 2 REST + 2 MQTT = 16.
-CONFIG_LWIP_MAX_SOCKETS=16
+# Socket pool: the web server's 9 + 3 of its own, the wall panels' 5 + 3 (panel_link.cpp, only while they are on), and 4
+# for MQTT, the remote link and outgoing requests.
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_LWIP_MAX_ACTIVE_TCP=24
 CONFIG_HTTPD_WS_SUPPORT=y
 # Lets the cross-site filter refuse a WebSocket upgrade before the 101 (review
 # 2026-10-24 HS-01, ws_server_set_upgrade_filter).

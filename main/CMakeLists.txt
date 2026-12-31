@@ -77,6 +77,8 @@ idf_component_register(
         "hub_link_core.cpp"
         "hub_link_post.cpp"
         "hub_link.cpp"
+        "panel_core.cpp"
+        "panel_link.cpp"
         "alarm_core.cpp"
         "alarm.cpp"
         "device_timer_core.cpp"

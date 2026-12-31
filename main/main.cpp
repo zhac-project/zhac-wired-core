@@ -91,6 +91,7 @@
 #include "supervisor.h"
 #include "ha_bridge.h"
 #include "hub_link.h"
+#include "panel_link.h"
 #include "spa_serve.h"
 #include "sys_state.h"
 #include "ntp_cfg.h"
@@ -346,6 +347,7 @@ extern "C" void app_main() {
     rule_store_flush_init();
     grp_store_init();   // groups store mutex, before any server task exists
     hub_link_init();    // the neighbour hubs, for the rules' hub.event
+    panel_link_init();  // the wall panels' settings
     http_out_init();      // which hosts http.get / http.post and Lua's zhac.http_* may call, from NVS
     simple_rules_set_http_hooks(http_out_check, http_out_run_rule);
     if (!simple_rules_init()) sys_note_start_failure("rules: an event subscription or the cron task did not start");
@@ -355,6 +357,7 @@ extern "C" void app_main() {
     device_cmd_set_changed_hook([](uint64_t ieee) {
         simple_rules_reload();
         ha_bridge_device_changed(ieee);
+        panel_link_device_changed(ieee);
         ws_push_device("device.renamed", ieee);
     });
     // And what a hard remove must take with it from this core's own stores: the
@@ -419,6 +422,7 @@ extern "C" void app_main() {
         api_system_register(hd);
         api_groups_register(hd);
         hub_link_register(hd);     // /api/hubs, and /api/hub-link for the neighbour hubs
+        panel_link_register(hd);   // /api/panels; the panels themselves have their own server
         api_remote_register(hd);
         backup_register(hd);
         device_ota_register(hd);   // device firmware updates (research 2026-11-18 C2)
@@ -482,6 +486,7 @@ extern "C" void app_main() {
     alarm_start();     // watch sensors and keypads, publish the panel state, start its task
     device_timer_start();   // watch on/off reports and leaves (its task, started by init, restores the timers once the stack is up)
     zhc_shadow_resume_timers();   // motion that was on when the hub restarted still ends (rules and alarm listen by now)
+    if (!safe_mode) panel_link_start();   // the wall panels, if they are on: every device and value is there
 
     // Start the pump LAST: every service its subscribers reach (ws_server,
     // remote_client, mqtt) is initialised, so a drained event cannot call into

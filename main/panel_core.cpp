@@ -644,9 +644,8 @@ void Session::announce(string_view config, string_view text) {
     snprintf(config_, sizeof config_, "%.*s", static_cast<int>(config.size()), config.data());
     announced_ = true;
     JsonDocument want, d(alloc_);
-    want["device_name"] = want["model"] = true;
+    want["model"] = true;
     deserializeJson(d, text.data(), text.size(), DeserializationOption::Filter(want));
-    safe_text(d["device_name"] | "", name_, sizeof name_);
     safe_text(d["model"] | "", model_, sizeof model_);
     apply(config);
 }

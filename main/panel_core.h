@@ -69,7 +69,6 @@ public:
 
     size_t      entities() const { return n_; }
     size_t      left_out() const { return left_out_; }   // devices the panel has no room for
-    const char* name() const { return name_; }
     const char* model() const { return model_; }
 
 private:
@@ -115,7 +114,7 @@ private:
     size_t   n_seen_ = 0;
     char     prefix_[129] = "";    // of the state topics
     char     config_[129] = "";    // the panel's own topics
-    char     name_[48] = "", model_[48] = "";
+    char     model_[48] = "";
     char     text_[6144];          // one state, /control or answer
 };
 

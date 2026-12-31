@@ -36,6 +36,8 @@
 #   release_sig/ the signed-release core (release_sig_core.h, release_keys.h, R3): a DER ECDSA signature into raw r||s, the
 #             release key that verifies it (rotation), DER edge cases under ASan; PSA verify on the IDF tree's TF-PSA-Crypto
 #             (no stubs, no MUTANT hook)
+#   panel_link/ wall panels on the hub (panel_core.cpp, panel_link.cpp, spec 2026-12-31): four panels at once on the IDF trees' own web
+#             servers, over 127.0.0.1
 #   hub_link/ events between hubs (hub_link_core.cpp, spec 2026-12-30): several hubs against each other on a pretended network
 #             that loses, repeats and forges messages, moves addresses and restarts hubs; the HMAC is the IDF tree's (no stubs)
 #   home_modes/ the Home device (home_modes.cpp): writes, saves that change the modes, a restart
@@ -47,7 +49,7 @@
 # (zhac-components) and this repo's managed_components/georgik__lua (an IDF configure downloads it), g++, libcrypto.
 #   sh test/host/run.sh        exit code = the suites that failed
 # Every directory here with a run.sh is a suite, the ones above and the rest (review 2026-12-16 R20: this ran 10 of
-# 30); nvs_fake/ and tfpsa.sh are shared code. backup/, release_sig/ and hub_link/ also need ESP-IDF v6.0 (IDF_PATH, else
+# 30); nvs_fake/ and tfpsa.sh are shared code. backup/, release_sig/, hub_link/ and panel_link/ also need ESP-IDF v6.0 (IDF_PATH, else
 # ~/.espressif/v6.0/esp-idf), backup/ Python's cryptography package as well.
 fails=0
 out=$(mktemp)
