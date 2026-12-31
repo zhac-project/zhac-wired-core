@@ -7,17 +7,20 @@ device, a mains plug, that joins when the network opens. For radio.mjs.
 First argument: where the port appears, a link as in /dev/serial/by-id. First line of the output: "ready". Then a JSON line for everything the hub changes on the stick or says to the plug.
 Lines on the input: "report 0|1", "move" (the plug comes back under a new short address), "vanish" (it stops
 answering), "leave", "restart" (the stick starts again by itself), "port" (closed and free for the next program: a pseudo-terminal
-stays reserved for its first one, a real port does not), "die" (pulled out).
---network: a network of somebody else is on the stick.   --silent: it answers nothing."""
+stays reserved for its first one, a real port does not), "wipe" (its memory is empty after new firmware), "freeze" (it
+stops answering, still plugged in), "die" (pulled out).
+--network: a network of somebody else is on the stick.   --silent: it answers nothing.   --other: another
+stick, with an address of its own."""
 import json, os, pty, select, struct, sys, threading, tty
 
-STICK = bytes.fromhex('0807060504030201')          # addresses as on the wire, low byte first
+STICK = bytes.fromhex('1807060504030201' if '--other' in sys.argv else '0807060504030201')   # as on the wire, low byte first
 PLUG = bytes.fromhex('a8a7a6a5a4a3a201')
 ATTRS = {0x0000: {0x0000: (0x20, b'\x03'), 0x0001: (0x20, b'\x21'), 0x0004: (0x42, b'IKEA of Sweden'),
                   0x0005: (0x42, b'TRADFRI control outlet'), 0x0007: (0x30, b'\x01'), 0x4000: (0x42, b'2.0.024')}}
-NIB, STARTUP, EXT, KEY, PAN, CHANNELS = 0x21, 0x03, 0x2D, 0x62, 0x83, 0x84
+NIB, STARTUP, USE_EXT, KEY, PAN, CHANNELS = 0x21, 0x03, 0x47, 0x62, 0x83, 0x84
 
 nv, up, joined, answering, on, nwk, open_ = {}, False, False, True, False, 0x4A21, False
+endpoints, frozen = set(), '--silent' in sys.argv
 lock = threading.RLock()
 master = slave = None
 
@@ -68,6 +71,7 @@ def network():
 def restart():
     global up
     up = False
+    endpoints.clear()
     if nv.get(STARTUP, b'\0')[0] & 3:
         nv.clear()
         say(erased=True)
@@ -78,7 +82,7 @@ def form():
     global up
     mask = struct.unpack('<I', nv[CHANNELS])[0]
     channel = next(c for c in range(11, 27) if mask >> c & 1)
-    nv[NIB] = make_nib(struct.unpack('<H', nv[PAN])[0], nv[EXT], channel)
+    nv[NIB] = make_nib(struct.unpack('<H', nv[PAN])[0], nv.get(USE_EXT, STICK), channel)   # no id given: its own address
     up = True
     say(formed=channel, key_set=len(nv.get(KEY, b'')) == 16)
     send(0x45, 0xC0, b'\x09')
@@ -221,6 +225,9 @@ def command(sub, cmd, d):
         return answer(PLUG if known else bytes(8))
     if sub == 4:
         if cmd == 0x00:
+            if d[0] in endpoints:
+                return answer(b'\x02')      # TI's "invalid parameter": has it already
+            endpoints.add(d[0])
             say(endpoint=d[0])
             return answer()
         if cmd == 0x01:
@@ -263,7 +270,7 @@ def port(fd):
             if len(buf) < 5 or len(buf) < buf[1] + 5:
                 break
             f, buf = buf[:buf[1] + 5], buf[buf[1] + 5:]
-            if '--silent' in sys.argv:
+            if frozen:
                 continue
             with lock:
                 if f[2] == 0x41:
@@ -291,6 +298,11 @@ for line in sys.stdin:
             leave()
         elif word == 'restart':
             restart()
+        elif word == 'wipe':
+            nv.clear()
+            up = False
+        elif word == 'freeze':
+            frozen = True
         elif word == 'port':
             new_port()
             say(port=True)

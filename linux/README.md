@@ -29,6 +29,9 @@ Keys, children and counters are in the stick's memory; the hub keeps only which 
 - An empty stick gets a new network.
 - A stick with a network the hub did not make is left alone, whoever made it. The page says so. "Factory reset Zigbee"
   in Settings erases it and makes a new one.
+- When the hub's own network is gone from the stick, as after an update of the stick's firmware, the hub does not make
+  another by itself: every device would have to be paired again. The same button does it.
+- After a stick was plugged in or changed the hub starts again by itself, if the new one appears under the same name.
 - The user the hub runs as needs access to the port (usually the group `dialout`). Stop every other program that uses
   the stick.
 

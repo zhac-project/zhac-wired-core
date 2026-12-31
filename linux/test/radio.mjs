@@ -5,7 +5,7 @@
 // hears it, comes back after a restart -- and never touches a network that is not its own.
 //   node radio.mjs <zhacd>
 import { spawn } from 'node:child_process';
-import { createWriteStream, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createWriteStream, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -108,6 +108,20 @@ try {
   await set('OFF');
   check('and switches it', await until(() => s.did('plug', 'off'), 8000));
 
+  const foreign = await stick('--network', '--other');
+  await hub.stop();
+  hub.stick = foreign;
+  await hub.start();
+  check("says so when somebody else's stick is put in", (await hub.status()).radio_error === 'stick_foreign_network' && foreign.events.length === 0, text((await hub.status()).radio_error));
+  await hub.stop();
+  hub.stick = await stick('--other');
+  await hub.start();
+  check('and when an empty one is', (await hub.status()).radio_error === 'stick_other' && hub.stick.events.length === 0, text((await hub.status()).radio_error));
+  await hub.stop();
+  hub.stick = s;
+  await hub.start();
+  check('and goes on with its own', await until(async () => (await hub.status()).zigbee_ok, 20000));
+
   await hub.ask('device.delete', { ieee });
   check('tells the plug to leave when it is deleted', await until(() => s.did('told_to_leave'), 8000));
   check('and forgets it', await until(async () => !(await hub.device()), 8000));
@@ -128,10 +142,24 @@ try {
   check('and the first hub leaves that one alone', (await hub.status()).radio_error === 'stick_foreign_network');
   await hub.stop();
 
+  await other.start();
+  await until(async () => (await other.status()).zigbee_ok, 20000);
+  await other.stop();
+  s.tell('wipe');
+  s.clear();
+  await other.start();
+  check('says so when its stick has lost the network', (await other.status()).radio_error === 'stick_empty' && s.events.length === 0, text((await other.status()).radio_error));
+  await other.stop();
+
   const z = await stick('--network'), late = new Hub('late', z);
   await late.start();
   check('a stick from another system is left alone', (await late.status()).radio_error === 'stick_foreign_network' && z.events.length === 0, text(z.events));
-  await late.stop();
+  z.tell('die');
+  await sleep(300);
+  rmSync(z.port);
+  await sleep(1000);
+  symlinkSync(readlinkSync((await stick()).port), z.port);
+  check('and starts again when another is put in its place', (await Promise.race([late.done, sleep(15000)]))?.code === 75);
 
   const t = await stick(), pulled = new Hub('pulled', t);
   await pulled.start();
@@ -141,7 +169,18 @@ try {
   t.tell('vanish');
   await pulled.call('POST', '/api/device_state', { ieee: (await pulled.device())?.ieee, key: 'state', value: 'ON' });
   check('sees that a device does not answer', await until(() => /nobody answered for its address/.test(readFileSync(pulled.log, 'latin1')), 15000));
-  t.tell('die');
+  t.tell('freeze');
+  check('notices that the stick hangs', await until(async () => (await pulled.status()).zigbee_ok === false, 25000));
+  await pulled.stop();
+
+  const u = await stick();
+  pulled.stick = u;
+  rmSync(pulled.dir, { recursive: true });
+  delete pulled.password;
+  delete pulled.token;
+  await pulled.start();
+  await until(async () => (await pulled.status()).zigbee_ok, 30000);
+  u.tell('die');
   check('notices the stick is gone', await until(async () => (await pulled.status()).zigbee_ok === false, 10000));
   check('and keeps running', !pulled.over && !!(await pulled.status()));
   await pulled.stop();

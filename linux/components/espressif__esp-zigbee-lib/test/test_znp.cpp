@@ -75,6 +75,30 @@ int main() {
     n[22] = 20; n[33] = 0xFF; n[34] = 0xFF; n[53] = 1; n[60] = 2;
     CHECK(znp::read_nib(n.data(), n.size(), w) && w.channel == 20 && w.ext[0] == 1 && w.ext[7] == 2 && !w.there());
     CHECK(!znp::read_nib(n.data(), 109, w));
+    CHECK(!znp::Network{}.there());
+    w = {};
+    w.pan = 0;
+    CHECK(!w.there());                                             // an empty record
+    w.channel = 11;
+    CHECK(w.there());                                              // 0 is a PAN id like any other
+
+    znp::Frame f;
+    const auto part = [&](uint8_t cmd1, std::vector<uint8_t> d) {
+        f.cmd0 = 0x45; f.cmd1 = cmd1; f.len = static_cast<uint8_t>(d.size());
+        std::copy(d.begin(), d.end(), f.data);
+        return znp::answer_part(f);
+    };
+    CHECK(part(0x84, {0x21, 0x4A, 0, 0x21, 0x4A, 8, 242, 0xE0, 0xA1, 0x61, 0, 0, 0, 0}) == 242);
+    CHECK(part(0x84, {0x21, 0x4A, 0x82, 0x21, 0x4A, 0}) == -1);    // refused: does not say for which endpoint
+    CHECK(part(0x84, {0x21, 0x4A, 0, 0x21, 0x4A, 8}) == -1);       // cut off
+    CHECK(part(0xB1, {0, 0, 0, 7, 3, 3}) == 3);                    // rows from 3
+    CHECK(part(0x85, {0x21, 0x4A, 0, 0x21, 0x4A, 1, 1}) == -1);
+
+    znp::Parser late;
+    CHECK(late.empty() && late.feed(0xFE) && late.feed(200) && !late.next(f) && !late.empty());
+    late.clear();                                                  // a pause: that was no frame
+    for (const uint8_t b : a) late.feed(b);
+    CHECK(late.next(f) && f.len == a.size() - 5);
     std::puts(bad ? "FAILED" : "ok");
     return bad != 0;
 }

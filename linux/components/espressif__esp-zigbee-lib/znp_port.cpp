@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -48,6 +49,10 @@ static bool write_all(const uint8_t* p, size_t n) {
     while (n) {
         const ssize_t k = ::write(s_fd, p, n);
         if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && errno == EAGAIN) {   // a stick that hangs takes nothing more: do not wait for it for ever
+            pollfd out{s_fd, POLLOUT, 0};
+            if (::poll(&out, 1, 2000) > 0) continue;
+        }
         if (k <= 0) return false;
         p += k;
         n -= static_cast<size_t>(k);
@@ -85,9 +90,12 @@ static void task_read(void*) {
     static Parser parser;
     static Frame  frame;
     for (;;) {
+        // The bytes of a frame come without a pause. What is left after one is noise, and would swallow the next answer.
+        pollfd in{s_fd, POLLIN, 0};
+        if (::poll(&in, 1, parser.empty() ? -1 : 200) == 0) { parser.clear(); continue; }
         uint8_t b[256];
         const ssize_t n = ::read(s_fd, b, sizeof b);
-        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) break;
         for (ssize_t i = 0; i < n; i++) {
             parser.feed(b[i]);
@@ -105,7 +113,7 @@ static void task_read(void*) {
 }
 
 Open open(const char* path, void (*event)(const Frame&), void (*lost)()) {
-    s_fd = ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);   // not blocking: else it can wait for a modem
+    s_fd = ::open(path, O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
     if (s_fd < 0) {
         ESP_LOGE(TAG, "%s: %s", path, std::strerror(errno));
         return errno == EBUSY ? Open::BUSY : errno == EACCES || errno == EPERM ? Open::DENIED : Open::NOT_FOUND;
@@ -126,7 +134,6 @@ Open open(const char* path, void (*event)(const Frame&), void (*lost)()) {
     t.c_cc[VTIME] = 0;
     ::tcsetattr(s_fd, TCSANOW, &t);
     ::tcflush(s_fd, TCIOFLUSH);
-    ::fcntl(s_fd, F_SETFL, ::fcntl(s_fd, F_GETFL) & ~O_NONBLOCK);
     s_event = event;
     s_lost = lost;
     // shortcut: the port stays open until the program ends, also after a stick was refused; close it when sticks can be changed on a running hub.

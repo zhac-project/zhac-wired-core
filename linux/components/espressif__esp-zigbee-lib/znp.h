@@ -87,6 +87,8 @@ public:
             return true;
         }
     }
+    bool empty() const { return n_ == 0; }
+    void clear() { n_ = 0; }
 private:
     void drop(size_t k) { if (k) std::memmove(buf_, buf_ + k, n_ -= k); }
     uint8_t buf_[kMaxData + 5];
@@ -99,7 +101,7 @@ struct Network {
     uint16_t pan = 0xFFFF;
     uint8_t  ext[8] = {};
     uint8_t  channel = 0;
-    bool     there() const { return pan != 0x0000 && pan < 0xFFFE; }
+    bool     there() const { return pan < 0xFFFE && (pan || (channel >= 11 && channel <= 26)); }   // all zeros: an empty record
 };
 inline bool read_nib(const uint8_t* d, size_t len, Network& out) {
     if (len != 110 && len != 116) return false;
@@ -109,6 +111,18 @@ inline bool read_nib(const uint8_t* d, size_t len, Network& out) {
     out.pan = static_cast<uint16_t>(d[pan] | d[pan + 1] << 8);
     std::memcpy(out.ext, d + (pad ? 57 : 53), 8);
     return true;
+}
+
+// Which part of what was asked a device's answer is about: the endpoint of a Simple_Desc_rsp, the first row of a
+// Mgmt_Lqi_rsp. An answer that comes late must not pass for the next one's. -1: it does not say.
+inline int answer_part(const Frame& f) {
+    if (f.cmd1 != 0x84 && f.cmd1 != 0xB1) return -1;
+    In in(f);
+    in.u16();
+    const bool failed = in.u8() != 0;
+    if (f.cmd1 == 0x84) { in.u16(); if (in.u8() == 0) return -1; } else in.u8();
+    const uint8_t part = in.u8();
+    return in.bad || failed ? -1 : part;
 }
 
 // ── The port (znp_port.cpp) ──────────────────────────────────────────────

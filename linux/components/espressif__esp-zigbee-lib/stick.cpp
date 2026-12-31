@@ -74,6 +74,20 @@ static void quit() {
     s_qcv.notify_one();
 }
 
+// Start the hub again once a stick is plugged in; not at the next try in ten minutes, or never after a refused one.
+static void task_wait_for_stick(void*) {
+    const char* path = std::getenv("ZHAC_RADIO");
+    while (::access(path, F_OK) == 0) vTaskDelay(pdMS_TO_TICKS(300));   // just pulled out: its name goes a moment later
+    while (::access(path, F_OK) != 0) vTaskDelay(pdMS_TO_TICKS(2000));
+    ESP_LOGW(TAG, "the stick is there now -- starting again");
+    vTaskDelay(pdMS_TO_TICKS(1000));   // its access rights come a moment later
+    esp_restart();
+}
+static void wait_for_stick() { xTaskCreate(task_wait_for_stick, "TaskStickWait", 4096, nullptr, 1, nullptr); }
+static void lost() {   // on the reading task: the port is gone
+    if (s_started) quit(); else wait_for_stick();
+}
+
 static void on_event(const Frame& f);
 static void event(const Frame& f) {   // on the reading task
     if (f.cmd0 == (znp::kEvent | znp::SYS) && f.cmd1 == 0x80) {   // SYS_RESET_IND
@@ -89,15 +103,15 @@ static void event(const Frame& f) {   // on the reading task
 
 // ── Questions to devices (ZDO). The stick says at once whether it sent one; the device's answer is an event ─────
 using Answer = std::function<void(ezb_err_t, In&)>;
-struct Asked { uint8_t answer; uint64_t from; int64_t until; Answer done; };
+struct Asked { uint8_t answer; uint64_t from; int part; int64_t until; Answer done; };   // part: see znp::answer_part
 static std::list<Asked> s_asked;
 static constexpr int    kAnswerMs = 8000;
 
-static ezb_err_t ask(uint8_t cmd, const Out& o, uint64_t from, Answer done) {
+static ezb_err_t ask(uint8_t cmd, const Out& o, uint64_t from, Answer done, int part = -1) {
     Frame a;
     if (!znp::call(znp::ZDO, cmd, o, a) || a.len < 1) return EZB_ERR_FAIL;
     if (a.data[0]) return EZB_MAKE_ERROR(EZB_ERR_CATEGORY_NWK, a.data[0]);
-    s_asked.push_back({static_cast<uint8_t>(cmd | 0x80), from, now_ms() + kAnswerMs, std::move(done)});
+    s_asked.push_front({static_cast<uint8_t>(cmd | 0x80), from, part, now_ms() + kAnswerMs, std::move(done)});
     return EZB_ERR_NONE;
 }
 static void finish(std::list<Asked>::iterator it, ezb_err_t e, In in) {
@@ -110,7 +124,11 @@ static void answered(const Frame& f) {
     // Every answer starts with the short address it came from, NWK_addr_rsp with status and the address asked for.
     const bool     by_ieee = f.cmd1 == 0x80;
     const uint64_t from = by_ieee ? (In(f).u8(), In(f.data + 1, f.len ? f.len - 1u : 0u).u64()) : in.u16();
-    const auto it = std::find_if(s_asked.begin(), s_asked.end(), [&](const Asked& a) { return a.answer == f.cmd1 && a.from == from; });
+    // Newest first: whoever asked before has given up by now, only its question is still in the list.
+    const int  part = znp::answer_part(f);
+    const auto it = std::find_if(s_asked.begin(), s_asked.end(), [&](const Asked& a) {
+        return a.answer == f.cmd1 && a.from == from && (part < 0 || a.part < 0 || a.part == part);
+    });
     if (it != s_asked.end()) finish(it, EZB_ERR_NONE, in);
 }
 static void give_up_old() {
@@ -124,23 +142,26 @@ static void give_up_old() {
 }
 
 // ── Addresses: short to IEEE, from what devices said and the stick's own table ───────────────────────────────
-static std::unordered_map<uint16_t, uint64_t> s_ieee_of;
+struct Known { uint64_t ieee; int64_t until; };   // then the stick is asked again: an address can go to another device
+static std::unordered_map<uint16_t, Known>    s_ieee_of;
 static std::unordered_map<uint16_t, int64_t>  s_unknown;   // short addresses the stick did not know, until when
 
 static void learn(uint16_t nwk, uint64_t ieee) {
-    std::erase_if(s_ieee_of, [&](const auto& e) { return e.second == ieee; });
-    s_ieee_of[nwk] = ieee;
+    std::erase_if(s_ieee_of, [&](const auto& e) { return e.second.ieee == ieee; });
+    s_ieee_of[nwk] = {ieee, now_ms() + 10 * 60000};
     s_unknown.erase(nwk);
 }
 
 ezb_err_t ezb_address_extended_by_short(ezb_shortaddr_t nwk, ezb_extaddr_t* ext) {
+    uint64_t old = 0;
     if (const auto it = s_ieee_of.find(nwk); it != s_ieee_of.end()) {
-        ext->u64 = it->second;
-        return EZB_ERR_NONE;
+        ext->u64 = old = it->second.ieee;
+        if (it->second.until > now_ms()) return EZB_ERR_NONE;
     }
     if (const auto it = s_unknown.find(nwk); it != s_unknown.end() && it->second > now_ms()) return EZB_ERR_NOT_FOUND;
     Frame a;   // UTIL_ADDRMGR_NWK_ADDR_LOOKUP
-    const uint64_t ieee = znp::call(znp::UTIL, 0x41, Out{}.u16(nwk), a) ? In(a).u64() : 0;
+    uint64_t ieee = znp::call(znp::UTIL, 0x41, Out{}.u16(nwk), a) ? In(a).u64() : 0;
+    if (old && (ieee == 0 || ieee == UINT64_MAX)) ieee = old;
     if (ieee == 0 || ieee == UINT64_MAX) {
         s_unknown[nwk] = now_ms() + 60000;
         return EZB_ERR_NOT_FOUND;
@@ -171,9 +192,11 @@ static ezb_zdp_nwk_mgmt_lqi_neighbor_table_entry_t read_neighbour(In& in) {
     return n;
 }
 static void ask_neighbours(uint8_t start) {
-    ask(0x31, Out{}.u16(0).u8(start), 0, [](ezb_err_t e, In& in) {
+    ask(0x31, Out{}.u16(0).u8(start), 0, [start](ezb_err_t e, In& in) {
         if (e || in.u8()) return;
-        const uint8_t total = in.u8(), first = in.u8(), count = in.u8();
+        const uint8_t total = in.u8();
+        in.u8();
+        const uint8_t count = in.u8();
         for (uint8_t i = 0; i < count && !in.bad; i++) {
             const auto n = read_neighbour(in);
             if (in.bad) return;
@@ -188,9 +211,9 @@ static void ask_neighbours(uint8_t start) {
             v.rssi = rssi_of(n.lqa);
             s_near_new.push_back(v);
         }
-        if (count && first + count < total) ask_neighbours(static_cast<uint8_t>(first + count));
+        if (count && start + count < total) ask_neighbours(static_cast<uint8_t>(start + count));
         else s_near.swap(s_near_new);
-    });
+    }, start);
 }
 static void refresh_neighbours() {
     static int64_t next = 0;
@@ -211,7 +234,9 @@ ezb_err_t ezb_nwk_get_next_route(ezb_nwk_info_iterator_t*, ezb_nwk_route_info_t*
 ezb_err_t ezb_nwk_get_next_route_record(ezb_nwk_info_iterator_t*, ezb_nwk_route_record_info_t*) { return EZB_ERR_NOT_FOUND; }
 
 // ── Which network is this hub's ──────────────────────────────────────────
-struct Mine { uint64_t ieee; uint8_t ext[8]; };   // the stick, and the network's extended PAN id
+// The stick, the network's extended PAN id, and whether the network was finished: from then on a stick without one has
+// lost it, before that it was never made.
+struct Mine { uint64_t ieee; uint8_t ext[8]; uint64_t made; };
 static constexpr char kNs[] = "zb_stick", kKey[] = "network";
 
 static bool mine_load(Mine& m) {
@@ -222,8 +247,8 @@ static bool mine_load(Mine& m) {
     nvs_close(h);
     return ok;
 }
-static bool mine_save(const uint8_t ext[8]) {
-    Mine m{s_ieee, {}};
+static bool mine_save(const uint8_t ext[8], bool made) {
+    Mine m{s_ieee, {}, made};
     std::memcpy(m.ext, ext, 8);
     nvs_handle_t h;
     if (nvs_open_from_partition(s_partition, kNs, NVS_READWRITE, &h) != ESP_OK) return false;
@@ -238,7 +263,7 @@ static bool same(const uint8_t a[8], const uint8_t b[8]) { return std::equal(a, 
 enum : uint16_t {   // items in the stick's memory
     NV_NIB = 0x0021, NV_STARTUP_OPTION = 0x0003, NV_EXTENDED_PAN_ID = 0x002D, NV_PRECFGKEY = 0x0062,
     NV_PRECFGKEYS_ENABLE = 0x0063, NV_PANID = 0x0083, NV_CHANLIST = 0x0084, NV_LOGICAL_TYPE = 0x0087,
-    NV_ZDO_DIRECT_CB = 0x008F, NV_APS_USE_EXT_PANID = 0x008E, NV_CONFIGURED = 0x0F00,
+    NV_ZDO_DIRECT_CB = 0x008F, NV_APS_USE_EXT_PANID = 0x0047, NV_CONFIGURED = 0x0060,
 };
 
 static bool ok(uint8_t subsystem, uint8_t cmd, const Out& o) {
@@ -290,7 +315,7 @@ static bool form() {
     esp_fill_random(ext, sizeof ext);
     esp_fill_random(key, sizeof key);
     const uint16_t pan = static_cast<uint16_t>(1 + esp_random() % 0xFFFD);
-    if (!mine_save(ext)) {   // before the stick has it: a network nobody knows would be refused at the next start
+    if (!mine_save(ext, false)) {   // before the stick has it: a network nobody knows would be refused at the next start
         ESP_LOGE(TAG, "cannot save which network is this hub's");
         return false;
     }
@@ -312,11 +337,12 @@ static bool form() {
         ESP_LOGE(TAG, "the stick did not make a network");
         return false;
     }
-    if (!same(s_net.ext, ext) && !mine_save(s_net.ext)) return false;
+    if (!same(s_net.ext, ext)) ESP_LOGW(TAG, "the stick did not take the network id it was given");
+    if (!mine_save(s_net.ext, true)) return false;
     // The mark other hub software looks for: without it, one that gets this stick would make a network over ours.
     nv_put8(NV_CONFIGURED, 0x55);
-    znp::call(znp::APP_CNF, 0x05, Out{}.u8(2), a);   // the last step of forming; it opens the network,
-    ezb_bdb_open_network(0);                         // which only a person may do
+    znp::call(znp::APP_CNF, 0x05, Out{}.u8(2), a);   // the last step of forming; it opens the network
+    if (ezb_bdb_open_network(0) && ezb_bdb_open_network(0)) ESP_LOGE(TAG, "the new network could not be closed: it stays open for a few minutes");   // only a person may open it
     return true;
 }
 
@@ -325,13 +351,14 @@ static bool resume() {
     if (info(i) && i.state == kCoordinatorUp && i.net.there()) s_net = i.net;   // it ran on while the hub restarted
     else {
         Frame a;
-        if (!znp::call(znp::ZDO, 0x40, Out{}.u16(100), a) || !wait_up(20)) {
+        znp::call(znp::ZDO, 0x40, Out{}.u16(100), a);   // some firmware answers only once it is up
+        if (!wait_up(30)) {
             ESP_LOGE(TAG, "the stick did not start its network");
             return false;
         }
     }
     Mine m{};
-    if (mine_load(m) && same(s_net.ext, m.ext)) return true;
+    if (mine_load(m) && same(s_net.ext, m.ext)) return m.made || mine_save(s_net.ext, true);
     ESP_LOGE(TAG, "the stick started another network than its memory said");
     return false;
 }
@@ -346,7 +373,7 @@ static bool register_endpoints() {
         o.u8(static_cast<uint8_t>(out.size()));
         for (const uint16_t c : out) o.u16(c);
         Frame a;
-        return znp::call(znp::AF, 0x00, o, a) && a.len && (a.data[0] == 0 || a.data[0] == 0xB8);   // B8: has it already
+        return znp::call(znp::AF, 0x00, o, a) && a.len && (a.data[0] == 0 || a.data[0] == 0x02);   // 02, "invalid parameter": has it already
     };
     return add(1, {0x0000, 0x0004, 0x0019}, {0x0004}) && add(11, {0x0000}, {}) && add(110, {0x0000}, {});
 }
@@ -360,17 +387,10 @@ static bool answers() {
     znp::wake_bootloader();
     vTaskDelay(pdMS_TO_TICKS(1000));
     if (ping()) return true;
+    if (Mine m{}; !mine_load(m)) return false;   // a hub that has no stick yet does not reset one it cannot ask
     znp::pull_reset();
     vTaskDelay(pdMS_TO_TICKS(2000));
     return ping() || ping();
-}
-
-// Not plugged in: start again as soon as it is, not at the next try in ten minutes.
-static void task_wait_for_stick(void* path) {
-    while (::access(static_cast<const char*>(path), F_OK) != 0) vTaskDelay(pdMS_TO_TICKS(2000));
-    ESP_LOGW(TAG, "the stick is there now -- starting again");
-    vTaskDelay(pdMS_TO_TICKS(1000));   // its access rights come a moment later
-    esp_restart();
 }
 
 const char* esp_zigbee_stick_error(void) { return s_error; }
@@ -385,8 +405,11 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
     s_partition = cfg->platform_config.storage_partition_name;
     const char* path = std::getenv("ZHAC_RADIO");
     if (!path || !*path) return stop(ESP_ERR_INVALID_STATE, "no_radio", "no Zigbee stick set: start the hub with ZHAC_RADIO=/dev/serial/by-id/...");
-    if (::access(path, F_OK) != 0) xTaskCreate(task_wait_for_stick, "TaskStickWait", 4096, const_cast<char*>(path), 1, nullptr);
-    switch (znp::open(path, event, quit)) {
+    if (::access(path, F_OK) != 0) {
+        wait_for_stick();
+        return stop(ESP_FAIL, "stick_not_found", "the Zigbee stick is not plugged in");
+    }
+    switch (znp::open(path, event, lost)) {
         case znp::Open::NOT_FOUND: return stop(ESP_FAIL, "stick_not_found", "the Zigbee stick cannot be opened");
         case znp::Open::DENIED:    return stop(ESP_FAIL, "stick_no_access", "no permission to open the Zigbee stick: is the hub's user in the port's group (dialout)?");
         case znp::Open::BUSY:      return stop(ESP_FAIL, "stick_busy", "another program uses the Zigbee stick");
@@ -403,23 +426,30 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
     if (!znp::call(znp::SYS, 0x04, Out{}, a) || a.len < 8 || (s_ieee = In(a).u64()) == 0)
         return stop(ESP_FAIL, "stick_silent", "the stick does not say its address");
 
-    // What is on it? Read from its memory: nothing is sent on the air yet.
+    // What is on it? Only read: nothing is changed or sent on the air yet.
     znp::Network on;
-    if (!znp::call(znp::SYS, 0x13, Out{}.u16(NV_NIB), a)) return stop(ESP_FAIL, "stick_silent", "the stick's memory cannot be read");
+    if (!znp::call(znp::SYS, 0x13, Out{}.u16(NV_NIB), a) || a.len < 2) return stop(ESP_FAIL, "stick_silent", "the stick's memory cannot be read");
     const uint16_t len = In(a).u16();
     const bool readable = len == 0 || (znp::call(znp::SYS, 0x1C, Out{}.u16(NV_NIB).u16(0), a) && a.len == len + 2u && a.data[0] == 0 &&
                                        znp::read_nib(a.data + 2, a.data[1], on));
+    if (len == 0 || (readable && !on.there())) {   // an error reads as "nothing there" too: ask the radio as well
+        Info now{};
+        if (!info(now)) return stop(ESP_FAIL, "stick_silent", "the stick does not say what network it is in");
+        on = now.net;
+    }
     Mine mine{};
     const bool known = mine_load(mine);
     if (s_may_erase) {
         s_form = true;
     } else if (!readable) {
         return stop(ESP_ERR_INVALID_STATE, "stick_firmware", "the stick keeps its network in a form this hub cannot read -- left alone");
-    } else if (known && mine.ieee != s_ieee) {
-        return stop(ESP_ERR_INVALID_STATE, "stick_other", "this is not the stick the hub's network is on -- left alone. Put the old one back, or reset the Zigbee network");
     } else if (on.there() && !(known && same(on.ext, mine.ext))) {
         ESP_LOGE(TAG, "the stick holds a network that is not this hub's (pan 0x%04x, channel %u)", on.pan, on.channel);
         return stop(ESP_ERR_INVALID_STATE, "stick_foreign_network", "left alone: it may be the one your home runs on. \"Reset Zigbee network\" erases it");
+    } else if (known && mine.ieee != s_ieee) {
+        return stop(ESP_ERR_INVALID_STATE, "stick_other", "this is not the stick the hub's network is on -- left alone. Put the old one back, or reset the Zigbee network");
+    } else if (known && mine.made && !on.there()) {
+        return stop(ESP_ERR_INVALID_STATE, "stick_empty", "the hub's network is gone from the stick (new firmware?). \"Reset Zigbee network\" makes a new one");
     } else {
         s_form = !on.there();
     }
@@ -428,13 +458,16 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
 
 esp_err_t esp_zigbee_start(bool) {
     s_new = s_form;
-    if (!(s_form ? form() : resume()) || !register_endpoints()) {
-        s_error = "radio_init_failed";
-        s_net = {};
-        return ESP_FAIL;
+    const bool up = s_form ? form() : resume();
+    const int  resets = s_resets;
+    if (up && register_endpoints()) {
+        s_started = true;
+        if (s_resets == resets) return ESP_OK;   // else it restarted in between, and nobody has noticed
+        s_started = false;
     }
-    s_started = true;
-    return ESP_OK;
+    s_error = "radio_init_failed";
+    s_net = {};
+    return ESP_FAIL;
 }
 
 esp_err_t esp_zigbee_launch_mainloop(void) {
@@ -453,6 +486,12 @@ esp_err_t esp_zigbee_launch_mainloop(void) {
         if (job) job();
         give_up_old();
         refresh_neighbours();
+        static int64_t next_ping = 0;
+        if (now_ms() < next_ping) continue;
+        next_ping = now_ms() + 10000;
+        if (ping() || ping() || ping()) continue;
+        ESP_LOGE(TAG, "the stick stopped answering");
+        return ESP_FAIL;
     }
 }
 
@@ -735,7 +774,7 @@ ezb_err_t ezb_zdo_simple_desc_req(const ezb_zdo_simple_desc_req_t* r) {
         if (!e && in.bad) e = EZB_ERR_PARSE;
         const ezb_zdo_simple_desc_req_result_t res{e, e ? nullptr : &p};
         if (cb) cb(&res, ctx);
-    });
+    }, r->field.endpoint);
 }
 
 static ezb_err_t bind(uint8_t cmd, const ezb_zdo_bind_req_t* r) {
@@ -777,5 +816,5 @@ ezb_err_t ezb_zdo_nwk_mgmt_lqi_req(const ezb_zdo_nwk_mgmt_lqi_req_t* r) {
         p.neighbor_table_list = list.data();
         const ezb_zdo_nwk_mgmt_lqi_req_result_t res{e, e ? nullptr : &p};
         if (cb) cb(&res, ctx);
-    });
+    }, r->field.start_index);
 }
