@@ -57,6 +57,6 @@ trap 'rm -f "$out"' EXIT
 for d in "$(dirname "$0")"/*/; do
     s=$(basename "$d")
     [ -f "$d/run.sh" ] || continue
-    if sh "$d/run.sh" > "$out" 2>&1; then echo "$s: ok"; else echo "$s: FAILED, the end of its output:"; tail -n 30 "$out"; fails=$((fails + 1)); fi
+    if sh "$d/run.sh" > "$out" 2>&1; then echo "$s: ok"; else echo "$s: FAILED, its failures and the end of its output:"; grep -a FAIL "$out" | head -n 20; tail -n 30 "$out"; fails=$((fails + 1)); fi
 done
 exit $fails

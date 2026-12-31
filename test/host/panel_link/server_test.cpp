@@ -396,10 +396,12 @@ int main() {
     bool all = p[0].start(tok[0], {1, 2}) && p[1].start(tok[1], {2, 3}) && p[2].start(tok[2], {4}) && p[3].start(tok[3], {1, 5, 6});
     CHECK(all, "all four are connected and have the list of their devices");
     CHECK(p[2].got[Panel::kApply].find(obj(1, "state")) == std::string::npos, "and not of others");
-    d = page("GET");
-    int on = 0;
-    for (JsonObjectConst o : d["panels"].as<JsonArrayConst>()) on += o["connected"] == true && o["firmware"] == "v0.9.7" && o["model"] == "Sunton" && o["left_out"] == 0;
-    CHECK(on == 4 && d["panels"][1]["name"] == "Кухня" && d["panels"][3]["entities"] == 6 && d["panels"][3]["devices"].size() == 3, "the page sees them");
+    CHECK(until([&] {   // the hub counts a panel's entities right after it has sent them
+        d = page("GET");
+        int on = 0;
+        for (JsonObjectConst o : d["panels"].as<JsonArrayConst>()) on += o["connected"] == true && o["firmware"] == "v0.9.7" && o["model"] == "Sunton" && o["left_out"] == 0;
+        return on == 4 && d["panels"][1]["name"] == "Кухня" && d["panels"][3]["entities"] == 6 && d["panels"][3]["devices"].size() == 3;
+    }), "the page sees them");
 
     printf("values and commands\n");
     const auto t0 = std::chrono::steady_clock::now();
