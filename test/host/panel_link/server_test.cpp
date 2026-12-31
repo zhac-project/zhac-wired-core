@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
+#include <cerrno>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -348,7 +349,7 @@ int main() {
     httpd_handle_t web = nullptr;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = kPagePort;
-    if (httpd_start(&web, &cfg) != ESP_OK) { printf("port %d is taken\n", kPagePort); return 1; }
+    if (httpd_start(&web, &cfg) != ESP_OK) { printf("no web server on port %d: %s\n", kPagePort, strerror(errno)); return 1; }
     panel_link_register(web);
 
     printf("off, as a hub comes\n");
@@ -361,7 +362,7 @@ int main() {
 
     printf("four panels\n");
     d = op(R"({"op":"enable","on":true})");
-    if (d["running"] != true) { printf("port %d is taken\n", kPanelPort); return 1; }
+    if (d["running"] != true) { printf("no panels' server on port %d: %s\n", kPanelPort, strerror(errno)); return 1; }
     std::string tok[4];
     tok[0] = add("Hall", {1, 2});
     tok[1] = add("Кухня", {2, 3});
