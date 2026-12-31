@@ -42,11 +42,13 @@ constexpr uint32_t kStack    = 6144;
 
 std::atomic<bool>        s_busy{false};
 std::atomic<bool>        s_key_new{false};
-std::atomic<const char*> s_what{nullptr};      // "key" / "channel" / "scan": the last one since the start
+std::atomic<const char*> s_what{nullptr};      // "key" / "channel": the last one since the start
 std::atomic<const char*> s_error{nullptr};
+std::atomic<bool>        s_scanned{false};     // a scan has begun since the start
+std::atomic<const char*> s_scan_error{nullptr};
 TaskHandle_t             s_task = nullptr;
 enum class Job : uint8_t { KEY, CHANNEL, SCAN };
-Job                      s_job = Job::KEY;
+std::atomic<Job>         s_job{Job::KEY};
 uint8_t                  s_channel = 0;
 uint8_t                  s_key[16];
 int8_t                   s_noise[16];          // of the last scan, read once it is "done"
@@ -137,7 +139,8 @@ struct StackOps {
 
     // One channel per request: the stack goes back to its own after each, and frames wait only that long.
     int listen(uint8_t channel) {
-        ezb_nwk_scan_req_t req{};
+        static ezb_nwk_scan_req_t req;         // static: whether the stack copies it is not documented
+        req = {};
         req.scan_type = EZB_NWK_SCAN_TYPE_ED;
         req.scan_duration = 1;                 // (2^1 + 1) * 15.36 ms
         req.scan_channels = 1u << channel;
@@ -163,12 +166,16 @@ struct StackOps {
 void run_job() {
     StackOps ops;
     const char* err;
-    if (s_job == Job::CHANNEL) {
-        err = zbnet::change_channel(ops, s_channel);
-    } else if (s_job == Job::SCAN) {
+    if (s_job == Job::SCAN) {
         err = zbnet::scan_noise(ops, s_noise);
         const uint8_t own = ops.channel();
         if (!err) s_best = own ? zbnet::quietest(s_noise, own) : 0;
+        s_scan_error.store(err);
+        ESP_LOGI(TAG, "scan: %s", err ? err : "done");
+        return;
+    }
+    if (s_job == Job::CHANNEL) {
+        err = zbnet::change_channel(ops, s_channel);
     } else {
         uint8_t seq = 0;
         bool ok;
@@ -205,8 +212,13 @@ const char* start(Job job, uint8_t channel, const uint8_t* key) {
     s_job = job;
     s_channel = channel;
     if (key) memcpy(s_key, key, sizeof s_key);
-    s_what.store(job == Job::KEY ? "key" : job == Job::CHANNEL ? "channel" : "scan");
-    s_error.store(nullptr);
+    if (job == Job::SCAN) {
+        s_scan_error.store(nullptr);
+        s_scanned.store(true);
+    } else {
+        s_error.store(nullptr);
+        s_what.store(job == Job::KEY ? "key" : "channel");
+    }
     xTaskNotifyGive(s_task);
     return nullptr;
 }
@@ -222,9 +234,14 @@ const char* esp_zb_scan_noise(void) { return start(Job::SCAN, 0, nullptr); }
 ZbNetChange esp_zb_net_change(void) {
     const char* what = s_what.load();
     const char* err = s_error.load();
-    ZbNetChange c{what, !what ? nullptr : s_busy.load() ? "running" : err ? "failed" : "done", err, nullptr, 0};
-    if (s_job == Job::SCAN && what && !err && !s_busy.load()) { c.noise = s_noise; c.best = s_best; }
-    return c;
+    return {what, !what ? nullptr : s_busy.load() && s_job != Job::SCAN ? "running" : err ? "failed" : "done", err};
+}
+
+ZbNoise esp_zb_noise(void) {
+    if (!s_scanned.load()) return {};
+    if (s_busy.load() && s_job == Job::SCAN) return {"running", nullptr, nullptr, 0};
+    if (const char* err = s_scan_error.load()) return {"failed", err, nullptr, 0};
+    return {"done", nullptr, s_noise, s_best};
 }
 
 bool esp_zb_net_change_key_running() { return s_busy.load() && s_job == Job::KEY; }

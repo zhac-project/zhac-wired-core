@@ -205,7 +205,7 @@ int main() {
         v[4] = -90; CHECK(quietest(v, 20) == 15);
         v[7] = -99; CHECK(quietest(v, 20) == 15);   // 18 is quieter, but lies under a Wi-Fi channel
         v[4] = kNoValue; CHECK(quietest(v, 20) == 20);
-        v[9] = kNoValue; CHECK(quietest(v, 20) == 11);
+        v[9] = kNoValue; CHECK(quietest(v, 20) == 20);   // nothing known about the channel in use: no advice to leave it
     }
     std::printf(g_fails ? "%d FAILED\n" : "net_change OK\n", g_fails);
     return g_fails;

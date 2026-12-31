@@ -27,8 +27,8 @@ contents become the release-tag annotation at `just release`.
   command `device.history`. Not tested on hardware yet.
 - **A fixed IP address.** **Settings > Ethernet** sets the hub's address, netmask, gateway and DNS server, or goes back to DHCP. A new
   address is on trial for five minutes and is stored only when you have signed in on it and its gateway answers; otherwise the hub goes
-  back by itself. If a fixed address no longer fits the network, after a new router for example, the hub takes one from the router
-  after about five minutes. API 1.4: `GET` and `PUT /api/net/address`. Hubs on DHCP work as before. Not tested on hardware yet.
+  back by itself. If the gateway does not answer after a restart or a replug, because the router is a new one for example, the
+  hub takes an address from the router after about five minutes; without a gateway it cannot notice that. API 1.4: `GET` and `PUT /api/net/address`. Hubs on DHCP work as before. Not tested on hardware yet.
 - **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
   wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
   `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.
@@ -45,7 +45,7 @@ contents become the release-tag annotation at `just release`.
 - **API 1.4:** `GET` and `POST /api/hubs` (the group and its hubs), and `POST /api/hub-link`, which the hubs use among themselves and
   which needs no API key: a hub in no group refuses everything there.
 - **How loud the Zigbee channels are** (Settings > Zigbee network > Measure noise; `zigbee.channel_scan` on the WebSocket). The
-  hub listens to one channel after the other for 46 ms, ten times, while the network goes on, and says whether 11, 15, 20 or 25
+  hub listens to one channel after the other for 46 ms, ten times (25 s in all, in which messages from devices may come late or be lost), and says whether 11, 15, 20 or 25
   is clearly quieter than the channel in use. Not tested on hardware yet.
 - **A new Zigbee network key, or another channel, without pairing the devices again** (Settings > Zigbee network;
   `zigbee.settings.set`). The hub sends the new key to the devices, then everybody switches, about 40 seconds; a channel

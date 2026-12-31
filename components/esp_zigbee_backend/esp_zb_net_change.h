@@ -127,7 +127,7 @@ const char* scan_noise(Ops& o, int8_t v[16]) {
 inline uint8_t quietest(const int8_t v[16], uint8_t current) {
     uint8_t best = 11;
     for (const uint8_t c : {15, 20, 25}) if (v[c - 11] < v[best - 11]) best = c;
-    return v[current - 11] - v[best - 11] >= kBetterDb ? best : current;
+    return v[current - 11] != kNoValue && v[current - 11] - v[best - 11] >= kBetterDb ? best : current;
 }
 
 }  // namespace zbnet

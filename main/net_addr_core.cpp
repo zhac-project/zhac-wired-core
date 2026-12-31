@@ -20,7 +20,9 @@ bool host_ok(uint32_t ip, uint32_t mask) {
 
 bool field(JsonVariantConst v, const char* name, uint32_t* out, char* err, size_t cap) {
     const char* s = v.as<const char*>();
-    if (s && inet_pton(AF_INET, s, out) == 1) return true;
+    // Printed again and compared: lwIP reads "192.168.50" as 192.168.0.50 and "192.168.0.020" as .16.
+    char again[INET_ADDRSTRLEN];
+    if (s && inet_pton(AF_INET, s, out) == 1 && inet_ntop(AF_INET, out, again, sizeof(again)) && !std::strcmp(s, again)) return true;
     std::snprintf(err, cap, "%s must be an address such as 192.168.0.20", name);
     return false;
 }
@@ -75,6 +77,7 @@ void NetAddrCore::set(const NetAddr& next) {
     if (next == saved && on == saved && st_ != St::TRIAL) return;
     note  = Note::NONE;
     seen_ = false;
+    if (st_ != St::TRIAL) from_ = st_ == St::STILL ? on : saved;
     if (next == saved) {   // back by hand
         go(saved, St::STILL, 0);
         watch();
@@ -89,7 +92,7 @@ void NetAddrCore::seen(uint32_t ip) {
 
 void NetAddrCore::back(Note why) {
     note = why;
-    go(saved, St::STILL, 0);
+    go(from_, St::STILL, 0);
     watch();
 }
 

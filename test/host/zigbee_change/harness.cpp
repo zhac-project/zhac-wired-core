@@ -23,6 +23,8 @@ static void esp_fill_random(void* p, size_t n) { memset(p, 0x5A, n); }
 static const char* esp_zb_change_key(const uint8_t k[16]) { g_keys += k[0] == 0x5A && k[15] == 0x5A; return g_start; }
 static const char* esp_zb_change_channel(uint8_t c) { g_channel = c; return c < 11 || c > 26 ? "bad_channel" : g_start; }
 
+static const char* esp_zb_scan_noise() { return g_start; }
+
 #include "slice.inc"
 
 static int g_fails = 0;
@@ -50,6 +52,8 @@ int main() {
     expect("a channel over one byte", R"({"channel":281})", usage, 0, 0);
     g_open = true;
     expect("refused while pairing is open", R"({"new_key":true})", "pairing is open: close it first", 0, 0);
+    cmd_zigbee_channel_scan(1, 1);
+    if (g_reply != "pairing is open: close it first") { std::printf("FAIL a noise scan too: '%s'\n", g_reply.c_str()); g_fails++; }
     g_open = false;
     g_random = false;
     expect("no key without random numbers", R"({"new_key":true})", "no good random numbers: on an ESP32-P4 before v3 remove the ADC pins and restart the hub", 0, 0);

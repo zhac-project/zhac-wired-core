@@ -109,14 +109,16 @@ InstallCodeAdd esp_zb_add_install_code(uint64_t ieee, const uint8_t* code, size_
 // (esp_zb_net_change.h). nullptr = started, about 40 s; else "not_ready", "busy", "oom", "bad_channel".
 const char* esp_zb_change_key(const uint8_t key[16]);
 const char* esp_zb_change_channel(uint8_t channel);
-// How loud channels 11..26 are; about 25 s, the network goes on. Not while one of the two above runs.
-const char* esp_zb_scan_noise(void);
-// The last of these since the start: what "key" / "channel" / "scan" (nullptr = none), state "running" / "done" / "failed", and
-// for the last one error "not_saved", "not_sent" (nothing changed), "restart_needed", "hub_did_not_move", "no_answer".
-// noise (of a scan that is done, else nullptr): 16 values in dBm, 127 = none; best = the channel to use (the one in use, if
-// no other is clearly quieter).
-struct ZbNetChange { const char* what; const char* state; const char* error; const int8_t* noise; uint8_t best; };
+// The last of the two since the start: what "key" / "channel" (nullptr = none), state "running" / "done" / "failed", and
+// for the last one error "not_saved", "not_sent" (nothing changed), "restart_needed", "hub_did_not_move", "devices_not_told".
+struct ZbNetChange { const char* what; const char* state; const char* error; };
 ZbNetChange esp_zb_net_change(void);
+// How loud channels 11..26 are; about 25 s, in nearly a third of which the hub does not hear its network. Not while one of the
+// two above runs: the same answers. The last scan since the start: state as above (nullptr = none), error "no_answer", and once it is
+// done 16 values in dBm (127 = none) and the channel to use (the one in use, if no other is clearly quieter).
+const char* esp_zb_scan_noise(void);
+struct ZbNoise { const char* state; const char* error; const int8_t* noise; uint8_t best; };
+ZbNoise esp_zb_noise(void);
 // False for a key made by a version whose random numbers could be guessed, and until the network runs.
 bool esp_zigbee_backend_key_is_new(void);
 // Before the backend starts, if the random numbers are weak now: a network formed then does not count as new.

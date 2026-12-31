@@ -2139,7 +2139,6 @@ static void cmd_zigbee_settings_set(int fd, uint32_t id, JsonDocument& doc) {
     }
     reply_ok_or_err(fd, id, !e, e);
 }
-// How loud each channel is; `zigbee_change` in the status has the values when it is done.
 static void cmd_device_history(int fd, uint32_t id, JsonDocument& doc) {
     const uint64_t ieee = parse_ieee(doc["args"]["ieee"] | "");
     if (!ieee) { send_err(fd, id, "bad ieee"); return; }
@@ -2148,7 +2147,13 @@ static void cmd_device_history(int fd, uint32_t id, JsonDocument& doc) {
     if (data.overflowed()) { send_err(fd, id, "oom"); return; }
     reply_data(fd, id, data);
 }
+// How loud each channel is; `zigbee_noise` in the status has the values when it is done. The hub is deaf for part of the
+// time: not while a device may be joining.
 static void cmd_zigbee_channel_scan(int fd, uint32_t id) {
+    bool open = false;
+    int  left = 0;
+    device_cmd_permit_join_status(&open, &left);
+    if (open) { send_err(fd, id, "pairing is open: close it first"); return; }
     const char* e = esp_zb_scan_noise();
     reply_ok_or_err(fd, id, !e, e);
 }

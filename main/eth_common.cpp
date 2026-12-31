@@ -229,12 +229,15 @@ NetAddr eth_address() {
 // follow by themselves.
 void eth_use(const NetAddr& a) {
     if (!s_netif) return;
-    s_has_ip = false;
     if (!a.ip) {
+        esp_netif_dhcp_status_t st;   // already asking: no new event would come for an address it has
+        if (esp_netif_dhcpc_get_status(s_netif, &st) == ESP_OK && st == ESP_NETIF_DHCP_STARTED) return;
+        s_has_ip = false;
         const esp_err_t e = esp_netif_dhcpc_start(s_netif);
         if (e != ESP_OK) ESP_LOGE(TAG, "DHCP not started: %s", esp_err_to_name(e));
         return;
     }
+    s_has_ip = false;
     (void)esp_netif_dhcpc_stop(s_netif);   // "already stopped" is fine
     esp_netif_ip_info_t i{};
     i.ip.addr      = a.ip;
@@ -243,6 +246,8 @@ void eth_use(const NetAddr& a) {
     const esp_err_t e = esp_netif_set_ip_info(s_netif, &i);
     if (e != ESP_OK) ESP_LOGE(TAG, "address not set: %s", esp_err_to_name(e));
     if (!a.dns) return;
+    // shortcut: set once. With ZHAC_WIFI_HOSTED the Wi-Fi's DHCP client replaces it; set it again on its events when that
+    // option leaves testing.
     esp_netif_dns_info_t d{};
     d.ip.type            = ESP_IPADDR_TYPE_V4;
     d.ip.u_addr.ip4.addr = a.dns;

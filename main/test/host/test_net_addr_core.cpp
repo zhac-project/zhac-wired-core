@@ -181,6 +181,14 @@ static void test_network_changed() {
     CHECK(used() == "dhcp " && c->note == NetAddrCore::Note::MOVED && c->saved == kB && !s_saves, "another network: an address from its router, the setting is kept");
     run(5000);
     CHECK(used().empty(), "and it stays");
+    c->set(kA);
+    run(NetAddrCore::kTrialS + 1);
+    CHECK(used() == "fixed dhcp " && !c->on.ip && c->saved == kB && c->note == NetAddrCore::Note::NOT_OPENED, "a try there that nobody opened: back to the router's address");
+    c->set(kA);
+    run(5);
+    c->set(kOther);
+    run(NetAddrCore::kTrialS + 1);
+    CHECK(used() == "fixed fixed dhcp ", "a second try instead of the first: the same");
     s_link = false;
     run(3);
     s_link = true;
@@ -199,6 +207,18 @@ static void test_network_changed() {
     s_lease = {};
     run(NetAddrCore::kSilentS + NetAddrCore::kLeaseS + 5);
     CHECK(used() == "dhcp fixed " && c->on == kB, "nobody gives an address: the fixed one again");
+    fresh(kB);
+    s_gw = false;
+    s_lease = {};
+    run(NetAddrCore::kSilentS + 5);
+    c->set(kOther);
+    run(NetAddrCore::kTrialS + 1);
+    CHECK(used() == "dhcp fixed fixed " && c->on == kB, "a try while the router is being asked: back to the fixed one, there was no other");
+    fresh(kB);
+    s_gw = false;
+    s_lease = {};
+    run(NetAddrCore::kSilentS + NetAddrCore::kLeaseS + 5);
+    used();
     run(20000);
     CHECK(used().empty(), "and no more tries until the cable is plugged in again");
 

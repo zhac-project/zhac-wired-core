@@ -53,5 +53,6 @@ private:
 
     St   st_ = St::STILL;
     int  left_ = 0;
+    NetAddr from_;   // what a trial that fails goes back to
     bool use_ = false, seen_ = false, link_ = true;
 };
