@@ -76,6 +76,10 @@ try {
   const reply = await ask('status.get');
   check('answers on the web socket', reply && reply.ok !== false, JSON.stringify(reply)?.slice(0, 120));
 
+  const other = spawn(exe, [join(dir, 'second')], { env: { ...process.env, ZHAC_HTTP_PORT: String(port + 1) }, stdio: 'ignore' });
+  check('lets a second hub run beside it', await until(async () => (await fetch(`http://127.0.0.1:${port + 1}/api/status`)).ok, 5000));
+  other.kill('SIGTERM');
+
   const rss = Number(readFileSync(`/proc/${hub.pid}/status`, 'utf8').match(/VmRSS:\s+(\d+)/)[1]) / 1024;
   const threads = readFileSync(`/proc/${hub.pid}/status`, 'utf8').match(/Threads:\s+(\d+)/)[1];
   check('stays under 64 MB', rss < 64, `${rss.toFixed(1)} MB`);

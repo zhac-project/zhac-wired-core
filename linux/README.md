@@ -22,6 +22,21 @@ The argument is the folder for the hub's data (made when missing). The page is a
 
 "Restart hub" ends the program with code 75; whatever started it has to start it again.
 
+## In Docker
+
+`./docker.sh` builds the image `zhac:dev` (Debian, for this computer's processor). Start it:
+
+```sh
+docker run -d --name zhac --restart unless-stopped --network host -v zhac-data:/data \
+  -v /dev:/dev:ro --device-cgroup-rule 'c 166:* rw' --device-cgroup-rule 'c 188:* rw' \
+  -e ZHAC_RADIO=/dev/serial/by-id/usb-... zhac:dev
+```
+
+The page is at port 8080. The two rules open USB serial ports and no other device; the whole `/dev` is there so that the
+hub finds its stick again after it was plugged out and in. The hub runs as user 1000 with group 20 (`dialout` on Debian
+and Ubuntu); where the port belongs to another group, add `--user 1000:<its number>`. A folder in place of the volume has
+to belong to user 1000.
+
 ## The network is on the stick
 
 Keys, children and counters are in the stick's memory; the hub keeps only which network is its own. So:

@@ -27,6 +27,7 @@ target_add_binary_data(${COMPONENT_LIB} "${pack}" BINARY)
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_BINARY_DIR}/partition_table/partition-table.bin" BINARY)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-format-security)   # api_io.cpp's writer passes its literal formats on
 foreach(f nvs_commit esp_partition_erase_range                          # zhacd.cpp
+          cs_create_ctrl_sock cs_free_ctrl_sock cs_send_to_ctrl_sock
           heap_caps_get_free_size heap_caps_get_minimum_free_size heap_caps_get_largest_free_block)   # board_linux.cpp
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()

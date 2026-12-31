@@ -17,8 +17,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
+#include <mutex>
 #include <string>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -59,6 +62,35 @@ esp_err_t __real_esp_partition_erase_range(const esp_partition_t* p, size_t at, 
 esp_err_t __wrap_esp_partition_erase_range(const esp_partition_t* p, size_t at, size_t n) {
     if (fdatasync(s_storage) != 0) return ESP_FAIL;
     return __real_esp_partition_erase_range(p, at, n);
+}
+}
+
+// ESP-IDF's web server wakes itself through a UDP port on 127.0.0.1 and runs the function the message names. On a PC any
+// program could send it one, and a second hub would find the port taken: here it is a pair of sockets nobody else has.
+static std::mutex s_ctrl_lock;
+static std::map<int, int> s_ctrl_send, s_ctrl_port;   // port -> the end to send from; the server's end -> port
+extern "C" {
+int __wrap_cs_create_ctrl_sock(int port) {
+    int end[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, end)) return -1;
+    std::lock_guard lock(s_ctrl_lock);
+    s_ctrl_send[port] = end[1];
+    s_ctrl_port[end[0]] = port;
+    return end[0];
+}
+void __wrap_cs_free_ctrl_sock(int fd) {
+    std::lock_guard lock(s_ctrl_lock);
+    if (const auto p = s_ctrl_port.find(fd); p != s_ctrl_port.end()) {
+        close(s_ctrl_send[p->second]);
+        s_ctrl_send.erase(p->second);
+        s_ctrl_port.erase(p);
+    }
+    close(fd);
+}
+int __wrap_cs_send_to_ctrl_sock(int, int port, void* data, unsigned len) {
+    std::lock_guard lock(s_ctrl_lock);
+    const auto end = s_ctrl_send.find(port);
+    return end == s_ctrl_send.end() ? -1 : send(end->second, data, len, MSG_DONTWAIT | MSG_NOSIGNAL);   // full: an error, the server itself may be the sender
 }
 }
 
