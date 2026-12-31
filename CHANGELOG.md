@@ -11,12 +11,27 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2026123101] - 2026-12-31
+
+Wall panels connect straight to the hub, rules get conditions and home modes, and several hubs can work together. Both boards.
+Sibling changes: embedded-zhc, zhac-components, www-spa and zhac-docs CHANGELOG.md.
+
+### Summary
+
+- **A hub installed before 2026-12-10 cannot take this version over the network:** the image has outgrown its 6 MB firmware slots
+  (P4 6.39 MB, S31 6.33 MB). Reinstall it once from the [browser flasher](https://zhac.org/flash/) with **Erase the whole flash
+  first** unticked: the Zigbee network, devices, rules and settings stay. The OTA page says so before it changes anything.
+- **HomeTiles wall panels** work with the hub alone: no broker, no server, no internet.
+- **Rules** ask before they act (`IF`), wait (`FOR`), start at sunrise and sunset, call web servers and reach other hubs.
+- **Replace the API token and the network key** that an older version made: they are weaker than they should be (Security, below).
+- Tried on an ESP32-P4 with chip v3.2: the panels. Not tried on hardware: what is marked so below, and the S31 with this version.
+
 ### Added
 
 - **Wall panels.** Up to four HomeTiles panels connect straight to the hub over your own network, without a broker, a server or
   internet, and with the firmware they have: **Settings > Wall panels**. Each panel has its own token and shows and switches only
   the devices you choose for it; it cannot open a lock or change the alarm. Off until you switch it on; then the hub listens on port 8090.
-  API 1.4: `GET` and `POST /api/panels`. Not tested with a panel yet.
+  API 1.4: `GET` and `POST /api/panels`. Tried with one panel on an ESP32-P4; not with several at once, and not on the S31.
 - **Rules can ask before they act, and wait.** `IF` reads up to four conditions when the trigger fires: a value of any device, a
   time range (`22:00..06:00`, `Sunset..Sunrise`), weekdays. `FOR 10m` runs the rule only after its comparison has held for that
   long: `ON door#contact=0 FOR 10m IF Home#mode="away" DO sound.play siren ENDON`. Going back to an older firmware leaves such
