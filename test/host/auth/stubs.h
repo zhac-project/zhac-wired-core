@@ -77,6 +77,9 @@ void ws_server_set_api_token(const char* token);
 void ws_server_fd_deauth_all();
 void ws_server_close_unauthed();
 
+// net_addr.h: a new address of the hub is kept once somebody signed in on it.
+void net_addr_signed_in(int fd);
+
 // pair_button.h: the BOOT-button reader (its timer and GPIO live in the firmware; the harness drives auth_pair_tick).
 bool pair_button_present();
 bool pair_button_watch(bool on);

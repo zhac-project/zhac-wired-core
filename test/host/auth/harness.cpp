@@ -29,6 +29,8 @@ static int64_t     g_now_us = 1000000;
 static uint32_t    g_setup_left = 0;               // the first-claim window
 static std::string g_serial;                       // what auth.cpp printed on the console
 static std::string g_log;                          // every ESP_LOG line, "<level> <tag>: <text>"
+static int         g_signed_in = 0;   // net_addr_signed_in calls
+void net_addr_signed_in(int) { g_signed_in++; }
 static bool        g_button = true;                // pair_button_present(): the board has a button
 static int         g_watch_on = 0, g_watch_off = 0, g_watch_failed = 0;   // pair_button_watch calls
 static bool        g_watch_fail = false;           // the pin or its timer will not start
@@ -269,7 +271,9 @@ int main() {
     std::string good = g_ws_token;
     for (int i = 0; i < 6; i++) auth_check_token(kWrong, 7);
     expect("the guessing peer is locked out", !auth_check_token(good.c_str(), 7));
+    g_signed_in = 0;
     expect("another peer still signs in", auth_check_token(good.c_str(), 8));
+    expect("which counts as opened on the hub's address", g_signed_in == 1);
 
     auth_set_enabled(false);
     expect("turning sign-in off removes the token", g_ws_token.empty());
@@ -349,7 +353,9 @@ int main() {
     expect("a login answer says nosniff and no-referrer, once", sec());
     post("/api/auth/setup", 11, "{\"password\":\"another-one-1\"}");
     expect("  a refused set-up too", g_status != "200 OK" && sec());
+    g_signed_in = 0;
     expect("  a gated route's 401 too", post("/api/auth/password", 12, "{}") == "401 Unauthorized" && sec());
+    expect("  and nobody signed in there", g_signed_in == 0);
     expect("  and its answer once signed in",
            post("/api/auth/password", 12, "{\"x\":1}", "application/json", good) == "400 Bad Request" && sec());
 

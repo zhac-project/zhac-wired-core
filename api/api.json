@@ -35,6 +35,8 @@
     {"method": "GET", "path": "/api/logs", "auth": "token"},
     {"method": "GET", "path": "/api/modes", "auth": "token"},
     {"method": "PUT", "path": "/api/modes", "auth": "token"},
+    {"method": "GET", "path": "/api/net/address", "auth": "token"},
+    {"method": "PUT", "path": "/api/net/address", "auth": "token"},
     {"method": "GET", "path": "/api/net/status", "auth": "token"},
     {"method": "GET", "path": "/api/network/backup", "auth": "token"},
     {"method": "POST", "path": "/api/network/import/apply", "auth": "token"},

@@ -55,6 +55,13 @@ target_include_directories(history_core_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/zap_common/include")
 add_test(NAME history_core COMMAND history_core_tests)
 
+# The hub's own address: PUT /api/net/address validation, the trial of a new one, a network that changed.
+add_executable(net_addr_core_tests test_net_addr_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../net_addr_core.cpp)
+target_include_directories(net_addr_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src")
+add_test(NAME net_addr_core COMMAND net_addr_core_tests)
+
 # Home modes: PUT /api/modes validation and which values an entry takes.
 add_executable(home_modes_config_tests test_home_modes_config.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../home_modes_config.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../user_io_config.cpp)

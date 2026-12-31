@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hub_random.h"
+#include "net_addr.h"
 #include "net_discovery.h"
 #include "nvs.h"
 #include "pair_button.h"
@@ -334,6 +335,7 @@ esp_err_t gated(httpd_req_t* req) {
     // take its valid token for a bad one.
     if (s_enabled && locked(peer_ipv4(req))) return reply_locked(req);
     if (!check_request(req)) return reply(req, "401 Unauthorized", "{\"error\":\"unauthorized\"}");
+    net_addr_signed_in(httpd_req_to_sockfd(req));
     return reinterpret_cast<Handler>(req->user_ctx)(req);
 }
 
@@ -653,6 +655,7 @@ bool auth_check_token(const char* token, int fd) {
     const uint32_t ip = peer_ipv4_fd(fd);
     if (locked(ip)) return false;
     if (!token || strlen(token) != 32 || !token_matches(token)) { record_failure(ip); return false; }
+    net_addr_signed_in(fd);
     return true;
 }
 

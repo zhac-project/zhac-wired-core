@@ -25,6 +25,10 @@ contents become the release-tag annotation at `just release`.
 - **24 hour charts.** The hub keeps every number the devices report, per ten minutes the lowest, the highest and the last, and
   the device page draws them. In memory only, at most 512 values (0.9 MB of PSRAM); after a restart it begins anew. WebSocket
   command `device.history`. Not tested on hardware yet.
+- **A fixed IP address.** **Settings > Ethernet** sets the hub's address, netmask, gateway and DNS server, or goes back to DHCP. A new
+  address is on trial for five minutes and is stored only when you have signed in on it and its gateway answers; otherwise the hub goes
+  back by itself. If a fixed address no longer fits the network, after a new router for example, the hub takes one from the router
+  after about five minutes. API 1.4: `GET` and `PUT /api/net/address`. Hubs on DHCP work as before. Not tested on hardware yet.
 - **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
   wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
   `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.

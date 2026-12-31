@@ -66,6 +66,8 @@ idf_component_register(
         "user_io.cpp"
         "api_io.cpp"
         "home_modes_config.cpp"
+        "net_addr_core.cpp"
+        "net_addr.cpp"
         "home_modes.cpp"
         "history.cpp"
         "api_modes.cpp"
