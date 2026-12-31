@@ -133,6 +133,10 @@ static void log_psram_info() {
              (unsigned)(esp_psram_get_size() / (1024 * 1024)));
 }
 
+#ifdef CONFIG_IDF_TARGET_LINUX   // the memory is the system's: Info shows what the hub takes of it
+static void log_heap_info() {}
+static void heap_mark(const char*) {}
+#else
 static void log_heap_info() {
     // main-largest: the main internal RAM only (L2MEM on the P4, SRAM on the S31). The overall largest block can
     // sit in the LP-RAM or TCM region (no DMA cap) or in the 32 KB DMA reserve PSRAM keeps aside (no DEFAULT cap)
@@ -153,6 +157,7 @@ static void heap_mark(const char* step) {
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
+#endif
 
 // ── Event-bus pump ───────────────────────────────────────────────────
 // The event bus delivers into per-subscriber queues; NOTHING runs a
