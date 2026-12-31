@@ -110,6 +110,10 @@ void sys_diag_log_stacks() {
 #endif
 }
 
+#ifdef CONFIG_IDF_TARGET_LINUX
+void linux_memory(JsonObject d);   // linux/main/board_linux.cpp: hub_mem, mem_free, mem_total in bytes
+#endif
+
 void sys_diag_fill_resources(JsonObject d, SysDiagCpuSlot slot) {
     uint8_t c0 = 0, c1 = 0;
     sys_metrics_sample_cpu_pct(s_cpu_ctx[slot], c0, c1);
@@ -135,6 +139,10 @@ void sys_diag_fill_resources(JsonObject d, SysDiagCpuSlot slot) {
         d["psram_free"] = 0; d["psram_min"] = 0;
         d["psram_blk"]  = 0; d["psram_total"] = 0;
     }
+
+#ifdef CONFIG_IDF_TARGET_LINUX
+    linux_memory(d);
+#endif
 
     char worst[configMAX_TASK_NAME_LEN] = {};
     d["stack_hwm"] = min_stack_headroom(worst, sizeof(worst));

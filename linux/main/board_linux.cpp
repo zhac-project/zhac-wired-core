@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // What a board has and a computer does not: LED, button, pins, sound chip, image slots, watchdog.
+#include "ArduinoJson.h"
 #include "esp_core_dump.h"
 #include "esp_flash.h"
 #include "esp_log.h"
@@ -95,19 +96,20 @@ esp_err_t esp_register_shutdown_handler(shutdown_handler_t h) {
 void esp_restart(void) { hub_shutdown(75); }   // 75 = "start me again" (RestartForceExitStatus in the unit)
 
 // Shown on the status page: the computer's memory in place of the chip's. The callers keep 32 bits: 4 GB is the most shown.
-static size_t meminfo(const char* fmt) {
+static uint64_t meminfo(const char* fmt) {
     unsigned long kb = 0;
     char line[96];
     if (FILE* f = fopen("/proc/meminfo", "re")) {
         while (!kb && fgets(line, sizeof line, f)) sscanf(line, fmt, &kb);
         fclose(f);
     }
-    return std::min<uint64_t>(uint64_t{kb} * 1024, UINT32_MAX);
+    return uint64_t{kb} * 1024;
 }
+static size_t shown(uint64_t bytes) { return std::min<uint64_t>(bytes, UINT32_MAX); }
 bool esp_psram_is_initialized(void) { return true; }
-size_t esp_psram_get_size(void) { return meminfo("MemTotal: %lu"); }
+size_t esp_psram_get_size(void) { return shown(meminfo("MemTotal: %lu")); }
 size_t __wrap_heap_caps_get_free_size(uint32_t) {
-    const size_t now = meminfo("MemAvailable: %lu");
+    const size_t now = shown(meminfo("MemAvailable: %lu"));
     for (size_t low = s_mem_low; now < low && !s_mem_low.compare_exchange_weak(low, now);) {}
     return now;
 }
@@ -126,4 +128,15 @@ esp_err_t esp_core_dump_image_get(size_t*, size_t*) { return ESP_ERR_NOT_FOUND; 
 esp_err_t esp_core_dump_image_erase(void) { return ESP_OK; }
 esp_err_t esp_core_dump_get_summary(esp_core_dump_summary_t*) { return ESP_ERR_NOT_FOUND; }
 esp_err_t esp_core_dump_get_panic_reason(char*, size_t) { return ESP_ERR_NOT_FOUND; }
+}
+
+void linux_memory(JsonObject d) {
+    long pages = 0;
+    if (FILE* f = fopen("/proc/self/statm", "re")) {
+        if (fscanf(f, "%*d %ld", &pages) != 1) pages = 0;
+        fclose(f);
+    }
+    d["hub_mem"]   = pages * sysconf(_SC_PAGE_SIZE);
+    d["mem_free"]  = meminfo("MemAvailable: %lu");
+    d["mem_total"] = meminfo("MemTotal: %lu");
 }

@@ -227,6 +227,14 @@ static void task_list() {
     TaskStatus_t mine{};
     vTaskGetInfo(nullptr, &mine, pdFALSE, eInvalid);
     CHECK(mine.ulRunTimeCounter > 0);   // microseconds of processor time
+    TaskStatus_t idle0{}, idle1{};
+    CHECK(xTaskGetIdleTaskHandleForCore(0) && !xTaskGetIdleTaskHandleForCore(1));
+    const unsigned long run = ulPortGetRunTime();
+    vTaskGetInfo(xTaskGetIdleTaskHandleForCore(0), &idle0, pdFALSE, eInvalid);
+    vTaskDelay(100);
+    vTaskGetInfo(xTaskGetIdleTaskHandleForCore(0), &idle1, pdFALSE, eInvalid);
+    const long rest = idle1.ulRunTimeCounter - idle0.ulRunTimeCounter;   // asleep: nearly all of the time is idle
+    CHECK(rest > 80000 && rest <= (long)(ulPortGetRunTime() - run));
     (void)dummy;
     TickType_t w = xTaskGetTickCount(), t = w;
     vTaskDelayUntil(&w, 20);

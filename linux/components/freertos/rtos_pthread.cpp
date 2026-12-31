@@ -28,6 +28,7 @@
 #include <new>
 #include <pthread.h>
 #include <time.h>
+#include <unistd.h>
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
@@ -117,6 +118,9 @@ uint64_t cpu_us(pthread_t th) {
     return (uint64_t)ts.tv_sec * 1000000u + ts.tv_nsec / 1000u;
 }
 
+char s_idle_mark;
+const TaskHandle_t s_idle = reinterpret_cast<TaskHandle_t>(&s_idle_mark);   // only ever compared
+
 void fill(TaskHandle_t t, TaskStatus_t* s) {
     *s = {};
     s->xHandle = t;
@@ -204,7 +208,9 @@ UBaseType_t uxTaskPriorityGet(const TaskHandle_t t) { return (t ? t : self())->p
 BaseType_t xTaskGetCoreID(TaskHandle_t) { return 0; }
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t) { return (t ? t : self())->stack; }
-TaskHandle_t xTaskGetIdleTaskHandleForCore(BaseType_t) { return nullptr; }   // no idle task: Linux has its own
+// Linux has its own idle task. This one's run time is what the hub left of all processors, for the CPU figure of the
+// status page (sys_metrics.h): one figure for the whole computer, so there is no second core.
+TaskHandle_t xTaskGetIdleTaskHandleForCore(BaseType_t core) { return core == 0 ? s_idle : nullptr; }
 
 void vTaskSuspend(TaskHandle_t t) {
     if (t && t != self()) die("vTaskSuspend of another task is not supported");
@@ -231,7 +237,14 @@ UBaseType_t uxTaskGetSystemState(TaskStatus_t* const arr, const UBaseType_t n, c
     for (size_t i = 0; i < s_tasks.size(); i++) fill(s_tasks[i], &arr[i]);
     return s_tasks.size();
 }
-void vTaskGetInfo(TaskHandle_t t, TaskStatus_t* s, BaseType_t, eTaskState) { fill(t ? t : self(), s); }
+void vTaskGetInfo(TaskHandle_t t, TaskStatus_t* s, BaseType_t, eTaskState) {
+    if (t != s_idle) return fill(t ? t : self(), s);
+    *s = {};
+    timespec ts{};
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    const long cores = std::max(1L, sysconf(_SC_NPROCESSORS_ONLN));
+    s->ulRunTimeCounter = (configRUN_TIME_COUNTER_TYPE)(ulPortGetRunTime() - (ts.tv_sec * 1000000L + ts.tv_nsec / 1000) / cores);
+}
 
 unsigned long ulPortGetRunTime(void) {   // microseconds since the start: a task's share is its processor time over this
     return (unsigned long)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - s_start).count();
