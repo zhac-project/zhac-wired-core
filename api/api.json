@@ -41,6 +41,8 @@
     {"method": "GET", "path": "/api/network/backup", "auth": "token"},
     {"method": "POST", "path": "/api/network/import/apply", "auth": "token"},
     {"method": "POST", "path": "/api/network/import/preview", "auth": "token"},
+    {"method": "GET", "path": "/api/panels", "auth": "token"},
+    {"method": "POST", "path": "/api/panels", "auth": "token"},
     {"method": "POST", "path": "/api/permit_join", "auth": "token"},
     {"method": "POST", "path": "/api/remote/connect", "auth": "token", "if": "CONFIG_ZHAC_REMOTE_CLIENT_ENABLE"},
     {"method": "POST", "path": "/api/remote/disconnect", "auth": "token", "if": "CONFIG_ZHAC_REMOTE_CLIENT_ENABLE"},
