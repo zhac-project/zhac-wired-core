@@ -271,9 +271,7 @@ int main() {
     std::string good = g_ws_token;
     for (int i = 0; i < 6; i++) auth_check_token(kWrong, 7);
     expect("the guessing peer is locked out", !auth_check_token(good.c_str(), 7));
-    g_signed_in = 0;
     expect("another peer still signs in", auth_check_token(good.c_str(), 8));
-    expect("which counts as opened on the hub's address", g_signed_in == 1);
 
     auth_set_enabled(false);
     expect("turning sign-in off removes the token", g_ws_token.empty());
@@ -356,6 +354,8 @@ int main() {
     g_signed_in = 0;
     expect("  a gated route's 401 too", post("/api/auth/password", 12, "{}") == "401 Unauthorized" && sec());
     expect("  and nobody signed in there", g_signed_in == 0);
+    post("/api/auth/password", 13, "{}", "application/json", g_ws_token);
+    expect("  the right key counts as opened on the hub's address", g_signed_in == 1);
     expect("  and its answer once signed in",
            post("/api/auth/password", 12, "{\"x\":1}", "application/json", good) == "400 Bad Request" && sec());
 

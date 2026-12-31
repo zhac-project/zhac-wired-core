@@ -3,7 +3,7 @@
 #pragma once
 #include <cstdint>
 
-#include "net_addr_core.h"
+struct NetAddr;   // net_addr_core.h
 
 // Bring up the internal EMAC + external RMII PHY and attach it to
 // esp_netif, with an address from DHCP or the fixed one (net_addr.h). Safe to call once, from

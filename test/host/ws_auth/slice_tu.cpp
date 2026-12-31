@@ -17,6 +17,7 @@ void ws_server_reply(int fd, const char* buf, size_t len);   // harness.cpp: eve
 bool ws_server_fd_is_authed(int fd);                         // harness.cpp: the signed-in sockets
 void ws_server_fd_set_authed(int fd);
 bool auth_check_token(const char* token, int fd);            // harness.cpp: only "good" signs in
+void net_addr_signed_in(int fd);                             // harness.cpp: the sockets it was called for
 bool local_dev_is(uint64_t ieee);                            // harness.cpp: never
 
 static int g_cmds;   // the commands dispatched past the auth gate

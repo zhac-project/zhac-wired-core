@@ -655,7 +655,6 @@ bool auth_check_token(const char* token, int fd) {
     const uint32_t ip = peer_ipv4_fd(fd);
     if (locked(ip)) return false;
     if (!token || strlen(token) != 32 || !token_matches(token)) { record_failure(ip); return false; }
-    net_addr_signed_in(fd);
     return true;
 }
 

@@ -73,6 +73,7 @@
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
 #endif
+#include "net_addr.h"
 #include "net_discovery.h"
 #include "radio_state.h"
 #include "esp_partition.h"
@@ -615,7 +616,7 @@ static void device_row(JsonObject o, const ZapDevice& d) {
     o["lqi"]          = d.link_quality;
     o["battery"]      = d.battery_pct;
     o["ep_count"]     = d.endpoint_count;
-    if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Alarm, Hub Sound: UIs hide the Zigbee buttons
+    if (d.protocol == PROTO_LOCAL) o["local"] = true;   // Hub I/O, Home, Alarm, Hub Sound: UIs hide the Zigbee buttons
     else if (const uint8_t weak = esp_zb_linkstat_flags(d.ieee_addr)) link_add_weak(o, weak);   // R8: only when there is one
 }
 
@@ -2299,8 +2300,9 @@ static void dispatch_envelope(int fd, JsonDocument& doc) {
         }
         return;
     }
+    net_addr_signed_in(fd);   // here and not at "auth": with sign-in off a page never sends that
     if (std::strcmp(cmd, "auth")               == 0) { reply_auth_ok(fd, id); return; }
-    // The hub's own devices (Hub I/O, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
+    // The hub's own devices (Hub I/O, Home, Alarm, Hub Sound) have no radio: Zigbee-only commands refuse them (spec §2).
     static constexpr const char* kZigbeeOnly[] = {"device.bind", "device.reinterview", "device.configure",
                                                   "device.groups.add", "device.groups.remove", "device.groups.refresh",
                                                   "device.ota.get", "device.ota.check", "device.ota.start",
