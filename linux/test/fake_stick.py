@@ -10,13 +10,14 @@ answering), "leave", "restart" (the stick starts again by itself), "port" (close
 stays reserved for its first one, a real port does not), "wipe" (its memory is empty after new firmware), "freeze" (it
 stops answering, still plugged in), "die" (pulled out).
 --network: a network of somebody else is on the stick.   --used: only the mark of another system.   --silent: it answers nothing.   --other: another
-stick, with an address of its own."""
+stick, with an address of its own.   --product=N: its firmware, 1 (the default) Z-Stack 3.x.0, 2 3.0.x, 0 1.2."""
 import json, os, pty, select, struct, sys, threading, tty
 
 STICK = bytes.fromhex('1807060504030201' if '--other' in sys.argv else '0807060504030201')   # as on the wire, low byte first
 PLUG = bytes.fromhex('a8a7a6a5a4a3a201')
 ATTRS = {0x0000: {0x0000: (0x20, b'\x03'), 0x0001: (0x20, b'\x21'), 0x0004: (0x42, b'IKEA of Sweden'),
                   0x0005: (0x42, b'TRADFRI control outlet'), 0x0007: (0x30, b'\x01'), 0x4000: (0x42, b'2.0.024')}}
+PRODUCT = next((int(a[10:]) for a in sys.argv if a.startswith('--product=')), 1)
 NIB, STARTUP, USE_EXT, KEY, PAN, CHANNELS = 0x21, 0x03, 0x47, 0x62, 0x83, 0x84
 
 nv, up, joined, answering, on, nwk, open_ = {}, False, False, True, False, 0x4A21, False
@@ -72,7 +73,7 @@ def restart():
     global up
     up = False
     endpoints.clear()
-    if nv.get(STARTUP, b'\0')[0] & 3:
+    if nv.get(STARTUP, b'\0')[0] & 1:
         nv.clear()
         say(erased=True)
     send(0x41, 0x80, bytes([0, 2, 1, 2, 7, 1]))
@@ -80,11 +81,13 @@ def restart():
 
 def form():
     global up
+    fresh = bool(nv[STARTUP][0] & 2)      # else the children of the network before stay in its table
+    nv[STARTUP] = b'\0'
     mask = struct.unpack('<I', nv[CHANNELS])[0]
     channel = next(c for c in range(11, 27) if mask >> c & 1)
     nv[NIB] = make_nib(struct.unpack('<H', nv[PAN])[0], nv.get(USE_EXT, STICK), channel)   # no id given: its own address
     up = True
-    say(formed=channel, key_set=len(nv.get(KEY, b'')) == 16)
+    say(formed=channel, fresh=fresh, key_set=len(nv.get(KEY, b'')) == 16)
     send(0x45, 0xC0, b'\x09')
 
 
@@ -193,7 +196,7 @@ def command(sub, cmd, d):
         if cmd == 0x01:
             return answer(b'\x79\x05')
         if cmd == 0x02:
-            return answer(struct.pack('<BBBBBI', 2, 1, 2, 7, 1, 20240710))
+            return answer(struct.pack('<BBBBBI', 2, PRODUCT, 2, 7, 1, 20240710))
         if cmd == 0x04:
             return answer(STICK)
         item = struct.unpack_from('<H', d)[0]
@@ -226,7 +229,7 @@ def command(sub, cmd, d):
     if sub == 4:
         if cmd == 0x00:
             if d[0] in endpoints:
-                return answer(b'\x02')      # TI's "invalid parameter": has it already
+                return answer(b'\xb8')      # has it already, as a CC2538 says it
             endpoints.add(d[0])
             say(endpoint=d[0])
             return answer()

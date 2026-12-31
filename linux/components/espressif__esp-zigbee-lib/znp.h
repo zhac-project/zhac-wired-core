@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// znp -- a Zigbee stick with TI's coordinator firmware (Z-Stack 3.x.0: CC2652, CC1352) on a serial port.
+// znp -- a Zigbee stick with TI's coordinator firmware (Z-Stack 3.x.0: CC2652, CC1352; 3.0.x: CC2538) on a serial port.
 // A frame is FE, length, two command bytes, data, checksum. A request (0x2s) gets one answer (0x6s) at once; what
 // happens on the air comes later by itself as an event (0x4s).
 #pragma once

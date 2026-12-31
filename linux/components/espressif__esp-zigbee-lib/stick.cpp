@@ -342,7 +342,9 @@ static bool form() {
     const uint8_t  pan_le[2] = {uint8_t(pan), uint8_t(pan >> 8)};
     if (znp::call(znp::SYS, 0x13, Out{}.u16(NV_NIB), a) && In(a).u16())
         znp::call(znp::SYS, 0x12, Out{}.u16(NV_NIB).u16(In(a).u16()), a);
-    const bool set = nv_put8(NV_STARTUP_OPTION, 3) && reset_stick() && nv_put8(NV_STARTUP_OPTION, 0) &&   // 3: forget network and settings
+    // Startup option 1: forget the settings, done at the reset. 2: forget the network, done when forming starts; without
+    // it there the children of the network before stay in the stick's table.
+    const bool set = nv_put8(NV_STARTUP_OPTION, 3) && reset_stick() && nv_put8(NV_STARTUP_OPTION, 2) &&
                      nv_put8(NV_LOGICAL_TYPE, 0) && nv_put8(NV_PRECFGKEYS_ENABLE, 1) && nv_put8(NV_ZDO_DIRECT_CB, 1) &&
                      nv_put(NV_PANID, pan_le, 2) && nv_put(NV_CHANLIST, chan, 4) && nv_put(NV_PRECFGKEY, key, 16) &&
                      nv_put(NV_EXTENDED_PAN_ID, ext, 8) && nv_put(NV_APS_USE_EXT_PANID, ext, 8) &&
@@ -354,6 +356,7 @@ static bool form() {
         ESP_LOGE(TAG, "the stick did not make a network");
         return false;
     }
+    if (!nv_put8(NV_STARTUP_OPTION, 0)) return false;   // the stick has done it by now; left set, it would forget this network too
     if (!same(s_net.ext, ext)) ESP_LOGW(TAG, "the stick did not take the network id it was given");
     if (!mine_save(s_net.ext, true)) return false;
     // The mark other hub software looks for: without it, one that gets this stick would make a network over ours.
@@ -388,7 +391,7 @@ static bool register_endpoints() {
         o.u8(static_cast<uint8_t>(out.size()));
         for (const uint16_t c : out) o.u16(c);
         Frame a;
-        return znp::call(znp::AF, 0x00, o, a) && a.len && (a.data[0] == 0 || a.data[0] == 0x02 || a.data[0] == 0xB8);   // has it already: 02 in TI's source, B8 in the hub's old driver
+        return znp::call(znp::AF, 0x00, o, a) && a.len && (a.data[0] == 0 || a.data[0] == 0x02 || a.data[0] == 0xB8);   // has it already: B8 on a real stick, 02 in TI's 3.0.x source
     };
     return add(1, {0x0000, 0x0004, 0x0019}, {0x0004}) && add(11, {0x0000}, {}) && add(110, {0x0000}, {});
 }
@@ -437,7 +440,8 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
     v.u8();
     const uint8_t product = v.u8(), major = v.u8(), minor = v.u8(), fix = v.u8();
     ESP_LOGI(TAG, "%s: Z-Stack product %u, %u.%u.%u, revision %u", path, product, major, minor, fix, (unsigned)v.u32());
-    if (product != 1) return stop(ESP_ERR_INVALID_STATE, "stick_firmware", "the stick's firmware is not Z-Stack 3.x.0 (CC2652, CC1352)");
+    if (product != 1 && product != 2)   // 1: Z-Stack 3.x.0 (CC2652, CC1352); 2: 3.0.x (CC2538, CC2530); 0 is 1.2
+        return stop(ESP_ERR_INVALID_STATE, "stick_firmware", "the stick's firmware is not Z-Stack 3");
     if (!znp::call(znp::SYS, 0x04, Out{}, a) || a.len < 8 || (s_ieee = In(a).u64()) == 0)
         return stop(ESP_FAIL, "stick_silent", "the stick does not say its address");
 
@@ -667,7 +671,7 @@ static void on_event(const Frame& f) {
             return raise(EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS, &p);
         }
         case 0x45C0:   // STATE_CHANGE_IND
-            if (const uint8_t state = in.u8(); state != kCoordinatorUp) ESP_LOGW(TAG, "the stick's network state is %u", state);
+            if (const uint8_t state = in.u8(); state < kCoordinatorUp - 1) ESP_LOGW(TAG, "the stick's network state is %u", state);
             return;
         default:
             if (f.cmd0 == (znp::kEvent | znp::ZDO) && f.cmd1 >= 0x80 && f.cmd1 < 0xC0) answered(f);

@@ -76,6 +76,7 @@ try {
   check('starts with an empty stick', await hub.start(), text(hub.over));
   const up = await until(async () => { const v = await hub.status(); return v.zigbee_ok && v.zigbee_channel ? v : null; }, 30000);
   check('makes a network', up && s.did('formed') && s.did('formed', up.zigbee_channel), text(await hub.status())?.match(/"radio_error":"[^"]*"/)?.[0]);
+  check('without the children of the one before', s.did('fresh', true));
   check('gives it a key of its own', s.events.some((e) => e.key_set));
   check('leaves it closed', s.events.filter((e) => 'open' in e).at(-1)?.open === 0);
   check('registers its endpoints', [1, 11, 110].every((e) => s.did('endpoint', e)));
@@ -166,7 +167,12 @@ try {
   check('leaves a stick alone when only a mark of the other system is left', (await late.status()).radio_error === 'stick_foreign_network' && used.events.length === 0, text(used.events));
   await late.stop();
 
-  const t = await stick(), pulled = new Hub('pulled', t);
+  const old = new Hub('old', await stick('--product=0'));
+  await old.start();
+  check('refuses firmware that is too old', (await old.status()).radio_error === 'stick_firmware' && old.stick.events.length === 0);
+  await old.stop();
+
+  const t = await stick('--product=2'), pulled = new Hub('pulled', t);   // Z-Stack 3.0.x
   await pulled.start();
   await until(async () => (await pulled.status()).zigbee_ok, 30000);
   await pulled.call('POST', '/api/permit_join', { duration: 60 });

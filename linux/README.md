@@ -1,7 +1,7 @@
 # ZHAC on Linux
 
 The hub as a Linux program: the same code, web page, rules and API as on the boards. The Zigbee radio is a USB stick
-with TI's Z-Stack 3.x.0 coordinator firmware (CC2652P, CC2652R and CC1352P sticks). Work in progress, not released.
+with TI's Z-Stack 3 coordinator firmware: 3.x.0 (CC2652P, CC2652R, CC1352P) or 3.0.x (CC2538). Work in progress, not released.
 
 ## Build and start
 
