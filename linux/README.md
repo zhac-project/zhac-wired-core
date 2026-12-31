@@ -1,0 +1,45 @@
+# ZHAC on Linux
+
+The hub as a Linux program: the same code, web page, rules and API as on the boards. The Zigbee radio is a USB stick
+with TI's Z-Stack 3.x.0 coordinator firmware (CC2652P, CC2652R and CC1352P sticks). Work in progress, not released.
+
+## Build and start
+
+```sh
+( cd ../../www-spa && npm ci && npm run build )
+. ~/.espressif/v6.0/esp-idf/export.sh
+idf.py --preview build
+ZHAC_HTTP_PORT=8080 ZHAC_RADIO=/dev/serial/by-id/usb-... build/zhacd.elf ~/zhac-data
+```
+
+The argument is the folder for the hub's data (made when missing). The page is at `http://<this computer>:8080/`.
+
+| Variable | |
+|---|---|
+| `ZHAC_HTTP_PORT` | the port of the page; 80 when not set |
+| `ZHAC_RADIO` | the stick's port. The hub opens this one only and never looks for a stick by itself. Not set: the hub runs without Zigbee |
+| `ZHAC_RADIO_TRACE` | any value: every message to and from the stick in the log (without stored items, one of which is the network key) |
+
+"Restart hub" ends the program with code 75; whatever started it has to start it again.
+
+## The network is on the stick
+
+Keys, children and counters are in the stick's memory; the hub keeps only which network is its own. So:
+
+- An empty stick gets a new network.
+- A stick with a network the hub did not make is left alone, whoever made it. The page says so. "Factory reset Zigbee"
+  in Settings erases it and makes a new one.
+- The user the hub runs as needs access to the port (usually the group `dialout`). Stop every other program that uses
+  the stick.
+
+Not there yet: updates of device firmware, install codes, another channel or key for a running network, the noise
+scan, taking over a network from Zigbee2MQTT or ZHA, a full backup.
+
+## Tests
+
+```sh
+node test/smoke.mjs build/zhacd.elf                      # the hub without a radio
+node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
+components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
+components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol
+```
