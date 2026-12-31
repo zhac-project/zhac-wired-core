@@ -105,7 +105,7 @@ try {
   if (made) {
     execFileSync('python3', [tool, 'encrypt', board, ...Object.keys(parts).map((n) => `${n}=${join(top, n)}`), '--chip', 'esp32p4'], { env: { ...process.env, ZHAC_BACKUP_PASSWORD: pw }, input: `${pw}\n${pw}\n`, stdio: ['pipe', 'ignore', 'inherit'] });
     await no("refuses a board's backup", b.restore(pw, readFileSync(board)), 'other_kind', 409);
-  } else console.log("     (a board's backup not tried: tools/zhac_backup.py needs python3-cryptography)");
+  } else check("refuses a board's backup", !process.env.CI, 'not tried: tools/zhac_backup.py needs python3-cryptography');
 
   // Put into the folder by hand, more than the hub takes and with names it does not.
   for (let i = 0; i < 20; i++) writeFileSync(join(b.dir, 'scripts', `by-hand-${i}.lua`), 'zhac.log("by hand")\n');
