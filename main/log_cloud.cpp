@@ -38,7 +38,7 @@
 #include "esp_flash.h"
 #define LOG_CLOUD_CRASH_SUMMARY 1
 #endif
-#if !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#if !CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE && !CONFIG_IDF_TARGET_LINUX   // no trial boots there
 #error "log_cloud_boot() tells an update's first boot by the OTA trial state (ESP_OTA_IMG_PENDING_VERIFY)"
 #endif
 

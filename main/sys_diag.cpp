@@ -23,6 +23,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_psram.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "eth.h"
 #include "lua_engine.h"   // lua_engine_scripts_held

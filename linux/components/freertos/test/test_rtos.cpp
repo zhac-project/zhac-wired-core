@@ -195,6 +195,23 @@ static void timers() {
     vTaskDelay(30);
     xTimerDelete(a, 0);
     xTimerDelete(b, 0);
+
+    // Deleted from outside while its callback runs, what it uses freed on the timer task afterwards (esp_timer_delete).
+    static std::atomic<int> in, freed;
+    in = freed = 0;
+    int* mem = new int(5);
+    TimerHandle_t d = xTimerCreate("late", 5, pdFALSE, mem, [](TimerHandle_t t) {
+        in = 1;
+        vTaskDelay(30);
+        in = *static_cast<int*>(pvTimerGetTimerID(t));
+    });
+    xTimerStart(d, 0);
+    while (!in) vTaskDelay(1);
+    xTimerDelete(d, 0);
+    xTimerPendFunctionCall([](void* p, uint32_t b) { delete static_cast<int*>(p); freed = b; }, mem, 3, 0);
+    CHECK(freed == 0);
+    vTaskDelay(60);
+    CHECK(in == 5 && freed == 3);
 }
 
 static void task_list() {

@@ -537,7 +537,9 @@ struct TimerService {
     std::mutex m;
     std::condition_variable cv;
     std::vector<TimerHandle_t> timers;
-    TimerHandle_t running = nullptr;    // its callback runs now: a delete waits for the end of it
+    TimerHandle_t running = nullptr;    // its callback runs now: a delete leaves freeing it to the timer task
+    struct Call { PendedFunction_t fn; void* a; uint32_t b; };
+    std::vector<Call> calls;            // xTimerPendFunctionCall
     TaskHandle_t task = nullptr;
 };
 TimerService& s_tmr = *new TimerService;
@@ -550,6 +552,14 @@ void arm(TimerHandle_t t) {
 void timer_task(void*) {
     Lock lk(s_tmr.m);
     for (;;) {
+        if (!s_tmr.calls.empty()) {
+            const auto c = s_tmr.calls.front();
+            s_tmr.calls.erase(s_tmr.calls.begin());
+            lk.unlock();
+            c.fn(c.a, c.b);
+            lk.lock();
+            continue;
+        }
         TimerHandle_t next = nullptr;
         for (auto* t : s_tmr.timers)
             if (t->active && (!next || t->due < next->due)) next = t;
@@ -566,6 +576,10 @@ void timer_task(void*) {
     }
 }
 
+void start_timer_task() {   // s_tmr.m held
+    if (!s_tmr.task) xTaskCreatePinnedToCore(timer_task, "Tmr Svc", 0, nullptr, 1, &s_tmr.task, 0);
+}
+
 }  // namespace
 
 extern "C" {
@@ -579,7 +593,7 @@ TimerHandle_t xTimerCreate(const char* const name, const TickType_t period, cons
     t->id = id;
     t->cb = cb;
     Lock lk(s_tmr.m);
-    if (!s_tmr.task) xTaskCreatePinnedToCore(timer_task, "Tmr Svc", 0, nullptr, 1, &s_tmr.task, 0);
+    start_timer_task();
     s_tmr.timers.push_back(t);
     return t;
 }
@@ -607,9 +621,18 @@ BaseType_t xTimerGenericCommand(TimerHandle_t t, const BaseType_t cmd, const Tic
     return pdPASS;
 }
 
+BaseType_t xTimerPendFunctionCall(PendedFunction_t fn, void* a, uint32_t b, TickType_t) {
+    Lock lk(s_tmr.m);
+    start_timer_task();
+    s_tmr.calls.push_back({fn, a, b});
+    s_tmr.cv.notify_all();
+    return pdPASS;
+}
+
 BaseType_t xTimerIsTimerActive(TimerHandle_t t) { Lock lk(s_tmr.m); return t->active ? pdTRUE : pdFALSE; }
 void* pvTimerGetTimerID(const TimerHandle_t t) { Lock lk(s_tmr.m); return t->id; }
 void vTimerSetTimerID(TimerHandle_t t, void* id) { Lock lk(s_tmr.m); t->id = id; }
+void vTimerSetReloadMode(TimerHandle_t t, const BaseType_t reload) { Lock lk(s_tmr.m); t->reload = reload != pdFALSE; }
 const char* pcTimerGetName(TimerHandle_t t) { return t->name; }
 TickType_t xTimerGetPeriod(TimerHandle_t t) { Lock lk(s_tmr.m); return t->period; }
 
