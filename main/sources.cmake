@@ -27,6 +27,7 @@ set(ZHAC_APP_SRCS
     "zb_import.cpp"
     "api_metrics.cpp"
     "api_net.cpp"
+    "net_discovery.cpp"
     "api_status.cpp"
     "api_devices.cpp"
     "api_groups.cpp"

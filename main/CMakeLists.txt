@@ -26,7 +26,6 @@ idf_component_register(
         # what only a board has (linux/main answers for these on Linux)
         "eth_common.cpp"
         "${BOARD_ETH_SRC}"
-        "net_discovery.cpp"
         "net_addr.cpp"
         "ota_update.cpp"
         "ota_sig.cpp"

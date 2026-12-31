@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// eth.h, net_addr.h and net_discovery.h on Linux: the system owns the interface, its address, its clock and its name.
-// The hub reads the address and tells the rest of the app when it comes, changes or goes.
+// eth.h and net_addr.h on Linux: the system owns the interface, its address and its clock. The hub reads the address and
+// tells the rest of the app when it comes, changes or goes.
 #include "ArduinoJson.h"
 #include "esp_eth.h"
 #include "esp_event.h"
@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "net_addr.h"
 #include "net_discovery.h"
+#include "mdns.h"
 #include <arpa/inet.h>
 #include <cstdio>
 #include <cstring>
@@ -27,11 +28,24 @@ static void text(uint32_t ip, char out[16]) {
     else out[0] = '\0';
 }
 
+// mDNS (net_discovery.cpp) speaks on one interface and has to be told when the address there changes.
+static void announce(uint32_t ip) {
+    static uint32_t have;
+    if (ip == have || !net_discovery_hostname()[0]) return;   // no name yet: mDNS does not run
+    esp_netif_t* n = esp_netif_get_default_netif();
+    mdns_register_netif(n);   // refused the second time
+    if (have) mdns_netif_action(n, MDNS_EVENT_DISABLE_IP4);
+    if (ip) mdns_netif_action(n, MDNS_EVENT_ENABLE_IP4);
+    have = ip;
+}
+
 static void watch(void*) {
     uint32_t last = 0;
     for (;; vTaskDelay(pdMS_TO_TICKS(3000))) {
         esp_netif_ip_info_t i;
-        if (esp_netif_get_ip_info(nullptr, &i) != ESP_OK || i.ip.addr == last) continue;
+        if (esp_netif_get_ip_info(nullptr, &i) != ESP_OK) continue;
+        announce(i.ip.addr);
+        if (i.ip.addr == last) continue;
         last = i.ip.addr;
         if (last) {
             ip_event_got_ip_t ev{};
@@ -108,12 +122,4 @@ void net_addr_state(JsonObject out) {
     text(a.ip, t); n["ip"] = std::string(t);
     text(a.mask, t); n["netmask"] = std::string(t);
     text(a.gw, t); n["gateway"] = std::string(t);
-}
-
-// The system's own name, announced by its avahi or systemd-resolved.
-void net_discovery_start(const char*) {}
-const char* net_discovery_hostname() {
-    static char name[64];
-    if (!name[0]) gethostname(name, sizeof name - 1);
-    return name;
 }

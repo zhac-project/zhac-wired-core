@@ -694,6 +694,11 @@ bool auth_request_from_hub_page(httpd_req_t* req) {
         log_refusal("sent by a page of another site, or through a proxy that rewrites Host");
         return false;
     }
+#ifdef CONFIG_IDF_TARGET_LINUX
+    char pc[64] = "";   // the computer's own name, as in http://nas:8080
+    gethostname(pc, sizeof pc - 1);
+    if (pc[0] && req_host_ok(host, pc)) return true;
+#endif
     // The configured name or the one mDNS gave the hub after a conflict ("zhac-2").
     if (!req_host_ok(host, net_discovery_hostname()) && !req_host_ok(host, CONFIG_ZHAC_MDNS_HOSTNAME)) {
         log_refusal("a host name other than the hub's -- open it by its IP address or its .local name");

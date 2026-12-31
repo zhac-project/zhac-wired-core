@@ -38,6 +38,9 @@
 #include "ota_feed.h"   // R10: ota_feed_extra_sources
 #include "sun.h"
 #include "ws_server.h"
+#ifdef CONFIG_ZHAC_WIFI_HOSTED
+#include "wifi_hosted.h"
+#endif
 #include "zap_clock.h"
 #include "zigbee_pool.h"
 #include "http_out.h"
@@ -127,7 +130,7 @@ void api_status_fill(JsonObject doc) {
     doc["restart"]  = true;       // system.restart: the web UI shows the Restart hub button
     doc["identify"] = hub_identify_available();   // hub.identify: the web UI shows its Identify button
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
-    doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
+    if (wifi_hosted_there()) doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
 #endif
     doc["ota_state"] = ota_update_state();   // "pending" while a new image is on trial
     if (const char* why = ota_update_rollback_reason()) doc["ota_rollback_reason"] = why;

@@ -24,9 +24,21 @@ endforeach()
 idf_build_set_property(COMPILE_OPTIONS "-I${CMAKE_CURRENT_LIST_DIR}/shim" APPEND)
 idf_build_set_property(COMPILE_OPTIONS "-Uunix" APPEND)   # GNU C++ predefines it; device definitions use it as a name
 
+# A program runs only where glibc is as new as the newest function it uses, and the systems offered for boards are
+# older than any build machine: shim/old_glibc.h and main/old_glibc.c keep to 2.35, and libstdc++ goes inside.
+idf_build_set_property(COMPILE_OPTIONS "SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/shim/old_glibc.h" APPEND)
+idf_build_set_property(LINK_OPTIONS "-static-libstdc++;-static-libgcc" APPEND)
+
 project(zhacd)
 
 idf_component_get_property(lua georgik__lua COMPONENT_LIB)
 target_compile_options(${lua} PUBLIC "SHELL:-include sdkconfig.h")   # luaconf.h uses CONFIG_LUA_MAXSTACK without including it
+idf_component_get_property(mdns espressif__mdns COMPONENT_LIB)
+get_target_property(libs ${mdns} LINK_LIBRARIES)
+list(REMOVE_ITEM libs "-lbsd")   # shim/bsd
+set_target_properties(${mdns} PROPERTIES LINK_LIBRARIES "${libs}")
+get_target_property(libs ${mdns} INTERFACE_LINK_LIBRARIES)
+list(REMOVE_ITEM libs "-lbsd" "$<LINK_ONLY:-lbsd>")
+set_target_properties(${mdns} PROPERTIES INTERFACE_LINK_LIBRARIES "${libs}")
 idf_component_get_property(ws espressif__esp_websocket_client COMPONENT_LIB)
 target_compile_options(${ws} PRIVATE -Wno-overflow)   # keeps portMAX_DELAY in an int: -1, and back again unharmed

@@ -15,6 +15,7 @@
 #include "ota_update.h"
 #include "pair_button.h"
 #include "status_led.h"
+#include "storage.h"
 #include "supervisor.h"
 #include "user_io.h"
 #include <algorithm>
@@ -82,6 +83,7 @@ static std::vector<shutdown_handler_t>& s_handlers = *new std::vector<shutdown_h
         run.swap(s_handlers);            // once, also when a restart and SIGTERM meet
     }
     for (auto it = run.rbegin(); it != run.rend(); ++it) (*it)();
+    storage_save();
     sync();
     fflush(stdout);
     _exit(code);

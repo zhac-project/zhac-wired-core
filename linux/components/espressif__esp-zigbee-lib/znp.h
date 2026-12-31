@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace znp {
 
@@ -123,6 +125,20 @@ inline int answer_part(const Frame& f) {
     if (f.cmd1 == 0x84) { in.u16(); if (in.u8() == 0) return -1; } else in.u8();
     const uint8_t part = in.u8();
     return in.bad || failed ? -1 : part;
+}
+
+// Which of these ports (names in /dev/serial/by-id) has the Zigbee stick? The one whose name says so, else the only one.
+// Never a guess between two: opening a port resets some devices. "" = cannot say.
+inline std::string pick_port(const std::vector<std::string>& names) {
+    static constexpr const char* kSticks[] = {"zigbee", "zig-a-zig", "zigstar", "slzb", "cc2538", "cc2652", "cc1352"};
+    std::string found;
+    int n = 0;
+    for (const std::string& name : names) {
+        std::string low = name;
+        for (char& c : low) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        for (const char* s : kSticks) if (low.find(s) != std::string::npos) { found = name; n++; break; }
+    }
+    return n == 1 ? found : n == 0 && names.size() == 1 ? names[0] : "";
 }
 
 // ── The port (znp_port.cpp) ──────────────────────────────────────────────

@@ -1,0 +1,5 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#pragma once
+void storage_open();   // in the data folder, before the first use of NVS; ends the program when that is no good
+bool storage_save();   // what NVS has now is on the disk, all of it; false: it could not be written

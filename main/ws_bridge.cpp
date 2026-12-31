@@ -412,12 +412,12 @@ static void cmd_net_status(int fd, uint32_t id) {
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 // Wi-Fi test variant: the four commands the shared SPA's WiFi card already
 // sends, answered by the ESP-Hosted station (components/wifi_hosted). mode is
-// "sta" when joined, "off" otherwise -- never "ap", there is no AP here. SSIDs
+// "sta" when joined, "off" otherwise -- never "ap", which ap_ssid tells. SSIDs
 // go through JsonWriter: a neighbour's network name is arbitrary bytes, and one
 // invalid UTF-8 sequence in a text frame makes the browser drop the socket.
 static void cmd_wifi_status(int fd, uint32_t id) {
     WifiStatus w{}; wifi_hosted_status(&w);
-    char buf[384];
+    char buf[512];
     JsonWriter j(buf, sizeof(buf));
     j.fmt("{\"id\":%" PRIu32 ",\"ok\":true,\"data\":{\"mode\":\"%s\",\"ready\":%s,\"ssid\":\"",
           id, w.connected ? "sta" : "off", w.ready ? "true" : "false")
@@ -425,7 +425,8 @@ static void cmd_wifi_status(int fd, uint32_t id) {
      .fmt("\",\"ip\":\"%s\",\"rssi\":%d,\"sta_configured\":%s,\"sta_connected\":%s,\"sta_ssid\":\"",
           w.ip, w.rssi, w.configured ? "true" : "false", w.connected ? "true" : "false")
      .str(w.ssid, sizeof(w.ssid))
-     .fmt("\",\"sta_ip\":\"%s\",\"sta_rssi\":%d,\"ap_ssid\":\"\"}}", w.ip, w.rssi);
+     .fmt("\",\"sta_ip\":\"%s\",\"sta_rssi\":%d,\"error\":\"%s\",\"ap_ssid\":\"", w.ip, w.rssi, w.error ? w.error : "")
+     .str(w.ap_ssid, sizeof(w.ap_ssid)).raw("\"}}");
     const size_t n = j.finish();
     if (n) ws_server_reply(fd, buf, n); else send_err(fd, id, "reply too large");
 }
@@ -433,7 +434,7 @@ static void cmd_wifi_scan(int fd, uint32_t id) {
     constexpr size_t kMax = 20;
     WifiAp aps[kMax];
     const int n = wifi_hosted_scan(aps, kMax);
-    if (n < 0) { send_err(fd, id, "wifi not ready: the co-processor did not answer"); return; }
+    if (n < 0) { send_err(fd, id, "wifi not ready: its chip did not answer"); return; }
     char* buf = static_cast<char*>(heap_caps_malloc(2048, MALLOC_CAP_SPIRAM));
     if (!buf) { send_err(fd, id, "out of memory"); return; }
     JsonWriter j(buf, 2048);

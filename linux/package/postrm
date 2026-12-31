@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+# The hub's data stay, also after a purge: with them goes the network of every paired device.
+if [ "$1" = purge ] && [ -d /var/lib/zhac ]; then echo "The hub's data are still in /var/lib/zhac."; fi

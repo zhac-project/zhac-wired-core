@@ -4,6 +4,7 @@
 // The Linux hub as a person meets it: first start, password, page, rule, script, restart, power cut.
 //   node smoke.mjs <zhacd>        everything lives in a temporary folder; no radio, no network needed
 import { spawn } from 'node:child_process';
+import { createSocket } from 'node:dgram';
 import { createWriteStream, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -41,6 +42,16 @@ const ask = (cmd) => new Promise((done) => {
   };
 });
 
+// What the hub tells the network about itself, by mDNS: "_http._tcp, zhac=1, port, address". (It answers questions from
+// other computers only, so this one cannot ask.)
+const announced = new Promise((done) => {
+  const s = createSocket({ type: 'udp4', reuseAddr: true });
+  s.on('error', () => done(null));
+  s.on('message', (m, from) => { if (m.readUInt16BE(2) === 0x8400 && m.includes('zhac=1') && m.includes(Buffer.from([0, 0, 0, 0, port >> 8, port & 255]))) { s.close(); done(from.address); } });
+  s.bind(5353, () => { try { s.addMembership('224.0.0.251'); } catch { done(null); } });
+  s.unref();
+});
+
 async function start() {
   const out = createWriteStream(log, { flags: 'a', mode: 0o600 });   // holds the token of a hub without a password: never printed
   await new Promise((r) => out.once('open', r));
@@ -75,6 +86,9 @@ try {
 
   const reply = await ask('status.get');
   check('answers on the web socket', reply && reply.ok !== false, JSON.stringify(reply)?.slice(0, 120));
+
+  const { ip } = (await call('GET', '/api/status')).json;
+  if (ip) check('tells the network its name and port', (await Promise.race([announced, sleep(9000)])) === ip);
 
   const other = spawn(exe, [join(dir, 'second')], { env: { ...process.env, ZHAC_HTTP_PORT: String(port + 1) }, stdio: 'ignore' });
   check('lets a second hub run beside it', await until(async () => (await fetch(`http://127.0.0.1:${port + 1}/api/status`)).ok, 5000));

@@ -13,9 +13,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <list>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -74,11 +76,23 @@ static void quit() {
     s_qcv.notify_one();
 }
 
+// The port ZHAC_RADIO names, "" while it is not there. auto: found by the names of the ports that are.
+static std::string port() {
+    const std::string set = std::getenv("ZHAC_RADIO");
+    if (set != "auto") return ::access(set.c_str(), F_OK) == 0 ? set : "";
+    static const std::string kDir = "/dev/serial/by-id/";   // there only while a port is
+    std::vector<std::string> names;
+    std::error_code gone;
+    for (std::filesystem::directory_iterator i(kDir, gone), end; !gone && i != end; i.increment(gone)) names.push_back(i->path().filename());
+    const std::string name = znp::pick_port(names);
+    return name.empty() ? "" : kDir + name;
+}
+
 // Start the hub again once a stick is plugged in; not at the next try in ten minutes, or never after a refused one.
+static std::string s_port;   // the one opened
 static void task_wait_for_stick(void*) {
-    const char* path = std::getenv("ZHAC_RADIO");
-    while (::access(path, F_OK) == 0) vTaskDelay(pdMS_TO_TICKS(300));   // just pulled out: its name goes a moment later
-    while (::access(path, F_OK) != 0) vTaskDelay(pdMS_TO_TICKS(2000));
+    while (!s_port.empty() && ::access(s_port.c_str(), F_OK) == 0) vTaskDelay(pdMS_TO_TICKS(300));   // just pulled out: its name goes a moment later
+    while (port().empty()) vTaskDelay(pdMS_TO_TICKS(2000));
     ESP_LOGW(TAG, "the stick is there now -- starting again");
     vTaskDelay(pdMS_TO_TICKS(1000));   // its access rights come a moment later
     esp_restart();
@@ -421,13 +435,13 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
         return e;
     };
     s_partition = cfg->platform_config.storage_partition_name;
-    const char* path = std::getenv("ZHAC_RADIO");
-    if (!path || !*path) return stop(ESP_ERR_INVALID_STATE, "no_radio", "no Zigbee stick set: start the hub with ZHAC_RADIO=/dev/serial/by-id/...");
-    if (::access(path, F_OK) != 0) {
+    if (const char* set = std::getenv("ZHAC_RADIO"); !set || !*set) return stop(ESP_ERR_INVALID_STATE, "no_radio", "no Zigbee stick set: start the hub with ZHAC_RADIO=/dev/serial/by-id/...");
+    s_port = port();
+    if (s_port.empty()) {
         wait_for_stick();
-        return stop(ESP_FAIL, "stick_not_found", "the Zigbee stick is not plugged in");
+        return stop(ESP_FAIL, "stick_not_found", "the Zigbee stick is not plugged in (ZHAC_RADIO=auto: or there are several serial ports and it cannot be told which)");
     }
-    switch (znp::open(path, event, lost)) {
+    switch (znp::open(s_port.c_str(), event, lost)) {
         case znp::Open::NOT_FOUND: return stop(ESP_FAIL, "stick_not_found", "the Zigbee stick cannot be opened");
         case znp::Open::DENIED:    return stop(ESP_FAIL, "stick_no_access", "no permission to open the Zigbee stick: is the hub's user in the port's group (dialout)?");
         case znp::Open::BUSY:      return stop(ESP_FAIL, "stick_busy", "another program uses the Zigbee stick");
@@ -439,7 +453,7 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
     In v(a);
     v.u8();
     const uint8_t product = v.u8(), major = v.u8(), minor = v.u8(), fix = v.u8();
-    ESP_LOGI(TAG, "%s: Z-Stack product %u, %u.%u.%u, revision %u", path, product, major, minor, fix, (unsigned)v.u32());
+    ESP_LOGI(TAG, "%s: Z-Stack product %u, %u.%u.%u, revision %u", s_port.c_str(), product, major, minor, fix, (unsigned)v.u32());
     if (product != 1 && product != 2)   // 1: Z-Stack 3.x.0 (CC2652, CC1352); 2: 3.0.x (CC2538, CC2530); 0 is 1.2
         return stop(ESP_ERR_INVALID_STATE, "stick_firmware", "the stick's firmware is not Z-Stack 3");
     if (!znp::call(znp::SYS, 0x04, Out{}, a) || a.len < 8 || (s_ieee = In(a).u64()) == 0)

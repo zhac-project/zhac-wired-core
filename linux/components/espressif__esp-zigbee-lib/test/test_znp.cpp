@@ -99,6 +99,13 @@ int main() {
     late.clear();                                                  // a pause: that was no frame
     for (const uint8_t b : a) late.feed(b);
     CHECK(late.next(f) && f.len == a.size() - 5);
+    const std::string cc = "usb-Texas_Instruments_CC2538_USB_CDC-if00", board = "usb-1a86_USB_Single_Serial_1-if00";
+    const std::string sonoff = "usb-ITead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_1-if00-port0";
+    CHECK(znp::pick_port({}).empty());
+    CHECK(znp::pick_port({board}) == board);                       // the only one, whatever its name
+    CHECK(znp::pick_port({board, cc}) == cc && znp::pick_port({sonoff, board}) == sonoff);
+    CHECK(znp::pick_port({board, board}).empty());                 // two that do not say what they are
+    CHECK(znp::pick_port({cc, sonoff, board}).empty());            // two sticks
     std::puts(bad ? "FAILED" : "ok");
     return bad != 0;
 }

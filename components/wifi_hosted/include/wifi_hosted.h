@@ -4,7 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 
-// Wi-Fi station through an ESP-Hosted co-processor (Kconfig ZHAC_WIFI_HOSTED).
+#include "sdkconfig.h"
+
+// Wi-Fi station through an ESP-Hosted co-processor (Kconfig ZHAC_WIFI_HOSTED), or on Linux through the system
+// (linux/main/wifi_linux.cpp).
 // Ethernet stays the preferred uplink: the station's route priority is below
 // Ethernet's, so with both up, traffic leaves on the cable.
 
@@ -15,6 +18,13 @@
 // while it is up; true keeps it shut.
 void wifi_hosted_start(bool (*ap_disabled)());
 
+// Does the hub look after a Wi-Fi? On Linux only when it is told to (ZHAC_WIFI).
+#ifdef CONFIG_IDF_TARGET_LINUX
+bool wifi_hosted_there();
+#else
+inline bool wifi_hosted_there() { return true; }
+#endif
+
 struct WifiStatus {
     bool   ready;        // co-processor answered, station started
     bool   configured;   // credentials stored
@@ -22,6 +32,9 @@ struct WifiStatus {
     char   ssid[33];
     char   ip[16];
     int8_t rssi;         // dBm, 0 when not connected
+    // Linux only: there the access point goes away while the hub tries a network.
+    char        ap_ssid[33];   // the set-up access point while it is up
+    const char* error;         // why the last network could not be joined: password, not_found, failed
 };
 void wifi_hosted_status(WifiStatus* out);
 

@@ -12,19 +12,23 @@ idf.py --preview build
 ZHAC_HTTP_PORT=8080 ZHAC_RADIO=/dev/serial/by-id/usb-... build/zhacd.elf ~/zhac-data
 ```
 
-The argument is the folder for the hub's data (made when missing). The page is at `http://<this computer>:8080/`.
+The argument is the folder for the hub's data (made when missing). The page is at `http://<this computer>:8080/`, and the
+hub tells the network its name: `http://zhac.local:8080/`, or `zhac-2.local` when there is a `zhac` already. The name can be
+changed in Settings.
 
 | Variable | |
 |---|---|
 | `ZHAC_HTTP_PORT` | the port of the page; 80 when not set |
-| `ZHAC_RADIO` | the stick's port. The hub opens this one only and never looks for a stick by itself. Not set: the hub runs without Zigbee |
+| `ZHAC_RADIO` | the stick's port; the hub opens no other. `auto`: the port in `/dev/serial/by-id` whose name says it is a Zigbee stick, else the only port there is. Not set: the hub runs without Zigbee |
+| `ZHAC_WIFI` | `auto` or an interface such as `wlan0`: the hub manages this computer's Wi-Fi, see below. Not set: it leaves the network alone |
 | `ZHAC_RADIO_TRACE` | any value: every message to and from the stick in the log (without stored items, one of which is the network key) |
 
 "Restart hub" ends the program with code 75; whatever started it has to start it again.
 
 ## In Docker
 
-`./docker.sh` builds the image `zhac:dev` (Debian, for this computer's processor). Start it:
+`./docker.sh` builds the image `zhac:dev` (Debian). `./docker.sh arm64` builds `zhac:dev-arm64` for 64-bit ARM boards on an
+ordinary PC. Start it:
 
 ```sh
 docker run -d --name zhac --restart unless-stopped --network host -v zhac-data:/data \
@@ -37,6 +41,34 @@ hub finds its stick again after it was plugged out and in. The hub runs as user 
 and Ubuntu); where the port belongs to another group, add `--user 1000:<its number>`. A folder in place of the volume has
 to belong to user 1000.
 
+## As a package
+
+`./docker.sh [arm64]`, then `./package.sh [amd64|arm64]` make `zhac_<version>_<arch>.deb` for Debian 12, Ubuntu 22.04 and what
+is made of them (Armbian, 64-bit Raspberry Pi OS), or newer:
+
+```sh
+sudo apt install ./zhac_*.deb       # starts now and with the computer; the page is at port 80
+sudoedit /etc/default/zhac          # the stick, the port of the page
+sudo systemctl restart zhac
+journalctl -u zhac                  # its log; the start prints the API token, so do not share it as it is
+```
+
+It runs as the user `zhac`, which may open serial ports and port 80 and nothing else. The data are in `/var/lib/zhac` and stay
+there also after `apt purge`, because the network of every paired device goes with them.
+
+## Wi-Fi
+
+With `ZHAC_WIFI` the hub does through NetworkManager (`nmcli`) what it does with the Wi-Fi chip on the boards: Settings > WiFi
+finds and joins networks. A new hub without a network for 30 seconds after its start (one that had a network before: 15 minutes)
+becomes the open access point `ZHAC-XXXX` with the page at `http://192.168.4.1/`, for half an hour at most. It closes when a
+network is there, and while the hub tries to join one. Meant for a computer that is only a hub. The user the hub runs as needs NetworkManager's permission (polkit). Not tried
+on a real access point yet.
+
+## What a power cut does
+
+What was saved stays: every change is written to a journal first, and the next start finishes what was cut off.
+`test/powercut.mjs` makes the storage as it would be after a power cut at any moment and starts the hub on it.
+
 ## The network is on the stick
 
 Keys, children and counters are in the stick's memory; the hub keeps only which network is its own. So:
@@ -46,7 +78,8 @@ Keys, children and counters are in the stick's memory; the hub keeps only which 
   in Settings erases it and makes a new one.
 - When the hub's own network is gone from the stick, as after an update of the stick's firmware, the hub does not make
   another by itself: every device would have to be paired again. The same button does it.
-- After a stick was plugged in or changed the hub starts again by itself, if the new one appears under the same name.
+- After a stick was plugged in or changed the hub starts again by itself. With a fixed name in `ZHAC_RADIO` only if the new one
+  appears under the same name.
 - The user the hub runs as needs access to the port (usually the group `dialout`). Stop every other program that uses
   the stick.
 
@@ -58,6 +91,8 @@ scan, taking over a network from Zigbee2MQTT or ZHA, a full backup.
 ```sh
 node test/smoke.mjs build/zhacd.elf                      # the hub without a radio
 node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
+node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
+node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol
 ```
