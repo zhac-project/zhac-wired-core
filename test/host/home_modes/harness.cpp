@@ -114,6 +114,9 @@ int main() {
     CHECK(set("mode", device_cmd_str("party")) == DEVCMD_BAD_VALUE && value("mode") == "away", "a word that is no option changes nothing");
     CHECK(set("guests", device_cmd_bool(true)) == DEVCMD_OK && value("guests") == "1" && set("guests", device_cmd_int(0)) == DEVCMD_OK && value("guests") == "0", "a switch takes a bool and 0/1");
     CHECK(set("target", device_cmd_float(21.0)) == DEVCMD_OK && value("target") == "21" && set("target", device_cmd_int(31)) == DEVCMD_BAD_VALUE, "a number takes its range");
+    s_soon = 0;
+    CHECK(set("target", device_cmd_float(20.9999999)) == DEVCMD_BAD_VALUE && value("target") == "21", "a decimal is refused, not rounded");
+    CHECK(set("target", device_cmd_int(22)) == DEVCMD_OK && s_soon == 0 && set("target", device_cmd_int(21)) == DEVCMD_OK, "a number goes to flash with the other states");
     CHECK(set("nope", device_cmd_bool(true)) == DEVCMD_NO_CONVERTER, "an unknown mode is refused");
     CHECK(state().find(R"("options":["home","away","night"],"value":"away")") != std::string::npos && state().find(R"("value":false)") != std::string::npos &&
           state().find(R"("value":21)") != std::string::npos, "the page gets the values");

@@ -52,6 +52,7 @@
 #include "sound.h"
 #include "home_modes.h"
 #include "history.h"
+#include "local_dev.h"
 #include "user_io.h"
 #include "api_scripts.h"
 #include "api_status.h"
@@ -529,6 +530,10 @@ extern "C" void app_main() {
         // sees a status snapshot at mount and on WS reconnect, so CPU% would
         // freeze at whatever it read when the tab was opened.
         sys_diag_push_tick();
-        if ((tick % 6) == 0) { log_heap_info(); sys_diag_log_stacks(); }
+        if ((tick % 6) == 0) {
+            log_heap_info();
+            sys_diag_log_stacks();
+            local_dev_seen(kHomeIeee);   // no task of its own: a mode nobody changed for two days is not a device that left
+        }
     }
 }

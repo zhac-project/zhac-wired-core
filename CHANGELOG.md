@@ -16,7 +16,8 @@ contents become the release-tag annotation at `just release`.
 - **Rules can ask before they act, and wait.** `IF` reads up to four conditions when the trigger fires: a value of any device, a
   time range (`22:00..06:00`, `Sunset..Sunrise`), weekdays. `FOR 10m` runs the rule only after its comparison has held for that
   long: `ON door#contact=0 FOR 10m IF Home#mode="away" DO sound.play siren ENDON`. Going back to an older firmware leaves such
-  rules out instead of running them without their condition.
+  rules out instead of running them without their condition. A rule you already have stops working only if its trigger names a
+  device with ` IF ` in the name, or with ` FOR ` before a number (`Lamp FOR 2`): give the device's address there.
 - **Home modes.** In **Settings > Home modes** you name what the whole home can be set to: a choice such as `home`, `away`,
   `night`, an on/off, or a number. The modes are attributes of a device named `Home`, so rules, scripts, MQTT and Home Assistant
   read and set them like any other, and they keep their values over a restart and a power cut. Without a mode there is no such
