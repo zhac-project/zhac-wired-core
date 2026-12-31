@@ -29,12 +29,10 @@
 
 #include "device_cmd.h"
 #include "device_shadow.h"
-#include "event_bus.h"
 #include "local_dev.h"
 #include "simple_rules.h"
 #include "sound.h"
 #include "zap_common.h"
-#include "zap_store.h"
 #include "zcl_attribute.h"
 #include "zhc_adapter.h"
 #include "zigbee_pool.h"
@@ -599,59 +597,7 @@ void reconcile_device(bool announce) {
         Lock l;
         want = s_cfg.count > 0;
     }
-    // Static: called from app_main at boot (tight stack) and from the one /api/io PUT at a time.
-    static ZapDevice snap, before;
-    snap = ZapDevice{};
-    bool save = false, removed = false;
-    zigbee_pool_lock();
-    ZapDevice* d = pool_find_by_ieee(kHubIoIeee);
-    if (want) {
-        bool added = false;
-        if (!d && (d = pool_add()) != nullptr) {
-            d->ieee_addr = kHubIoIeee;
-            std::snprintf(d->friendly_name, sizeof(d->friendly_name), "Hub I/O");
-            added = true;
-        }
-        if (d) {
-            // What the hub expects of it, also over an older or soft-removed record.
-            before = *d;
-            d->protocol        = PROTO_LOCAL;
-            d->nwk_addr        = 0xFFFE;   // "no network address"
-            d->device_type     = 1;        // mains powered, always there
-            d->power_source    = 1;
-            d->flags          &= static_cast<uint8_t>(~(ZAP_DEV_REMOVED | ZAP_DEV_FIX_BINDS | ZAP_DEV_FIX_CIE));
-            d->interview_state = static_cast<uint8_t>(InterviewState::IDENTITY_READY);
-            d->support_state   = static_cast<uint8_t>(SupportState::MATCHED);
-            d->configure_state = static_cast<uint8_t>(ConfigureState::DONE);
-            std::snprintf(d->model_id, sizeof(d->model_id), "ZHAC-IO");
-            std::snprintf(d->manufacturer_name, sizeof(d->manufacturer_name), "ZHAC");
-            const time_t now = time(nullptr);
-            if (now > 1577836800) d->last_seen = static_cast<uint32_t>(now);
-            save = added || std::memcmp(before.model_id, d->model_id, sizeof(d->model_id)) != 0 ||
-                   before.protocol != d->protocol || before.flags != d->flags ||
-                   before.support_state != d->support_state || before.interview_state != d->interview_state ||
-                   before.configure_state != d->configure_state;
-            snap = *d;
-        }
-    } else if (d && announce) {
-        // Only a save that empties the config removes it. At boot an empty config may be
-        // a stored one this build refused: the record (and its name) stays for the owner.
-        pool_remove(static_cast<uint16_t>(d - pool_all()));
-        removed = true;
-    }
-    zigbee_pool_unlock();
-    if (want && !snap.ieee_addr) ESP_LOGE(TAG, "device pool full: the Hub I/O device is not shown");
-    if (save && !zap_store_save_device(&snap)) ESP_LOGW(TAG, "Hub I/O device not saved");
-    if (removed) {
-        zap_store_delete_device(kHubIoIeee);
-        device_shadow_remove(kHubIoIeee);
-    }
-    if (announce && (snap.ieee_addr || removed)) {
-        Event ev{};
-        ev.type = snap.ieee_addr ? EventType::DEVICE_JOIN : EventType::DEVICE_LEAVE;
-        std::memcpy(ev.data, &kHubIoIeee, sizeof(kHubIoIeee));
-        event_bus_publish(ev);
-    }
+    local_dev_reconcile(kHubIoIeee, "Hub I/O", "ZHAC-IO", want, announce);
 }
 
 // Caller holds s_mu. The value of every pin that shows on the device.

@@ -45,10 +45,12 @@
 #include "api_remote.h"
 #include "api_rules.h"
 #include "api_io.h"
+#include "api_modes.h"
 #include "api_sound.h"
 #include "alarm.h"
 #include "device_timer.h"
 #include "sound.h"
+#include "home_modes.h"
 #include "user_io.h"
 #include "api_scripts.h"
 #include "api_status.h"
@@ -263,6 +265,7 @@ extern "C" void app_main() {
     user_io_early_init();
     if (!hub_random_ok()) esp_zigbee_backend_random_is_weak();   // an ADC pin on a P4 v1.x
     alarm_early_init();   // the alarm panel: config + state from NVS, the Alarm device hooks
+    home_modes_early_init();
     lua_io_register();
 
     // ── Radio ────────────────────────────────────────────────────────
@@ -291,6 +294,7 @@ extern "C" void app_main() {
     // hours after a reboot or a firmware flash.
     user_io_attach_device();   // the Hub I/O device: after the pool restore, before its shadow
     alarm_attach_device();     // the Alarm device, likewise
+    home_modes_attach_device();   // the Home device, if modes are set up
     sound_attach_device();     // the Hub Sound device (a speaker's codec answered), likewise
     device_timer_init();       // the stored device timers, their device_cmd hook and the task
     zigbee_pool_lock();
@@ -407,6 +411,7 @@ extern "C" void app_main() {
         api_net_register(hd);      // replaces mono's api_wifi_register
         api_rules_register(hd);
         api_io_register(hd);
+        api_modes_register(hd);
         api_sound_register(hd);   // 4 more URI handlers (WS_SERVER_MAX_URI_HANDLERS in ws_server.h)
         api_scripts_register(hd);
         api_system_register(hd);
@@ -468,6 +473,7 @@ extern "C" void app_main() {
         lua_engine_load_all();
         ESP_LOGI(TAG, "lua_engine: scripts loaded");
     }
+    home_modes_start();   // a value for every mode
     user_io_start();   // pin values onto the Hub I/O device, then input/ADC polling
     sound_start();     // I2S, the codec, the amplifier pin (low) and the render task
     alarm_start();     // watch sensors and keypads, publish the panel state, start its task

@@ -38,6 +38,7 @@
 #             (no stubs, no MUTANT hook)
 #   hub_link/ events between hubs (hub_link_core.cpp, spec 2026-12-30): several hubs against each other on a pretended network
 #             that loses, repeats and forges messages, moves addresses and restarts hubs; the HMAC is the IDF tree's (no stubs)
+#   home_modes/ the Home device (home_modes.cpp): writes, saves that change the modes, a restart
 #   fuzz_replay/ the fuzz targets of test/fuzz/ (R6): the device OTA file header, the backup headers, the network import, the
 #             WebSocket JSON helpers, the rule parsers and the device command JSON, each over its committed seeds and fixed
 #             mutations of them under ASan/UBSan; the same targets run as libFuzzer jobs in CI (test/fuzz/README.md)

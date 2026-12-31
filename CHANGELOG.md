@@ -13,6 +13,14 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **Rules can ask before they act, and wait.** `IF` reads up to four conditions when the trigger fires: a value of any device, a
+  time range (`22:00..06:00`, `Sunset..Sunrise`), weekdays. `FOR 10m` runs the rule only after its comparison has held for that
+  long: `ON door#contact=0 FOR 10m IF Home#mode="away" DO sound.play siren ENDON`. Going back to an older firmware leaves such
+  rules out instead of running them without their condition.
+- **Home modes.** In **Settings > Home modes** you name what the whole home can be set to: a choice such as `home`, `away`,
+  `night`, an on/off, or a number. The modes are attributes of a device named `Home`, so rules, scripts, MQTT and Home Assistant
+  read and set them like any other, and they keep their values over a restart and a power cut. Without a mode there is no such
+  device. API 1.4: `GET` and `PUT /api/modes`. Not tested on hardware yet.
 - **Rules and scripts can call a web server.** Rules have `http.get` and `http.post`, scripts `zhac.http_get` and `zhac.http_post`, which
   wait for the answer. They reach only the hosts you list in **Settings > Misc**; the list is empty until you fill it. API: `http_allow` in
   `POST /api/settings` and `settings.set`, and in the status for signed-in callers on the local network only.

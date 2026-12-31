@@ -48,6 +48,15 @@ target_include_directories(user_io_config_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/arduinojson/src")
 add_test(NAME user_io_config COMMAND user_io_config_tests)
 
+# Home modes: PUT /api/modes validation and which values an entry takes.
+add_executable(home_modes_config_tests test_home_modes_config.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../home_modes_config.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../user_io_config.cpp)
+target_include_directories(home_modes_config_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME home_modes_config COMMAND home_modes_config_tests)
+
 # Alarm panel: the state machine, the keypad code policy and the config JSON
 # (spec 2026-11-24 security mode).
 add_executable(alarm_core_tests test_alarm_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../alarm_core.cpp)
