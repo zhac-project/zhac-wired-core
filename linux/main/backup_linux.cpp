@@ -5,6 +5,7 @@
 #include "lua_engine_scripts.h"
 #include <algorithm>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <string>
 #include <unistd.h>
@@ -14,6 +15,14 @@ using namespace backup;
 static const char* TAG = "backup";
 
 namespace {
+// Names made or removed in a folder are on the disk only after this.
+bool sync_folder(const char* path) {
+    const int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const bool ok = fd >= 0 && fsync(fd) == 0;
+    if (fd >= 0) close(fd);
+    return ok;
+}
+
 // The scripts one after another, each: its name in 28 bytes, u32 its length, its text. A record without a name ends them.
 struct Scripts : Flash {
     static constexpr size_t kHead = 32;
@@ -36,15 +45,19 @@ struct Scripts : Flash {
 
     void pack() {
         m.assign(kSize, 0);
-        LuaScriptEntry list[LUA_SCRIPT_MAX];
-        const size_t n = lua_script_cache_list(list, LUA_SCRIPT_MAX);
+        LuaScriptEntry list[LUA_SCRIPT_MAX + 1];
+        size_t n = lua_script_cache_list(list, LUA_SCRIPT_MAX + 1);
+        if (n > LUA_SCRIPT_MAX) {   // put there by hand: the hub itself saves no more
+            n = LUA_SCRIPT_MAX;
+            ESP_LOGE(TAG, "more than %d scripts: the backup has only those that the Scripts page shows", LUA_SCRIPT_MAX);
+        }
         std::sort(list, list + n, [](auto& a, auto& b) { return strcmp(a.name, b.name) < 0; });   // a folder has no order of its own
         size_t at = 0;
         std::vector<char> text(LUA_SCRIPT_SRC_MAX + 1);
         for (size_t i = 0; i < n; i++) {
             const int len = lua_script_cache_read(list[i].name, text.data(), text.size());
-            if (len < 0) {   // too large, or a name the hub does not take: put there by hand
-                ESP_LOGW(TAG, "script '%s' cannot be read: not in the backup", list[i].name);
+            if (len < 0) {   // too large, put there by hand
+                ESP_LOGE(TAG, "script '%s' cannot be read: not in the backup", list[i].name);
                 continue;
             }
             strcpy(reinterpret_cast<char*>(&m[at]), list[i].name);
@@ -62,16 +75,22 @@ struct Scripts : Flash {
             scripts.emplace_back(reinterpret_cast<char*>(&m[at]), std::string(m.begin() + at + kHead, m.begin() + at + kHead + len));
             at += kHead + len;
         }
-        LuaScriptEntry here[LUA_SCRIPT_MAX];
-        const size_t n = lua_script_cache_list(here, LUA_SCRIPT_MAX);
-        for (size_t i = 0; i < n; i++)
-            if (std::none_of(scripts.begin(), scripts.end(), [&](auto& s) { return s.first == here[i].name; })) lua_script_cache_delete(here[i].name);
+        LuaScriptEntry any;
+        lua_script_cache_list(&any, 1);   // makes the folder, and finishes a save that was cut
+        DIR* const d = opendir("scripts");
+        if (!d) return false;
+        bool ok = true;   // every other script goes, also one put there by hand under a name the hub does not take
+        while (const dirent* e = readdir(d)) {
+            const std::string file = e->d_name;
+            if (file.size() > 4 && file.ends_with(".lua") &&
+                std::none_of(scripts.begin(), scripts.end(), [&](auto& s) { return s.first + ".lua" == file; }))
+                ok &= unlinkat(dirfd(d), e->d_name, 0) == 0;
+        }
+        closedir(d);
+        if (!ok) return false;
         for (const auto& [name, text] : scripts)
             if (!lua_script_cache_write(name.c_str(), text.c_str())) return false;
-        const int dir = open("scripts", O_RDONLY | O_DIRECTORY | O_CLOEXEC);   // the names too, before the copy goes
-        const bool ok = dir >= 0 && fsync(dir) == 0;
-        if (dir >= 0) close(dir);
-        return ok;
+        return sync_folder("scripts");   // before the copy goes
     }
 };
 
@@ -87,7 +106,7 @@ struct Stage : Flash {
             if (!write(off, ff.data(), kSector)) return false;
         return true;
     }
-    bool sync() override { return fsync(fd) == 0; }
+    bool sync() override { return fsync(fd) == 0 && sync_folder("."); }
 } s_stage;
 }  // namespace
 

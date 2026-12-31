@@ -68,8 +68,8 @@ try {
   console.log(`     first answer after ${Date.now() - t0} ms`);
   const page = await call('GET', '/');
   check('serves the web page', page.status === 200 && /<script[^>]+src="([^"]+)"/.test(page.text), page.text.slice(0, 80));
-  const asset = page.text.match(/<script[^>]+src="([^"]+)"/)?.[1];
-  check('serves its script', (await call('GET', asset)).text.length > 10000);
+  const scripts = await Promise.all([...page.text.matchAll(/<script[^>]+src="([^"]+)"/g)].map(async (m) => await call('GET', m[1])));
+  check('serves its scripts', scripts.every((r) => r.status === 200 && !r.text.startsWith('<')) && scripts.some((r) => r.text.length > 10000));
   check('keeps strangers out', (await call('GET', '/api/devices')).status === 401);
 
   const password = Math.random().toString(36).slice(2) + 'Aa1!';

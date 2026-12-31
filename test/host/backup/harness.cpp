@@ -336,6 +336,7 @@ static int g_left = -1;   // what all of them together still do before the power
 struct Fake : Flash {
     std::vector<uint8_t> m, disk;   // disk: as a file has it after a power cut, what sync() saw last
     int fail_after = -1, ops = 0, erases = 0, writes = 0, reads = 0;
+    size_t readable = SIZE_MAX;    // reads that go past it fail: a bad block, a file that lost its end
     std::vector<std::pair<uint32_t, size_t>> wlog;
     std::function<void(Fake&)> on_read;
     Fake(size_t n, uint8_t fill) : m(n, fill) {}
@@ -352,7 +353,7 @@ struct Fake : Flash {
         return true;
     }
     bool read(uint32_t off, void* d, size_t n) override {
-        if (off + n > m.size()) return false;
+        if (off + n > m.size() || off + n > readable) return false;
         reads++;
         if (on_read) on_read(*this);
         memcpy(d, m.data() + off, n);
@@ -718,6 +719,7 @@ static void test_files() {
         std::copy(slot.disk.begin() + kSector, slot.disk.end(), slot.m.begin() + kSector);
         const Applied a = apply(slot, Hub::find, &dst, tmp.data(), &st);
         bad += !(a == Applied::Done ? same(src, dst) : a == Applied::Nothing && !whole && same(orig, dst));
+        if (whole) CHECK(parse(slot.disk.data(), &st), "an upload that was accepted is on the disk");
     }
     CHECK(bad == 0 && k > 50, "the upload cut anywhere: the old storage or all of the new one");
     for (const bool slot_first : {true, false}) {   // the start: which of the files kept its last writes
@@ -734,9 +736,16 @@ static void test_files() {
             else slot.m = slot.disk;
             const Applied a = apply(slot, Hub::find, &dst, tmp.data(), &st);
             bad += !((a == Applied::Done || a == Applied::AlreadyDone) && same(src, dst));
+            if (whole) CHECK(a == Applied::AlreadyDone, "done once, never again over newer changes");
         }
         CHECK(bad == 0 && k > 50, slot_first ? "the start cut anywhere, the copy's file ahead" : "the start cut anywhere, the storage ahead");
     }
+    Hub dst(9);
+    Fake slot(0x50000, 0x00);
+    stage(file, slot, dst, kPw, 4096);
+    slot.readable = 0x8000;
+    CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && same(orig, dst) && !parse(slot.m.data(), &st),
+          "a copy that cannot be read: given up, not tried for ever");
 }
 
 static void test_boot_checks() {

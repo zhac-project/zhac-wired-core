@@ -4,7 +4,8 @@
 // The memory card died: the full backup of one hub, put on a new one. No radio, no network needed.
 //   node backup.mjs <zhacd>
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,16 +89,27 @@ try {
   await no('refuses a damaged file', b.restore(pw, bad), 'damaged', 400);
   await no('refuses half a file', b.restore(pw, file.subarray(0, file.length / 2)), 'incomplete', 400);
 
+  await no('forgets an upload that breaks off', new Promise((done) => {
+    const head = Buffer.from([pw.length, 0]), body = Buffer.concat([head, Buffer.from(pw), file]);
+    const s = connect(b.port, '127.0.0.1', () => {
+      s.write(`POST /api/backup/restore HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nX-Api-Key: ${b.token}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n\r\n`);
+      s.write(body.subarray(0, body.length / 2), async () => { await sleep(500); const there = existsSync(join(b.dir, 'restore.bin')); s.destroy(); await sleep(500); done({ status: there, json: () => ({ error: 'begun' }) }); });
+    });
+  }), 'begun', true);
+
   // A board keeps the Zigbee network in its own storage, this hub in the stick.
   const parts = { nvs: 0x10000, zb_storage: 0x20000, zhac_data: 0x100000, scripts: 0xB0000 }, board = join(top, 'board.zhacbak');
   for (const [n, size] of Object.entries(parts)) writeFileSync(join(top, n), Buffer.alloc(size, 0xFF));
   let made = true;
-  try {
-    execFileSync('python3', [tool, 'encrypt', board, ...Object.keys(parts).map((n) => `${n}=${join(top, n)}`), '--chip', 'esp32p4'], { env: { ...process.env, ZHAC_BACKUP_PASSWORD: pw }, input: `${pw}\n${pw}\n`, stdio: ['pipe', 'ignore', 'ignore'] });
-  } catch { made = false; }
-  if (made) await no("refuses a board's backup", b.restore(pw, readFileSync(board)), 'other_kind', 409);
-  else console.log("     (a board's backup not tried: tools/zhac_backup.py needs python3-cryptography)");
+  try { execFileSync('python3', ['-c', 'import cryptography'], { stdio: 'ignore' }); } catch { made = false; }
+  if (made) {
+    execFileSync('python3', [tool, 'encrypt', board, ...Object.keys(parts).map((n) => `${n}=${join(top, n)}`), '--chip', 'esp32p4'], { env: { ...process.env, ZHAC_BACKUP_PASSWORD: pw }, input: `${pw}\n${pw}\n`, stdio: ['pipe', 'ignore', 'inherit'] });
+    await no("refuses a board's backup", b.restore(pw, readFileSync(board)), 'other_kind', 409);
+  } else console.log("     (a board's backup not tried: tools/zhac_backup.py needs python3-cryptography)");
 
+  // Put into the folder by hand, more than the hub takes and with names it does not.
+  for (let i = 0; i < 20; i++) writeFileSync(join(b.dir, 'scripts', `by-hand-${i}.lua`), 'zhac.log("by hand")\n');
+  for (const n of ['my script', '._small']) writeFileSync(join(b.dir, 'scripts', `${n}.lua`), '-- not a name of the hub\n');
   const yes = await b.restore(pw, file);
   check('takes the backup', yes.status === 200 && (await yes.json()).ok === true);
   check('asks to be started again', (await Promise.race([b.done, sleep(10000)])) === 75, String(b.over));
@@ -111,24 +123,40 @@ try {
   };
   let e = await same(b.start());
   check('is the old hub after the restart', e === '', e);
+  const left = readdirSync(join(b.dir, 'scripts')).sort().join(' ');
+  check('with its scripts and no others', left === 'a-name-of-24-characters-.lua small.lua', left);
   check("does not know the new hub's password any more", (await b.sign('login', other)) === 401);
   await b.stop();
   e = await same(b.start());
   check('and after one more', e === '', e);
   await b.stop('SIGKILL');
 
+  // The card has lost a part of the waiting copy: the hub goes on with what it had.
+  cpSync(join(top, 'staged'), join(top, 'short'), { recursive: true });
+  truncateSync(join(top, 'short', 'restore.bin'), Math.floor(statSync(join(top, 'short', 'restore.bin')).size / 2));
+  const c = new Hub('short');
+  await c.up().catch(() => {});
+  check('a copy that cannot be read is given up', c.over === undefined && (await c.sign('login', other)) === 200 && !existsSync(join(c.dir, 'restore.bin')), String(c.over));
+  await c.stop('SIGKILL');
+
   // Stopped dead while it puts the backup in place: the next start does it again.
   const cuts = [];
-  await Promise.all(Array.from({ length: 24 }, async (_, i) => {
-    cpSync(join(top, 'staged'), join(top, `cut${i}`), { recursive: true });
+  let before_it = 0;
+  const killed = [];
+  for (let i = 0; i < 24; i++) cpSync(join(top, 'staged'), join(top, `cut${i}`), { recursive: true });   // it blocks: not between start and stop
+  for (let i = 0; i < 24; i++) {
     const h = new Hub(`cut${i}`);
-    await sleep(i * 5);
+    await sleep(i * 2);
     await h.stop('SIGKILL');
+    before_it += existsSync(join(h.dir, 'restore.bin'));
+    killed.push(h);
+  }
+  await Promise.all(killed.map(async (h, i) => {
     const bad = await same(h.start()).catch((x) => x.message);
-    if (bad) cuts.push(`after ${i * 5} ms: ${bad}`);
+    if (bad) cuts.push(`after ${i * 2} ms: ${bad}`);
     await h.stop('SIGKILL');
   }));
-  check('stopped dead in the middle, 24 times', cuts.length === 0, cuts.slice(0, 3).join('; '));
+  check(`stopped dead 24 times, ${before_it} of them before it was done`, cuts.length === 0 && before_it > 2, cuts.slice(0, 3).join('; '));
 } catch (e) { check('no surprise', false, e.stack); }
 finally { if (process.env.KEEP) console.log(top); else rmSync(top, { recursive: true }); }
 process.exit(failed ? 1 : 0);

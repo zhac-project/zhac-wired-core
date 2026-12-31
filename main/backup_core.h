@@ -260,14 +260,14 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
             ok = slot.read(st->parts[i].offset + off, tmp, kPiece) && sha.update(tmp, kPiece);
         }
     }
-    if (!ok || !sha.finish(d)) return Applied::Flash;
-    if (memcmp(d, st->sha256, 32) != 0) {
+    // A copy that cannot be read is as bad as a wrong one: no try is counted yet, so Flash would start the hub for ever.
+    if (!ok || !sha.finish(d) || memcmp(d, st->sha256, 32) != 0) {
         erase_data(slot, *st);   // as for Parts (R08)
         slot.erase(0, kSector);
         return Applied::BadSha;
     }
     detail::put32(w, word << 1);   // this try, counted before the first erase
-    if (!slot.write(kTriesAt, w, sizeof w)) return Applied::Flash;
+    if (!slot.write(kTriesAt, w, sizeof w) || !slot.sync()) return Applied::Flash;
     for (uint16_t i = 0; i < st->n_parts; i++) {
         if (!dst[i]) continue;
         if (!dst[i]->erase(0, dst[i]->size())) return Applied::Flash;   // all of it: a larger one's rest is free

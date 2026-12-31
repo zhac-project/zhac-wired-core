@@ -395,6 +395,9 @@ uint32_t backup_apply_pending() {
     Flash* const slot = backup_stage(false);
     char magic[8];
     if (!slot || !slot->read(0, magic, sizeof magic) || memcmp(magic, "ZHACRS01", 8) != 0) {
+#ifdef CONFIG_IDF_TARGET_LINUX
+        if (slot) ESP_LOGW(TAG, "an upload of a full backup that never finished: discarded, storage kept");
+#endif
         backup_stage_drop();
         return 0;
     }
