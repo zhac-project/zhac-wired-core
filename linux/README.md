@@ -69,8 +69,9 @@ list of processes. Not tried on a real access point yet.
 ## What a power cut does
 
 What was saved stays: every change is written to a journal first, and the next start finishes what was cut off. Only a script
-may be the one before the last change when the power goes within seconds after it, never half of one. When the disk is full or
-read-only the page says that changes are not being saved. To put back a copy of the data, stop the hub and replace the whole folder.
+may be the one before the last change when the power goes within seconds after it, never half of one. A full disk does not
+stop the saving; when the disk refuses it (read-only, worn out), the page says that changes are not being saved. To
+put back a copy of the data, stop the hub and replace the whole folder.
 `test/powercut.mjs` makes the storage as it would be after a power cut at any moment and starts the hub on it.
 
 ## The network is on the stick

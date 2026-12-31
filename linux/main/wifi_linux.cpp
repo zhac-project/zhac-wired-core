@@ -10,6 +10,7 @@
 // access point goes away while the hub tries the network it was given, and comes back when that failed.
 #include "wifi_hosted.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -51,6 +52,7 @@ static std::string             s_ap;            // name of the access point whil
 static const char*             s_error = "";    // why the last network could not be joined
 static std::vector<nmcli::Net> s_seen;          // networks around, from before the access point: with it up the radio may not look
 static bool (*s_ap_disabled)() = nullptr;
+static std::atomic<bool> s_ending{false};
 
 // The Wi-Fi interface: the one ZHAC_WIFI names, or the first there is. "" while there is none.
 static std::string interface() {
@@ -178,7 +180,7 @@ static bool ap_open(const std::string& ifc) {
     // save no: only in NetworkManager's memory. shared: it gives out addresses, and names through dnsmasq.
     if (nm({"connection", "add", "save", "no", "type", "wifi", "ifname", ifc, "con-name", kAp, "autoconnect", "no", "ssid", name,
             "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg", "ipv4.method", "shared", "ipv4.addresses", "192.168.4.1/24",
-            "ipv6.method", "disabled"}, nullptr, &err) != 0 ||
+            "ipv6.method", "disabled"}, nullptr, &err) != 0 || s_ending ||
         nm({"-w", "30", "connection", "up", "id", kAp}, nullptr, &err) != 0) {
         ESP_LOGE(TAG, "access point failed: %.200s", err.c_str());
         nm({"connection", "delete", "id", kAp});
@@ -204,7 +206,7 @@ static bool ap_close(const char* why) {
     return true;
 }
 // The hub ends: nobody would be left to close it, nor one that is just opening.
-static void ap_end() { nm({"-w", "15", "connection", "delete", "id", kAp}, nullptr, nullptr, 20); }
+static void ap_end() { s_ending = true; nm({"-w", "15", "connection", "delete", "id", kAp}, nullptr, nullptr, 20); }
 
 // ── Jobs from the page ───────────────────────────────────────────────────
 // The old network stays until the new one works. True when the hub is in the new one.
@@ -264,7 +266,7 @@ static void wifi_task(void*) {
     // What a hub that was cut off left: its access point, and a change of the network half done (join()).
     nm({"connection", "delete", "id", kAp});
     if (!profile(kNet)) retitle(kOld, kNet);
-    nm({"connection", "delete", "id", kOld});
+    else nm({"connection", "delete", "id", kOld});
     nm({"connection", "delete", "id", kNew});
     bool set_up = remembered() || profile(kNet), settled = false, done = false, ap = false;
     std::optional<clock::time_point> down, up, opened;
@@ -294,6 +296,8 @@ static void wifi_task(void*) {
             } else if (!join(ifc, *job)) {
                 const bool back = profile(kNet) && nm({"-w", "60", "connection", "up", "id", kNet}) == 0;
                 if (!back && was_ap && !ap) open();   // whoever mistyped the password is still waiting for it
+            } else if (ap) {
+                ap = !ap_close("joined a network");
             }
             down.reset();
             up.reset();
