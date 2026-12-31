@@ -23,7 +23,8 @@ changed in Settings.
 | `ZHAC_WIFI` | `auto` or an interface such as `wlan0`: the hub manages this computer's Wi-Fi, see below. Not set: it leaves the network alone |
 | `ZHAC_RADIO_TRACE` | any value: every message to and from the stick in the log (without stored items, one of which is the network key) |
 
-"Restart hub" ends the program with code 75; whatever started it has to start it again.
+"Restart hub" ends the program with code 75, and so does a port that another program uses; whatever started it has to start it
+again.
 
 ## In Docker
 

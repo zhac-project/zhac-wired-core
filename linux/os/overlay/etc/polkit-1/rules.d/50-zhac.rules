@@ -1,0 +1,5 @@
+// The hub sets up this computer's Wi-Fi from its page (ZHAC_WIFI), and nothing else of the system.
+polkit.addRule(function (action, subject) {
+    var allowed = ["network-control", "settings.modify.system", "wifi.scan", "wifi.share.open"];
+    if (subject.user === "zhac" && allowed.indexOf(action.id.replace("org.freedesktop.NetworkManager.", "")) >= 0) return polkit.Result.YES;
+});

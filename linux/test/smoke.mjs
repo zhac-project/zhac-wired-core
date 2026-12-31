@@ -93,6 +93,10 @@ try {
   const other = spawn(exe, [join(dir, 'second')], { env: { ...process.env, ZHAC_HTTP_PORT: String(port + 1) }, stdio: 'ignore' });
   check('lets a second hub run beside it', await until(async () => (await fetch(`http://127.0.0.1:${port + 1}/api/status`)).ok, 5000));
   other.kill('SIGTERM');
+  const third = spawn(exe, [join(dir, 'third')], { env: { ...process.env, ZHAC_HTTP_PORT: String(port) }, stdio: 'ignore' });
+  const without = await Promise.race([new Promise((r) => third.once('exit', r)), sleep(5000)]);
+  check('asks to be started again when its port is taken', without === 75, String(without));
+  third.kill('SIGKILL');
 
   const rss = Number(readFileSync(`/proc/${hub.pid}/status`, 'utf8').match(/VmRSS:\s+(\d+)/)[1]) / 1024;
   const threads = readFileSync(`/proc/${hub.pid}/status`, 'utf8').match(/Threads:\s+(\d+)/)[1];

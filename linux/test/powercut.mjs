@@ -6,7 +6,7 @@
 //   node powercut.mjs <zhacd> [how many, 80]
 // It must start, know its password, and have every rule in a version not older than the last one it said was saved.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,9 +19,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let nextPort = 20000 + Math.floor(Math.random() * 20000);
 
 class Hub {
-  constructor(dir, env = {}) {
+  constructor(dir, env = {}) { this.dir = dir; this.env = env; this.log = `${dir}.log`; this.start(); }
+  start() {
     this.port = nextPort++;
-    this.child = spawn(exe, [dir], { env: { ...process.env, ...env, ZHAC_HTTP_PORT: String(this.port) }, stdio: 'ignore' });
+    this.over = undefined;
+    const out = openSync(this.log, 'w', 0o600);
+    this.child = spawn(exe, [this.dir], { env: { ...process.env, ...this.env, ZHAC_HTTP_PORT: String(this.port) }, stdio: ['ignore', out, out] });
+    closeSync(out);
     this.done = new Promise((r) => this.child.once('exit', (code, sig) => { this.over = `${code ?? sig}`; r(); }));
   }
   async call(method, path, body) {
@@ -32,11 +36,14 @@ class Hub {
     return JSON.parse(text);
   }
   async up() {
+    let last;
     for (let i = 0; i < 150; i++, await sleep(100)) {
+      if (this.over === '75') this.start();   // another program has this port
       if (this.over) throw new Error(`the hub ended: ${this.over}`);
-      try { return await this.call('GET', '/api/status'); } catch { /* not yet */ }
+      try { return await this.call('GET', '/api/status'); } catch (e) { last = e.cause?.code ?? e.message; }
     }
-    throw new Error('no answer');
+    const errors = readFileSync(this.log, 'utf8').split('\n').filter((l) => l.startsWith('E ') || l.startsWith('zhacd:'));
+    throw new Error(`no answer on port ${this.port} (${last}); its log: ${errors.slice(-4).join(' / ') || 'no errors'}`);
   }
   async stop(sig) { this.child.kill(sig); await this.done; }
 }

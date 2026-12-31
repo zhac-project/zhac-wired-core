@@ -435,6 +435,10 @@ extern "C" void app_main() {
         ESP_LOGI(TAG, "HTTP routes registered");
     } else {
         ESP_LOGE(TAG, "ws_server has no httpd handle -- REST and SPA are down");
+#ifdef CONFIG_IDF_TARGET_LINUX
+        ESP_LOGE(TAG, "port %u cannot be opened: does another program use it?", ws_server_port());
+        esp_restart();   // ends the program: whatever started it tries again until the port is free
+#endif
     }
 
     // WS RX dispatcher + outbound event-bus push subscriptions.

@@ -1,0 +1,4 @@
+# Wi-Fi and cable: all of it is NetworkManager's.
+network:
+  version: 2
+  renderer: NetworkManager
