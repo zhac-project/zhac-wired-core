@@ -158,8 +158,13 @@ try {
   await sleep(300);
   rmSync(z.port);
   await sleep(1000);
-  symlinkSync(readlinkSync((await stick()).port), z.port);
+  const used = await stick('--used');
+  symlinkSync(readlinkSync(used.port), z.port);
   check('and starts again when another is put in its place', (await Promise.race([late.done, sleep(15000)]))?.code === 75);
+  late.stick = used;
+  await late.start();
+  check('leaves a stick alone when only a mark of the other system is left', (await late.status()).radio_error === 'stick_foreign_network' && used.events.length === 0, text(used.events));
+  await late.stop();
 
   const t = await stick(), pulled = new Hub('pulled', t);
   await pulled.start();

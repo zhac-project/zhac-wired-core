@@ -9,7 +9,7 @@ Lines on the input: "report 0|1", "move" (the plug comes back under a new short 
 answering), "leave", "restart" (the stick starts again by itself), "port" (closed and free for the next program: a pseudo-terminal
 stays reserved for its first one, a real port does not), "wipe" (its memory is empty after new firmware), "freeze" (it
 stops answering, still plugged in), "die" (pulled out).
---network: a network of somebody else is on the stick.   --silent: it answers nothing.   --other: another
+--network: a network of somebody else is on the stick.   --used: only the mark of another system.   --silent: it answers nothing.   --other: another
 stick, with an address of its own."""
 import json, os, pty, select, struct, sys, threading, tty
 
@@ -281,6 +281,8 @@ def port(fd):
 
 if '--network' in sys.argv:
     nv[NIB] = make_nib(0x1A62, bytes.fromhex('dddddddddddddddd'), 11)
+if '--used' in sys.argv:
+    nv[0x60] = b'\x55'
 new_port()
 print('ready', flush=True)
 for line in sys.stdin:

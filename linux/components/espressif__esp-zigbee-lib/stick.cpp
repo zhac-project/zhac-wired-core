@@ -85,7 +85,8 @@ static void task_wait_for_stick(void*) {
 }
 static void wait_for_stick() { xTaskCreate(task_wait_for_stick, "TaskStickWait", 4096, nullptr, 1, nullptr); }
 static void lost() {   // on the reading task: the port is gone
-    if (s_started) quit(); else wait_for_stick();
+    if (s_started) quit();
+    wait_for_stick();
 }
 
 static void on_event(const Frame& f);
@@ -263,7 +264,8 @@ static bool same(const uint8_t a[8], const uint8_t b[8]) { return std::equal(a, 
 enum : uint16_t {   // items in the stick's memory
     NV_NIB = 0x0021, NV_STARTUP_OPTION = 0x0003, NV_EXTENDED_PAN_ID = 0x002D, NV_PRECFGKEY = 0x0062,
     NV_PRECFGKEYS_ENABLE = 0x0063, NV_PANID = 0x0083, NV_CHANLIST = 0x0084, NV_LOGICAL_TYPE = 0x0087,
-    NV_ZDO_DIRECT_CB = 0x008F, NV_APS_USE_EXT_PANID = 0x0047, NV_CONFIGURED = 0x0060,
+    NV_ZDO_DIRECT_CB = 0x008F, NV_APS_USE_EXT_PANID = 0x0047, NV_CONFIGURED = 0x0060, NV_CONFIGURED_OLD = 0x0F00,
+    NV_ON_A_NETWORK = 0x0055,
 };
 
 static bool ok(uint8_t subsystem, uint8_t cmd, const Out& o) {
@@ -276,6 +278,16 @@ static bool nv_put(uint16_t id, const void* p, uint8_t n) {
            ok(znp::SYS, 0x1D, Out{}.u16(id).u16(0).u16(n).bytes(p, n));
 }
 static bool nv_put8(uint16_t id, uint8_t v) { return nv_put(id, &v, 1); }
+
+// Signs that somebody had a network here, whatever became of its record. No answer counts as one.
+static bool used_before() {
+    for (const uint16_t id : {NV_ON_A_NETWORK, NV_CONFIGURED, NV_CONFIGURED_OLD}) {
+        Frame a;
+        if (!znp::call(znp::SYS, 0x1C, Out{}.u16(id).u16(0), a)) return true;
+        if (a.len >= 3 && a.data[0] == 0 && a.data[2] != 0) return true;
+    }
+    return false;
+}
 
 struct Info { uint8_t state; znp::Network net; };
 static constexpr uint8_t kCoordinatorUp = 9;
@@ -292,13 +304,18 @@ static bool info(Info& i) {   // ZDO_EXT_NWK_INFO
     i.net.channel = in.u8();
     return !in.bad;
 }
+static int  s_resets_up = 0;   // s_resets when the network was seen running
+static bool is_up() {
+    const int resets = s_resets;
+    Info i{};
+    if (!info(i) || i.state != kCoordinatorUp || !i.net.there()) return false;
+    s_net = i.net;
+    s_resets_up = resets;
+    return true;
+}
 static bool wait_up(int seconds) {
-    for (const int64_t end = now_ms() + seconds * 1000; now_ms() < end; vTaskDelay(pdMS_TO_TICKS(200))) {
-        Info i{};
-        if (!info(i) || i.state != kCoordinatorUp || !i.net.there()) continue;
-        s_net = i.net;
-        return true;
-    }
+    for (const int64_t end = now_ms() + seconds * 1000; now_ms() < end; vTaskDelay(pdMS_TO_TICKS(200)))
+        if (is_up()) return true;
     return false;
 }
 static bool reset_stick() {
@@ -347,9 +364,7 @@ static bool form() {
 }
 
 static bool resume() {
-    Info i{};
-    if (info(i) && i.state == kCoordinatorUp && i.net.there()) s_net = i.net;   // it ran on while the hub restarted
-    else {
+    if (!is_up()) {   // else it ran on while the hub restarted
         Frame a;
         znp::call(znp::ZDO, 0x40, Out{}.u16(100), a);   // some firmware answers only once it is up
         if (!wait_up(30)) {
@@ -373,7 +388,7 @@ static bool register_endpoints() {
         o.u8(static_cast<uint8_t>(out.size()));
         for (const uint16_t c : out) o.u16(c);
         Frame a;
-        return znp::call(znp::AF, 0x00, o, a) && a.len && (a.data[0] == 0 || a.data[0] == 0x02);   // 02, "invalid parameter": has it already
+        return znp::call(znp::AF, 0x00, o, a) && a.len && (a.data[0] == 0 || a.data[0] == 0x02 || a.data[0] == 0xB8);   // has it already: 02 in TI's source, B8 in the hub's old driver
     };
     return add(1, {0x0000, 0x0004, 0x0019}, {0x0004}) && add(11, {0x0000}, {}) && add(110, {0x0000}, {});
 }
@@ -446,7 +461,9 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
     } else if (on.there() && !(known && same(on.ext, mine.ext))) {
         ESP_LOGE(TAG, "the stick holds a network that is not this hub's (pan 0x%04x, channel %u)", on.pan, on.channel);
         return stop(ESP_ERR_INVALID_STATE, "stick_foreign_network", "left alone: it may be the one your home runs on. \"Reset Zigbee network\" erases it");
-    } else if (known && mine.ieee != s_ieee) {
+    } else if (!known && !on.there() && used_before()) {
+        return stop(ESP_ERR_INVALID_STATE, "stick_foreign_network", "the stick was used by another system, but its network cannot be read -- left alone. \"Reset Zigbee network\" erases it");
+    } else if (known && mine.ieee != s_ieee && (mine.made || on.there())) {
         return stop(ESP_ERR_INVALID_STATE, "stick_other", "this is not the stick the hub's network is on -- left alone. Put the old one back, or reset the Zigbee network");
     } else if (known && mine.made && !on.there()) {
         return stop(ESP_ERR_INVALID_STATE, "stick_empty", "the hub's network is gone from the stick (new firmware?). \"Reset Zigbee network\" makes a new one");
@@ -458,11 +475,9 @@ esp_err_t esp_zigbee_init(const esp_zigbee_config_t* cfg) {
 
 esp_err_t esp_zigbee_start(bool) {
     s_new = s_form;
-    const bool up = s_form ? form() : resume();
-    const int  resets = s_resets;
-    if (up && register_endpoints()) {
+    if ((s_form ? form() : resume()) && register_endpoints()) {
         s_started = true;
-        if (s_resets == resets) return ESP_OK;   // else it restarted in between, and nobody has noticed
+        if (s_resets == s_resets_up) return ESP_OK;   // else it restarted in between, and nobody has noticed
         s_started = false;
     }
     s_error = "radio_init_failed";

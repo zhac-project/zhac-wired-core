@@ -108,6 +108,11 @@ static void task_read(void*) {
         s_dead = true;
         s_cv.notify_all();
     }
+    {
+        const std::lock_guard one(s_one);   // whoever waited in call() is out now
+        ::close(s_fd);                      // else the stick comes back under another name: ttyUSB1
+        s_fd = -1;
+    }
     s_lost();
     vTaskDelete(nullptr);
 }
