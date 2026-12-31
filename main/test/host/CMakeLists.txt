@@ -90,6 +90,17 @@ target_include_directories(device_timer_core_tests PRIVATE
     "${ZHAC_COMPONENTS}/components/zap_common/include")
 add_test(NAME device_timer_core COMMAND device_timer_core_tests)
 
+# Wall panels: the frames, the list of entities, their states, a panel's commands and its charts, on what the hub's own
+# discovery makes of a device.
+add_executable(panel_core_tests test_panel_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../panel_core.cpp
+    "${ZHAC_COMPONENTS}/components/ha_bridge/ha_discovery.cpp")
+target_include_directories(panel_core_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../..
+    "${ZHAC_COMPONENTS}/components/arduinojson/src"
+    "${ZHAC_COMPONENTS}/components/ha_bridge/include"
+    "${ZHAC_COMPONENTS}/components/zap_common/include")
+add_test(NAME panel_core COMMAND panel_core_tests)
+
 # Hub sounds: the built-in sound table and the synthesizer (spec 2026-11-25 hub sounds).
 add_executable(sound_synth_tests test_sound_synth.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../../sound_synth.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../alarm_core.cpp)   # alarm_output_misfit: the Hub Sound must fit a warning output

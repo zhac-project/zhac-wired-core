@@ -4,6 +4,7 @@
 // The last 24 hours of the devices' numbers: which 10 minutes a value lands in, what leaves the day, what a full table does.
 #include "history_core.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -56,6 +57,17 @@ int main() {
     // a report from an older ten minutes than the newest (two tasks, one waited): kept in the newest
     g.add(3, "t", 500.0f, (2 * kPoints + 3) * kStepS, make);
     CHECK(g.find(3, "t", (2 * kPoints + 4) * kStepS)->at(0)->hi == 500.0f, "a late one does not turn the ring back");
+
+    // the values in effect through the day, for a panel's chart
+    g.clear(std::free);
+    g.add(4, "t", 1.0f, 10 * kStepS, make);
+    g.add(4, "t", 2.0f, 12 * kStepS, make);
+    float d[kPoints];
+    day(*g.find(4, "t", 13 * kStepS), d);
+    CHECK(std::isnan(d[0]) && std::isnan(d[kPoints - 5]) && d[kPoints - 4] == 1.0f && d[kPoints - 3] == 1.0f && d[kPoints - 2] == 2.0f && d[kPoints - 1] == 2.0f,
+          "ten minutes without a report have the value before them, none before the first");
+    day(*g.find(4, "t", 10 * kStepS + kDay), d);
+    CHECK(d[0] == 1.0f && d[1] == 2.0f && d[kPoints - 1] == 2.0f, "and what has left the day still counts at its start");
 
     // full
     g.clear(std::free);

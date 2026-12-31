@@ -74,3 +74,13 @@ void history_fill(uint64_t ieee, const char* key, JsonObject out) {
     }
     xSemaphoreGive(s_mtx);
 }
+
+bool history_day(uint64_t ieee, const char* key, float out[144]) {
+    static_assert(history::kPoints == 144);
+    if (!s_mtx) return false;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    const history::Series* s = s_store.find(ieee, key, uptime_s());
+    if (s) history::day(*s, out);
+    xSemaphoreGive(s_mtx);
+    return s != nullptr;
+}

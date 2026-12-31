@@ -13,3 +13,6 @@ void history_start();
 
 // device.history: {keys, step, phase} of the device, and with a key it holds also {key, before, points: [[ago, lo, hi, last], ...]}.
 void history_fill(uint64_t ieee, const char* key, JsonObject out);
+
+// The value in effect every ten minutes of the last day, oldest first; NaN before the first report. False: no such value.
+bool history_day(uint64_t ieee, const char* key, float out[144]);

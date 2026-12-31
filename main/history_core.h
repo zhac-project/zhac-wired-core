@@ -7,6 +7,7 @@
 
 #include "zcl_attribute.h"   // ATTR_KEY_MAX
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -96,5 +97,14 @@ struct Store {
         n = 0;
     }
 };
+
+// The value in effect at each point of the day, oldest first: its last report, else the one before it; NaN before the first.
+inline void day(const Series& s, float out[kPoints]) {
+    float v = s.has_before ? s.before : NAN;
+    for (uint16_t i = 0; i < kPoints; i++) {
+        if (const Point* p = s.at(kPoints - 1 - i)) v = p->last;
+        out[i] = v;
+    }
+}
 
 }  // namespace history
