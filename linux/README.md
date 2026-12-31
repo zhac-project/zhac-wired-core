@@ -51,11 +51,14 @@ is made of them (Armbian, 64-bit Raspberry Pi OS), or newer:
 sudo apt install ./zhac_*.deb       # starts now and with the computer; the page is at port 80
 sudoedit /etc/default/zhac          # the stick, the port of the page
 sudo systemctl restart zhac
-journalctl -u zhac                  # its log; the start prints the API token, so do not share it as it is
+journalctl -u zhac                  # its log; the first start prints the API token, so do not share it as it is
 ```
 
 It runs as the user `zhac`, which may open serial ports and port 80 and nothing else. The data are in `/var/lib/zhac` and stay
 there also after `apt purge`, because the network of every paired device goes with them.
+
+A lost password: enter a wrong one five times, restart the hub (`systemctl restart zhac`), and its log has the API token, which
+signs in too.
 
 ## Wi-Fi
 
