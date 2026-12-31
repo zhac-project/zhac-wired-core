@@ -123,6 +123,26 @@ try {
   await hub.start();
   check('and goes on with its own', await until(async () => (await hub.status()).zigbee_ok, 20000));
 
+  // The computer died, the stick did not: its full backup on a new hub.
+  const pw = Buffer.from('a backup password'), full = async (h, path, body, type) => fetch(`http://127.0.0.1:${h.port}/api/backup/${path}`,
+    { method: 'POST', body, headers: { 'X-Api-Key': h.token, 'Content-Type': type }, signal: AbortSignal.timeout(20000) });
+  const file = Buffer.from(await (await full(hub, 'full', JSON.stringify({ password: String(pw) }), 'application/json')).arrayBuffer());
+  await hub.stop();
+  s.clear();
+  const spare = new Hub('spare', s);
+  await spare.start();
+  check('a new hub leaves the stick alone', (await spare.status()).radio_error === 'stick_foreign_network');
+  await full(spare, 'restore', Buffer.concat([Buffer.from([pw.length, 0]), pw, file]), 'application/octet-stream');
+  check('takes the full backup', (await Promise.race([spare.done, sleep(10000)]))?.code === 75);
+  spare.token = hub.token;
+  await spare.start();
+  check("then the stick's network is its own", await until(async () => (await spare.status()).zigbee_ok, 20000) && !s.did('formed') && !s.did('erased'), text((await spare.status())?.radio_error));
+  await spare.call('POST', '/api/device_state', { ieee, key: 'state', value: 'ON' });
+  check('and it switches the plug', await until(() => s.did('plug', 'on'), 8000), text(s.events).slice(-200));
+  await spare.stop();
+  await hub.start();
+  await until(async () => (await hub.status()).zigbee_ok, 20000);
+
   await hub.ask('device.delete', { ieee });
   check('tells the plug to leave when it is deleted', await until(() => s.did('told_to_leave'), 8000));
   check('and forgets it', await until(async () => !(await hub.device()), 8000));

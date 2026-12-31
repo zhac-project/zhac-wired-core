@@ -4,7 +4,7 @@ set(app "${CMAKE_CURRENT_LIST_DIR}/../../main")
 include("${app}/sources.cmake")
 list(TRANSFORM ZHAC_APP_SRCS PREPEND "${app}/")
 idf_component_register(
-    SRCS ${ZHAC_APP_SRCS} "zhacd.cpp" "storage.cpp" "board_linux.cpp" "net_linux.cpp" "wifi_linux.cpp"
+    SRCS ${ZHAC_APP_SRCS} "zhacd.cpp" "storage.cpp" "board_linux.cpp" "net_linux.cpp" "wifi_linux.cpp" "backup_linux.cpp"
          "old_glibc.c"
     INCLUDE_DIRS "." "${app}" "${app}/../components/wifi_hosted/include"
     KCONFIG_PROJBUILD "${app}/Kconfig.projbuild"

@@ -28,7 +28,6 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -45,6 +44,11 @@
 #include "sdkconfig.h"
 #include "zap_store.h"
 #include "zb_import.h"
+#ifdef CONFIG_IDF_TARGET_LINUX
+#include "backup_linux.h"
+#else
+#include "esp_ota_ops.h"
+#endif
 
 using namespace backup;
 
@@ -69,6 +73,9 @@ struct PartFlash : Flash {
         breathe();
         return esp_partition_erase_range(p, off, n) == ESP_OK;
     }
+#ifdef CONFIG_IDF_TARGET_LINUX
+    bool sync() override { return storage_save(); }
+#endif
     void breathe() {
         if (esp_timer_get_time() - breath < 50000) return;
         vTaskDelay(1);
@@ -76,24 +83,40 @@ struct PartFlash : Flash {
     }
 };
 
+#ifndef CONFIG_IDF_TARGET_LINUX
+// Where a restore waits for the restart: the inactive OTA slot. `fresh`: about to be written, so the bootloader must
+// never pick it (ESP_FAIL: it had no valid entry).
+Flash* backup_stage(bool fresh) {
+    static PartFlash slot;
+    slot.p = esp_ota_get_next_update_partition(nullptr);
+    if (slot.p && fresh) esp_ota_invalidate_inactive_ota_data_slot();
+    return slot.p ? &slot : nullptr;
+}
+void backup_stage_drop() {}   // apply() erases what it no longer needs
+Flash* backup_scripts() { return nullptr; }   // a partition like the others
+#endif
+
 // This hub's storage partitions, in kPartNames order. zhac_data can be missing (main.cpp registers it).
 struct Storage {
-    PartFlash part[kMaxParts];
+    PartFlash flash[kMaxParts];
+    Flash* part[kMaxParts] = {};
     Part list[kMaxParts] = {};   // the ones present, for backup_format.h
     size_t n = 0;
     Storage() {
         for (size_t i = 0; i < kMaxParts; i++) {
-            part[i].p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, kPartNames[i]);
-            if (!part[i].p) continue;
+            flash[i].p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, kPartNames[i]);
+            if (flash[i].p) part[i] = &flash[i];
+            else if (strcmp(kPartNames[i], "scripts") == 0) part[i] = backup_scripts();
+            if (!part[i]) continue;
             snprintf(list[n].name, sizeof list[n].name, "%s", kPartNames[i]);
-            list[n++].size = part[i].p->size;
+            list[n++].size = part[i]->size();
         }
     }
     bool all() const { return n == kMaxParts; }
     static Flash* find(const char* name, void* ctx) {
         Storage* s = static_cast<Storage*>(ctx);
         for (size_t i = 0; i < kMaxParts; i++) {
-            if (s->part[i].p && strcmp(kPartNames[i], name) == 0) return &s->part[i];
+            if (s->part[i] && strcmp(kPartNames[i], name) == 0) return s->part[i];
         }
         return nullptr;
     }
@@ -191,7 +214,7 @@ esp_err_t send_backup(httpd_req_t* req, Storage& hub, const char* pw, size_t pw_
     Flash* parts[kMaxParts];
     for (size_t i = 0; i < kMaxParts; i++) {
         h.parts[i] = hub.list[i];
-        parts[i] = &hub.part[i];
+        parts[i] = hub.part[i];
     }
     char date[16] = "";
     if (h.created) {
@@ -272,8 +295,9 @@ bool stage_restore(httpd_req_t* req) {
     Storage hub;
     const char* why = nullptr;
     char msg[96];
-    switch (check(hdr, &h, hub.list, hub.n, esp_app_get_description()->version, &why)) {
+    switch (check(hdr, &h, hub.list, hub.n, CONFIG_IDF_TARGET, esp_app_get_description()->version, &why)) {
     case Err::None: break;
+    case Err::Kind: return fail(req, "409 Conflict", "{\"error\":\"other_kind\"}");
     case Err::Parts:
         snprintf(msg, sizeof msg, "{\"error\":\"partitions_differ\",\"partition\":\"%s\"}", why ? why : "");
         return fail(req, "409 Conflict", msg);
@@ -289,18 +313,14 @@ bool stage_restore(httpd_req_t* req) {
     memset(pw, 0, sizeof pw);
     if (e != Err::None) return fail(req, e);
 
-    const esp_partition_t* idle = esp_ota_get_next_update_partition(nullptr);
     std::unique_ptr<Stager> st(new (std::nothrow) Stager);
     std::unique_ptr<uint8_t[]> ct(new (std::nothrow) uint8_t[kPiece]);
-    if (!idle || !st || !ct) {
+    if (!st || !ct) {
         memset(key, 0, sizeof key);
         return fail(req, "503 Service Unavailable", "{\"error\":\"no_memory\"}");
     }
-    // The bootloader must never pick the slot about to hold the backup. ESP_FAIL: it had no valid entry.
-    esp_ota_invalidate_inactive_ota_data_slot();
-    PartFlash slot;
-    slot.p = idle;
-    e = st->begin(slot, h, hdr, key);
+    Flash* const slot = backup_stage(true);
+    e = slot ? st->begin(*slot, h, hdr, key) : Err::Flash;
     memset(key, 0, sizeof key);
     const int64_t t0 = esp_timer_get_time();
     for (uint32_t left = total(h); e == Err::None && left;) {
@@ -317,6 +337,7 @@ bool stage_restore(httpd_req_t* req) {
     }
     if (e != Err::None) {
         ESP_LOGE(TAG, "full restore not staged (%d)", static_cast<int>(e));
+        backup_stage_drop();
         return fail(req, e);
     }
     ESP_LOGW(TAG, "full restore staged in %lld ms (backup of %s, %s): restarting to apply it",
@@ -371,13 +392,12 @@ esp_err_t handle_restore(httpd_req_t* req) {
 }  // namespace
 
 uint32_t backup_apply_pending() {
-    const esp_partition_t* idle = esp_ota_get_next_update_partition(nullptr);
+    Flash* const slot = backup_stage(false);
     char magic[8];
-    if (!idle || esp_partition_read(idle, 0, magic, sizeof magic) != ESP_OK || memcmp(magic, "ZHACRS01", 8) != 0) {
+    if (!slot || !slot->read(0, magic, sizeof magic) || memcmp(magic, "ZHACRS01", 8) != 0) {
+        backup_stage_drop();
         return 0;
     }
-    PartFlash slot;
-    slot.p = idle;
     Storage hub;
     std::unique_ptr<uint8_t[]> tmp(new (std::nothrow) uint8_t[kPiece]);
     if (!tmp) {
@@ -386,7 +406,8 @@ uint32_t backup_apply_pending() {
     }
     Stage st{};
     bool scripts_skipped = false;
-    const Applied a = apply(slot, Storage::find, &hub, tmp.get(), &st, &scripts_skipped);
+    const Applied a = apply(*slot, Storage::find, &hub, tmp.get(), &st, &scripts_skipped);
+    if (a != Applied::Flash && a != Applied::GaveUp) backup_stage_drop();
     switch (a) {
     case Applied::Nothing:
     case Applied::AlreadyDone: return backup::boot_fc_target(a, st);

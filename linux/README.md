@@ -72,6 +72,10 @@ What was saved stays: every change is written to a journal first, and the next s
 may be the one before the last change when the power goes within seconds after it, never half of one. A full disk does not
 stop the saving; when the disk refuses it (read-only, worn out), the page says that changes are not being saved. To
 put back a copy of the data, stop the hub and replace the whole folder.
+
+For the day the card dies: Settings > Backup makes the full backup, everything the hub keeps in one encrypted file. A new
+hub takes it there too; with the same stick the devices go on without pairing. A backup of a board is refused, and a board
+refuses this one: a board has the network in its own storage.
 `test/powercut.mjs` makes the storage as it would be after a power cut at any moment and starts the hub on it.
 
 ## The network is on the stick
@@ -89,7 +93,7 @@ Keys, children and counters are in the stick's memory; the hub keeps only which 
   the stick.
 
 Not there yet: updates of device firmware, install codes, another channel or key for a running network, the noise
-scan, taking over a network from Zigbee2MQTT or ZHA, a full backup.
+scan, taking over a network from Zigbee2MQTT or ZHA.
 
 ## Tests
 
@@ -97,6 +101,7 @@ scan, taking over a network from Zigbee2MQTT or ZHA, a full backup.
 node test/smoke.mjs build/zhacd.elf                      # the hub without a radio
 node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
+node test/backup.mjs build/zhacd.elf                     # the full backup of one hub on another
 node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol

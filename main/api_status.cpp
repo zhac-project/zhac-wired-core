@@ -119,7 +119,7 @@ static void fill_auth(JsonObject doc) {
     doc["pair_button"] = pair_button_present();   // the setup card may offer "press the button on the hub"
 }
 
-// The Linux hub has no image slots: nothing to update from the page and nowhere to stage a full restore.
+// The Linux hub has no image slots: nothing to update from the page.
 #ifdef CONFIG_IDF_TARGET_LINUX
 static constexpr bool kSlots = false;
 #else
@@ -259,7 +259,7 @@ void api_status_fill(JsonObject doc) {
     doc["metrics_mqtt_interval_s"] = sys_metrics_mqtt_interval_s();
     const bool remote = fill_remote_state(doc);
     doc["remote_available"] = remote;
-    doc["full_backup"] = kSlots;   // Settings › Backup offers POST /api/backup/full|restore (research 2026-11-18 C1)
+    doc["full_backup"] = true;   // Settings › Backup offers POST /api/backup/full|restore (research 2026-11-18 C1)
     doc["device_history"] = true;   // a device page may ask for the last 24 hours (device.history)
     doc["device_ota"] = kSlots;    // a device page offers POST /api/device/ota (research 2026-11-18 C2)
     if (kSlots) doc["ota_extra_feeds"] = ota_feed_extra_sources();   // R10: IKEA's and LEDVANCE's update lists are on (settings.set)
