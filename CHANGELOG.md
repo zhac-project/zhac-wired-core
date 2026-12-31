@@ -13,6 +13,10 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **Wall panels.** Up to four HomeTiles panels connect straight to the hub over your own network, without a broker, a server or
+  internet, and with the firmware they have: **Settings > Wall panels**. Each panel has its own token and shows and switches only
+  the devices you choose for it; locks and the alarm are only shown. Off until you switch it on; then the hub listens on port 8090.
+  API 1.4: `GET` and `POST /api/panels`. Not tested with a panel yet.
 - **Rules can ask before they act, and wait.** `IF` reads up to four conditions when the trigger fires: a value of any device, a
   time range (`22:00..06:00`, `Sunset..Sunrise`), weekdays. `FOR 10m` runs the rule only after its comparison has held for that
   long: `ON door#contact=0 FOR 10m IF Home#mode="away" DO sound.play siren ENDON`. Going back to an older firmware leaves such
