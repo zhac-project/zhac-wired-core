@@ -41,6 +41,9 @@
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
 #endif
+#ifdef CONFIG_IDF_TARGET_LINUX
+#include "storage.h"
+#endif
 #include "zap_clock.h"
 #include "zigbee_pool.h"
 #include "http_out.h"
@@ -230,6 +233,9 @@ void api_status_fill(JsonObject doc) {
     fill_auth(doc);
     if (auth_token_old()) doc["token_old"] = true;   // made by a version whose random numbers could be guessed; signed-in callers only
     if (sys_storage_error()) doc["storage_error"] = true;   // NVS unusable at boot; nothing erased; Settings offers the reset
+#ifdef CONFIG_IDF_TARGET_LINUX
+    if (const char* e = storage_save_error()) doc["save_error"] = e;   // disk full or worn out: changes are only in memory
+#endif
     if (const char* f = sys_start_failure()) doc["start_failure"] = f;   // R13: rules, alarm or timers did not start
     // Schedules (cron rules, Lua on_cron) wait until SNTP has set the clock;
     // the web UI's Rules page says so while this is false.

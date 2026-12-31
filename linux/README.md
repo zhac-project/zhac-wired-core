@@ -12,8 +12,8 @@ idf.py --preview build
 ZHAC_HTTP_PORT=8080 ZHAC_RADIO=/dev/serial/by-id/usb-... build/zhacd.elf ~/zhac-data
 ```
 
-The argument is the folder for the hub's data (made when missing). The page is at `http://<this computer>:8080/`, and the
-hub tells the network its name: `http://zhac.local:8080/`, or `zhac-2.local` when there is a `zhac` already. The name can be
+The argument is the folder for the hub's data (made when missing). The page is at `http://<this computer>:8080/`
+(`http://localhost:8080/` on the computer itself, where the hub's name may not work), and the hub tells the network its name: `http://zhac.local:8080/`, or `zhac-2.local` when there is a `zhac` already. The name can be
 changed in Settings.
 
 | Variable | |
@@ -62,12 +62,15 @@ there also after `apt purge`, because the network of every paired device goes wi
 With `ZHAC_WIFI` the hub does through NetworkManager (`nmcli`) what it does with the Wi-Fi chip on the boards: Settings > WiFi
 finds and joins networks. A new hub without a network for 30 seconds after its start (one that had a network before: 15 minutes)
 becomes the open access point `ZHAC-XXXX` with the page at `http://192.168.4.1/`, for half an hour at most. It closes when a
-network is there, and while the hub tries to join one. Meant for a computer that is only a hub. The user the hub runs as needs NetworkManager's permission (polkit). Not tried
-on a real access point yet.
+network is there, and while the hub tries to join one. Meant for a computer that is only a hub. The user the hub runs as needs NetworkManager's
+permission (polkit). While the hub joins a network, whoever is signed in to this computer can see the Wi-Fi password in the
+list of processes. Not tried on a real access point yet.
 
 ## What a power cut does
 
-What was saved stays: every change is written to a journal first, and the next start finishes what was cut off.
+What was saved stays: every change is written to a journal first, and the next start finishes what was cut off. Only a script
+may be the one before the last change when the power goes within seconds after it, never half of one. When the disk is full or
+read-only the page says that changes are not being saved. To put back a copy of the data, stop the hub and replace the whole folder.
 `test/powercut.mjs` makes the storage as it would be after a power cut at any moment and starts the hub on it.
 
 ## The network is on the stick
@@ -93,7 +96,7 @@ scan, taking over a network from Zigbee2MQTT or ZHA, a full backup.
 node test/smoke.mjs build/zhacd.elf                      # the hub without a radio
 node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
-node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts
+node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol
 ```

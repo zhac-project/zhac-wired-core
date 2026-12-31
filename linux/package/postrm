@@ -1,5 +1,7 @@
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+[ "$1" = purge ] || exit 0
+if command -v deb-systemd-helper >/dev/null; then deb-systemd-helper purge zhac.service >/dev/null; fi
 # The hub's data stay, also after a purge: with them goes the network of every paired device.
-if [ "$1" = purge ] && [ -d /var/lib/zhac ]; then echo "The hub's data are still in /var/lib/zhac."; fi
+if [ -d /var/lib/zhac ]; then echo "The hub's data are still in /var/lib/zhac."; fi

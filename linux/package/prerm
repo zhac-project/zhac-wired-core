@@ -1,5 +1,3 @@
 #!/bin/sh
 set -e
-[ "$1" = remove ] || exit 0
-systemctl disable -q zhac.service || true
-if [ -d /run/systemd/system ]; then systemctl stop zhac.service || true; fi
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then deb-systemd-invoke stop zhac.service || true; fi

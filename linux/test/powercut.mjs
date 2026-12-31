@@ -3,7 +3,8 @@
 //
 // The power goes out while the hub saves. Between two moments when its data is safe the kernel may have written any of
 // the changed 4 KB pages and not the others, so such mixtures are made and the hub is started on each:
-//   node powercut.mjs <zhacd> [how many, 80]
+//   node powercut.mjs <zhacd> [how many, 80] [the number an earlier run printed, for the same cuts]
+// A few times the disk refuses a page in the middle of a save; the moments after that are always among those tried.
 // It must start, know its password, and have every rule in a version not older than the last one it said was saved.
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,10 +12,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const exe = resolve(process.argv[2] ?? 'build/zhacd.elf'), wanted = Number(process.argv[3] ?? 80);
+const exe = resolve(process.argv[2] ?? 'build/zhacd.elf'), wanted = Number(process.argv[3] ?? 80), seed = Number(process.argv[4] ?? Date.now() % 1e6);
 const top = mkdtempSync(join(tmpdir(), 'zhacd-cut-')), snaps = join(top, 'snaps'), lib = join(top, 'snap.so');
 const FILES = ['storage.bin', 'journal'], PAGE = 4096, RULES = 12;
 const password = Math.random().toString(36).slice(2) + 'Aa1!';
+// The k-th cut is the same for the same seed (mulberry32).
+const dice = (k) => { let a = seed * 4096 + k; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; }; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let nextPort = 20000 + Math.floor(Math.random() * 20000);
 
@@ -55,6 +58,7 @@ const numbers = () => readdirSync(snaps).filter((f) => f.endsWith('storage.bin')
 
 const saved = [];          // [copies made so far, rule, version]: the hub said this version is saved
 const sent = Array(RULES).fill(0);
+const refused = [];        // the last safe moment before a page was refused
 let failed = 0;
 try {
   mkdirSync(snaps);
@@ -69,17 +73,28 @@ try {
   for (let v = 1; v <= 25; v++)
     for (let r = 0; r < RULES; r++) {
       sent[r] = v;
-      await hub.call('PUT', `/api/rules/${ids[r]}`, { name: `cut${r}`, dsl: dsl(r, v) });
-      saved.push([numbers(), r, v]);
+      const flag = join(snaps, 'fail'), fail = r === 5 && v % 6 === 0;
+      if (fail) writeFileSync(flag, '');
+      let ok = true;
+      try { await hub.call('PUT', `/api/rules/${ids[r]}`, { name: `cut${r}`, dsl: dsl(r, v) }); } catch (e) { if (!fail) throw e; ok = false; }
+      if (fail) {
+        if (existsSync(flag)) throw new Error('no page was refused');
+        const says = (await hub.call('GET', '/api/status')).save_error;
+        if (ok || !says) { failed++; console.log(`FAIL a refused page: the hub answered ${ok ? 'saved' : 'not saved'}, its status says ${says}`); }
+        refused.push(numbers() - 1);
+      }
+      if (ok) saved.push([numbers(), r, v]);
     }
+  if ((await hub.call('GET', '/api/status')).save_error) { failed++; console.log('FAIL the status still says that saving fails'); }
   await hub.stop('SIGKILL');
   const total = numbers();
-  console.log(`     ${total} safe moments, ${saved.length} changes`);
+  console.log(`     ${total} safe moments, ${saved.length} changes, cuts ${seed}`);
   if (total - first < 100) throw new Error('too few safe moments: is snap.c loaded?');
 
   const read = (n, f) => { const p = join(snaps, `${String(n).padStart(5, '0')}.${f}`); return existsSync(p) ? readFileSync(p) : null; };
   const one = async (k) => {
-    const n = first + Math.floor(Math.random() * (total - first - 1)), dir = join(top, `cut${k}`), mixed = [];
+    const random = dice(k);
+    const n = k < refused.length * 5 ? refused[k % refused.length] : first + Math.floor(random() * (total - first - 1)), dir = join(top, `cut${k}`), mixed = [];
     mkdirSync(dir);
     for (const f of FILES) {
       const a = read(n, f), b = read(n + 1, f);
@@ -87,7 +102,7 @@ try {
       const out = Buffer.from(b);
       for (let at = 0; at < b.length; at += PAGE) {
         const old = a?.subarray(at, at + PAGE) ?? Buffer.alloc(0), now = b.subarray(at, at + PAGE);
-        if (old.equals(now) || Math.random() < 0.5) continue;
+        if (old.equals(now) || random() < 0.5) continue;
         out.fill(0, at, at + now.length);
         old.copy(out, at);
         mixed.push(`${f}:${at / PAGE}`);

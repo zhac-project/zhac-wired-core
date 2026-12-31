@@ -64,7 +64,8 @@ int main(int argc, char** argv) {
     umask(077);   // keys, tokens and the network key live there
     if ((mkdir(dir, 0700) && errno != EEXIST) || chdir(dir)) fail(dir);
     const int lock = open("lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB)) fail("another zhacd uses this folder");
+    if (lock < 0) fail("the data folder cannot be written");
+    if (flock(lock, LOCK_EX | LOCK_NB)) fail(errno == EWOULDBLOCK ? "another zhacd uses this folder" : "lock");
     storage_open();
 
     if (const char* port = getenv("ZHAC_HTTP_PORT")) {

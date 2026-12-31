@@ -9,6 +9,7 @@
 #include "esp_psram.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hub_random.h"
@@ -77,10 +78,12 @@ void supervisor_start(httpd_handle_t) {}
 static std::mutex s_handlers_m;
 static std::vector<shutdown_handler_t>& s_handlers = *new std::vector<shutdown_handler_t>;
 [[noreturn]] void hub_shutdown(int code) {
+    static std::mutex once;   // "Restart hub" and SIGTERM together: the second waits for the end the first one makes
+    once.lock();
     std::vector<shutdown_handler_t> run;
     {
         std::lock_guard<std::mutex> l(s_handlers_m);
-        run.swap(s_handlers);            // once, also when a restart and SIGTERM meet
+        run.swap(s_handlers);
     }
     for (auto it = run.rbegin(); it != run.rend(); ++it) (*it)();
     storage_save();
@@ -110,6 +113,7 @@ static uint64_t meminfo(const char* fmt) {
 static size_t shown(uint64_t bytes) { return std::min<uint64_t>(bytes, UINT32_MAX); }
 bool esp_psram_is_initialized(void) { return true; }
 size_t esp_psram_get_size(void) { return shown(meminfo("MemTotal: %lu")); }
+uint32_t __wrap_esp_log_timestamp(void) { return esp_timer_get_time() / 1000; }   // IDF counts from the computer's start
 size_t __wrap_heap_caps_get_free_size(uint32_t) {
     const size_t now = shown(meminfo("MemAvailable: %lu"));
     for (size_t low = s_mem_low; now < low && !s_mem_low.compare_exchange_weak(low, now);) {}

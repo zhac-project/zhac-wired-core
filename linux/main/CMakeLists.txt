@@ -6,7 +6,7 @@ list(TRANSFORM ZHAC_APP_SRCS PREPEND "${app}/")
 idf_component_register(
     SRCS ${ZHAC_APP_SRCS} "zhacd.cpp" "storage.cpp" "board_linux.cpp" "net_linux.cpp" "wifi_linux.cpp"
          "old_glibc.c"
-    INCLUDE_DIRS "${app}" "${app}/../components/wifi_hosted/include"
+    INCLUDE_DIRS "." "${app}" "${app}/../components/wifi_hosted/include"
     KCONFIG_PROJBUILD "${app}/Kconfig.projbuild"
     WHOLE_ARCHIVE
     REQUIRES
@@ -30,6 +30,6 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_ZHAC_WIFI_HOSTED=1)  
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-format-security)   # api_io.cpp's writer passes its literal formats on
 foreach(f nvs_commit esp_partition_file_mmap esp_partition_write esp_partition_write_raw esp_partition_erase_range   # storage.cpp
           cs_create_ctrl_sock cs_free_ctrl_sock cs_send_to_ctrl_sock    # zhacd.cpp
-          heap_caps_get_free_size heap_caps_get_minimum_free_size heap_caps_get_largest_free_block)   # board_linux.cpp
+          esp_log_timestamp heap_caps_get_free_size heap_caps_get_minimum_free_size heap_caps_get_largest_free_block)   # board_linux.cpp
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()

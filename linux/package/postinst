@@ -2,7 +2,10 @@
 set -e
 [ "$1" = configure ] || exit 0
 systemd-sysusers zhac.conf
-[ -d /run/systemd/system ] || { systemctl enable -q zhac.service; exit 0; }   # put into an image: starts with it
+# As debhelper does it: a new hub starts now and with the computer, one that its owner had switched off stays off.
+deb-systemd-helper unmask zhac.service >/dev/null || true
+if deb-systemd-helper --quiet was-enabled zhac.service; then deb-systemd-helper enable zhac.service >/dev/null
+else deb-systemd-helper update-state zhac.service >/dev/null; fi
+[ -d /run/systemd/system ] || exit 0   # put into an image: starts with it
 systemctl daemon-reload
-systemctl enable -q zhac.service
-systemctl restart zhac.service
+deb-systemd-invoke restart zhac.service

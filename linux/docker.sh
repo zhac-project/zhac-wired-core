@@ -30,5 +30,6 @@ docker run --rm --cpus "${CPUS:-3}" --memory 7g -u "$(id -u):$(id -g)" -e HOME=/
   mkdir -p $build/image/data && $strip -o $build/image/zhacd $build/zhacd.elf
   # It has to start on Debian 12 and Ubuntu 22.04 (shim/old_glibc.h): glibc 2.35 and no other library.
   if objdump -p $build/image/zhacd | grep NEEDED | grep -vE 'lib[cm][.]so[.]6|ld-linux' ||
-     objdump -T $build/image/zhacd | grep -E 'GLIBC_2[.](3[6-9]|[4-9][0-9])'; then echo 'asks for more than old systems have' >&2; exit 1; fi"
+     objdump -T $build/image/zhacd | grep -E 'GLIBC_2[.](3[6-9]|[4-9][0-9])'; then echo 'asks for more than old systems have' >&2; exit 1; fi
+  if grep -qa '[.]gcda' $build/image/zhacd; then echo 'built to count its own lines (--coverage)' >&2; exit 1; fi"
 docker build -q --platform linux/$arch -t $tag -f "$here/Dockerfile" "$here/$build/image"

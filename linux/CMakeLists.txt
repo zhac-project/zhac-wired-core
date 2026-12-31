@@ -40,5 +40,12 @@ set_target_properties(${mdns} PROPERTIES LINK_LIBRARIES "${libs}")
 get_target_property(libs ${mdns} INTERFACE_LINK_LIBRARIES)
 list(REMOVE_ITEM libs "-lbsd" "$<LINK_ONLY:-lbsd>")
 set_target_properties(${mdns} PROPERTIES INTERFACE_LINK_LIBRARIES "${libs}")
+# IDF counts how often each line of NVS runs, for its own tests, and everything that uses NVS with it.
+idf_component_get_property(nvs nvs_flash COMPONENT_LIB)
+foreach(p COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(options ${nvs} ${p})
+    list(REMOVE_ITEM options --coverage "$<LINK_ONLY:--coverage>")
+    set_target_properties(${nvs} PROPERTIES ${p} "${options}")
+endforeach()
 idf_component_get_property(ws espressif__esp_websocket_client COMPONENT_LIB)
 target_compile_options(${ws} PRIVATE -Wno-overflow)   # keeps portMAX_DELAY in an int: -1, and back again unharmed

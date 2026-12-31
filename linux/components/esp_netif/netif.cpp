@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 ESP_EVENT_DEFINE_BASE(IP_EVENT);
 
@@ -27,13 +28,19 @@ static bool default_if(char out[IFNAMSIZ], uint32_t* gw) {
     return found;
 }
 
+static bool real(const char* name) {
+    char path[64];
+    snprintf(path, sizeof path, "/sys/class/net/%s/device", name);
+    return access(path, F_OK) == 0;
+}
+
 extern "C" {
 
 esp_err_t esp_netif_init(void) { return ESP_OK; }
 esp_netif_t* esp_netif_get_default_netif(void) { static int one; return reinterpret_cast<esp_netif_t*>(&one); }
 esp_netif_t* esp_netif_get_handle_from_ifkey(const char* key) { return strcmp(key, "ETH_DEF") ? nullptr : esp_netif_get_default_netif(); }
 
-// The hub's interface: that of the default route, else the first one that is up with an address.
+// The hub's interface: that of the default route, else the first real one (not Docker's or a VPN's) that is up with an address.
 static esp_err_t find(char name[IFNAMSIZ], esp_netif_ip_info_t* out) {
     *out = {};
     name[0] = '\0';
@@ -42,7 +49,7 @@ static esp_err_t find(char name[IFNAMSIZ], esp_netif_ip_info_t* out) {
     if (getifaddrs(&all) != 0) return ESP_FAIL;
     for (ifaddrs* i = all; i; i = i->ifa_next) {
         if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK) || !(i->ifa_flags & IFF_UP)) continue;
-        if (name[0] && strcmp(name, i->ifa_name)) continue;
+        if (name[0] ? strcmp(name, i->ifa_name) != 0 : !(i->ifa_flags & IFF_RUNNING) || !real(i->ifa_name)) continue;
         snprintf(name, IFNAMSIZ, "%s", i->ifa_name);
         out->ip.addr = reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr;
         out->netmask.addr = reinterpret_cast<sockaddr_in*>(i->ifa_netmask)->sin_addr.s_addr;

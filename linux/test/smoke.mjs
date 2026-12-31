@@ -3,9 +3,9 @@
 //
 // The Linux hub as a person meets it: first start, password, page, rule, script, restart, power cut.
 //   node smoke.mjs <zhacd>        everything lives in a temporary folder; no radio, no network needed
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createSocket } from 'node:dgram';
-import { createWriteStream, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -102,6 +102,16 @@ try {
   const threads = readFileSync(`/proc/${hub.pid}/status`, 'utf8').match(/Threads:\s+(\d+)/)[1];
   check('stays under 64 MB', rss < 64, `${rss.toFixed(1)} MB`);
   console.log(`     ${rss.toFixed(1)} MB resident, ${threads} threads`);
+
+  const first = readFileSync(log, 'utf8').match(/[IWE] \((\d+)\)/);
+  check('its log counts from its start', Number(first?.[1]) < 5000, first?.[0]);
+  const second = (folder) => spawnSync(exe, [folder], { encoding: 'utf8', timeout: 5000 }).stderr;
+  check('one hub for one folder', /another zhacd uses this folder/.test(second(dir)));
+  const shut = join(dir, 'shut');
+  mkdirSync(shut);
+  chmodSync(shut, 0o500);
+  const says = second(shut);
+  check('says what is wrong with a folder it cannot write', process.getuid() === 0 || /^zhacd: the data folder cannot be written: Permission denied\n$/.test(says), says);
 
   const end = await stop('SIGTERM');
   check('stops when asked', end.code === 0, JSON.stringify(end));

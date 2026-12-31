@@ -3,15 +3,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // A stand-in for nmcli with one Wi-Fi interface, for wifi.mjs. What it knows is in the file FAKE_NM: the networks around
-// ({ssid, signal, security, password, hidden}), the stored profiles, the active one and every call.
+// ({ssid, signal, security, password, hidden}), the stored profiles, the active one, and the calls that shall fail once.
+// Every call goes to FAKE_NM.calls. A question does not write the state: it could undo what another call just changed.
 // It takes only the words the hub uses, so a call it does not know fails the test.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const file = process.env.FAKE_NM, args = process.argv.slice(2);
 const nm = JSON.parse(readFileSync(file, 'utf8'));
 const save = () => { writeFileSync(`${file}.${process.pid}`, JSON.stringify(nm, null, 1)); renameSync(`${file}.${process.pid}`, file); };
-const end = (code, text = '') => { save(); (code ? process.stderr : process.stdout).write(text); process.exit(code); };
-nm.calls.push(args.join(' ').replace(/password \S+/, 'password ***'));
+const before = JSON.stringify(nm);
+const end = (code, text = '') => { if (JSON.stringify(nm) !== before) save(); (code ? process.stderr : process.stdout).write(text); process.exit(code); };
+appendFileSync(`${file}.calls`, `${args.join(' ').replace(/password \S+/, 'password ***')}\n`);
+if (nm.fail?.some((f) => args.join(' ').includes(f))) { nm.fail = []; end(1, 'Error: told to fail\n'); }
 
 const opt = {};
 while (args[0]?.startsWith('-')) { const o = args.shift(); opt[o] = ['-t'].includes(o) ? true : args.shift(); }
@@ -49,13 +52,13 @@ if (cmd === 'connection modify') {
   const [, id, ...rest] = args, a = pairs(rest), p = nm.profiles[id];
   if (!p) end(10, 'Error: unknown connection\n');
   delete nm.profiles[id];
-  nm.profiles[a['connection.id']] = { ...p, retries: a['connection.autoconnect-retries'] };
+  nm.profiles[a['connection.id']] = { ...p, retries: a['connection.autoconnect-retries'] ?? p.retries };
   if (nm.active === id) nm.active = a['connection.id'];
   end(0);
 }
 const p = nm.profiles[args[1]];
 if (args[0] === 'id' && !p) end(10, `Error: ${args[1]} - no such connection profile.\n`);
 if (cmd === 'connection show') end(0, opt['-g'] === '802-11-wireless.ssid' ? `${p.ssid}\n` : `connection.id:${args[1]}\n`);
-if (cmd === 'connection up') { nm.active = args[1]; end(0); }
+if (cmd === 'connection up') { if (p.gone) end(4, 'Error: Connection activation failed\n'); nm.active = args[1]; end(0); }
 if (cmd === 'connection delete') { delete nm.profiles[args[1]]; if (nm.active === args[1]) nm.active = null; end(0); }
 end(2, `Error: not known here: ${cmd}\n`);

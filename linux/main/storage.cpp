@@ -12,6 +12,7 @@
 #include "nvs.h"
 #include "sdkconfig.h"
 #include "storage.h"
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -38,6 +39,8 @@ static std::mutex s_saving;            // one save at a time
 static std::mutex s_mem;               // taken for every write of NVS, so that a save sees none half done
 static uint8_t* s_now;                 // the storage as NVS sees it
 static std::vector<uint8_t> s_saved;   // as it is in storage.bin
+static std::vector<uint8_t> s_left;    // a journal that did not get into storage.bin whole
+static std::atomic<int> s_errno{0};    // why the last save failed
 static int s_file = -1, s_journal = -1;
 
 static bool put(int fd, const void* data, size_t n, off_t at) {
@@ -50,7 +53,8 @@ static bool put(int fd, const void* data, size_t n, off_t at) {
     return true;
 }
 
-// The pages of a whole journal into storage.bin. The journal is void after that: storage.bin may be replaced by hand.
+// The pages of a whole journal into storage.bin. The journal is void after that, though maybe not on the disk yet: who
+// puts back a copy of storage.bin by hand puts back the whole folder.
 static bool apply(const std::vector<uint8_t>& journal) {
     const auto* p = reinterpret_cast<const Page*>(journal.data() + sizeof(Head));
     const size_t n = (journal.size() - sizeof(Head)) / sizeof(Page);
@@ -63,9 +67,21 @@ static bool apply(const std::vector<uint8_t>& journal) {
     return true;
 }
 
+static bool failed() {
+    s_errno = errno;
+    fprintf(stderr, "zhacd: the data folder cannot be written: %s\n", strerror(s_errno));
+    return false;
+}
+const char* storage_save_error() { return s_errno ? strerrordesc_np(s_errno) : nullptr; }
+
 bool storage_save() {
     std::lock_guard saving(s_saving);
     if (!s_now) return true;
+    // storage.bin may be half old and half new now, and only this journal can mend that: first it, then another.
+    if (!s_left.empty()) {
+        if (!apply(s_left)) return failed();
+        s_left = {};
+    }
     std::vector<uint8_t> j(sizeof(Head));
     {
         std::lock_guard mem(s_mem);
@@ -76,14 +92,20 @@ bool storage_save() {
             j.insert(j.end(), s_now + at, s_now + at + kPage);
         }
     }
-    if (j.size() == sizeof(Head)) return true;
+    if (j.size() == sizeof(Head)) { s_errno = 0; return true; }
     auto* h = reinterpret_cast<Head*>(j.data());
     memcpy(h->magic, kMagic, sizeof h->magic);
     h->size = j.size() - sizeof(Head);
     h->crc = esp_rom_crc32_le(0, j.data() + sizeof(Head), h->size);
-    if (put(s_journal, j.data(), j.size(), 0) && fdatasync(s_journal) == 0 && apply(j)) return true;
-    fprintf(stderr, "zhacd: the data folder cannot be written: %s\n", strerror(errno));
-    return false;
+    if (!put(s_journal, j.data(), j.size(), 0) || fdatasync(s_journal)) return failed();
+    if (!apply(j)) {
+        const int e = errno;
+        s_left = std::move(j);
+        errno = e;
+        return failed();
+    }
+    s_errno = 0;
+    return true;
 }
 
 [[noreturn]] static void fail(const char* what) {
@@ -127,6 +149,9 @@ void storage_open() {
         printf("zhacd: finished the save a power cut had stopped\n");
     }
     if (pread(s_file, s_saved.data(), size, 0) != size) fail("storage.bin");
+    // Room for the largest journal now: then a save works on a full disk too.
+    if (const int e = posix_fallocate(s_journal, 0, sizeof(Head) + size / kPage * sizeof(Page)))
+        fprintf(stderr, "zhacd: no room for the journal: %s\n", strerror(e));
     snprintf(esp_partition_get_file_mmap_ctrl_input()->flash_file_name, PATH_MAX, "storage.bin");
 }
 
