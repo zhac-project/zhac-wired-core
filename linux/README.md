@@ -79,6 +79,11 @@ put back a copy of the data, stop the hub and replace the whole folder.
 For the day the card dies: Settings > Backup makes the full backup, everything the hub keeps in one encrypted file. A new
 hub takes it there too; with the same stick the devices go on without pairing. A backup of a board is refused, and a board
 refuses this one: a board has the network in its own storage.
+
+Most small boards have no battery for their clock: without internet they start with the time they saved last, hours behind.
+The hub does not go by that. Its schedules wait until the system has the time from the network, or until a browser opens
+the page and lends its own.
+
 `test/powercut.mjs` makes the storage as it would be after a power cut at any moment and starts the hub on it.
 
 ## The network is on the stick
@@ -102,6 +107,7 @@ scan, taking over a network from Zigbee2MQTT or ZHA.
 
 ```sh
 node test/smoke.mjs build/zhacd.elf                      # the hub without a radio
+node test/clock.mjs build/zhacd.elf                      # a computer without a battery for its clock, after a power cut
 node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
 node test/mqtt.mjs build/zhacd.elf                       # with a made-up broker: Home Assistant, commands, rules
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)

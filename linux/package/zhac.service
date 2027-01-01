@@ -38,6 +38,8 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# Only to ask whether the clock is right: setting it would need a capability.
+SystemCallFilter=adjtimex clock_adjtime
 
 [Install]
 WantedBy=multi-user.target

@@ -206,7 +206,7 @@ jobs:
         run: |
           failed=
           python3 -c 'import cryptography' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-cryptography; } > /dev/null
-          for t in smoke radio mqtt frames wifi backup powercut; do
+          for t in smoke clock radio mqtt frames wifi backup powercut; do
             echo "::group::$t"
             node $t.mjs ../build.docker/image/zhacd || failed="$failed $t"
             echo "::endgroup::"
