@@ -175,11 +175,22 @@ static std::atomic<bool> s_nvs_locks{false};
 void __wrap__ZN3nvs4LockC1Ev(void*) { s_nvs.lock(); s_nvs_locks = true; }
 void __wrap__ZN3nvs4LockD1Ev(void*) { s_nvs.unlock(); }
 
+// The values of all devices are one save, not one for each: a card that is slow to write would hold up the full backup, and
+// the end of the hub, for minutes.
+static thread_local bool t_later = false;
+void __real__Z23device_shadow_flush_nowv(void);
+void __wrap__Z23device_shadow_flush_nowv(void) {
+    t_later = true;
+    __real__Z23device_shadow_flush_nowv();
+    t_later = false;
+    storage_save();
+}
+
 esp_err_t __real_nvs_commit(nvs_handle_t h);
 esp_err_t __wrap_nvs_commit(nvs_handle_t h) {
     const esp_err_t e = __real_nvs_commit(h);
     if (!s_nvs_locks) { fprintf(stderr, "zhacd: NVS has no lock: did IDF rename nvs::Lock?\n"); abort(); }
-    return e != ESP_OK || storage_save() ? e : ESP_FAIL;
+    return e != ESP_OK || t_later || storage_save() ? e : ESP_FAIL;
 }
 
 esp_err_t __real_esp_partition_write(const esp_partition_t* p, size_t at, const void* src, size_t n);

@@ -83,6 +83,10 @@ For the day the card dies: Settings > Backup makes the full backup, everything t
 hub takes it there too; with the same stick the devices go on without pairing. A backup of a board is refused, and a board
 refuses this one: a board has the network in its own storage.
 
+A part of the hub that hangs ends the hub after three minutes, and it starts again, with the reason in its log. A script that
+makes it hang at every start is held back from the third start on, with all the others; the page says so, and names it if it
+hung while it was loaded. Change or delete it, then press Apply.
+
 Most small boards have no battery for their clock: without internet they start with the time they saved last, hours behind.
 The hub does not go by that. Its schedules wait until the system has the time from the network, or until a browser opens
 the page and lends its own. A time that somebody set by hand (`date -s`) counts as unknown too: open the page once.
@@ -116,7 +120,7 @@ node test/mqtt.mjs build/zhacd.elf                       # with a made-up broker
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
 node test/backup.mjs build/zhacd.elf                     # the full backup of one hub on another
 node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
-node test/hang.mjs build/zhacd.elf                       # a part that hangs: four minutes
+node test/hang.mjs build/zhacd.elf                       # a part or a script that hangs, a paused hub: four minutes
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol
 ```

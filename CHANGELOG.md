@@ -24,6 +24,8 @@ contents become the release-tag annotation at `just release`.
 
 - **A full backup that waits for the restart and cannot be read no longer restarts the hub for ever.** The hub says so in the log,
   drops the copy and goes on with what it had.
+- **The download of a full backup ends after two and a half minutes** when the connection is too slow for it. It used to hold the web
+  server until the hub restarted itself.
 
 ## [v2026123101] - 2026-12-31
 

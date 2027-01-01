@@ -13,8 +13,10 @@
 #include <cstdlib>
 #include <ctime>
 #include <string>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/timex.h>
+#include <unistd.h>
 
 static int64_t now_us(clockid_t id) {
     timespec t{};
@@ -27,7 +29,7 @@ static std::atomic<int64_t> s_lent_us{0};   // a browser's time (time.set), less
 
 // What is known stays known when the hub alone starts again, as a board keeps its time over a restart: the file "clock" in
 // the data folder has the number of this start of the computer, then what was lent, or 0 when the system's time is right.
-static std::string boot_id() {
+std::string boot_id() {
     char id[64] = "";
     if (FILE* const f = fopen("/proc/sys/kernel/random/boot_id", "re")) {
         if (fscanf(f, "%63s", id) != 1) id[0] = 0;
@@ -67,7 +69,6 @@ void clock_start() {
         }
         fclose(f);
     }
-    if (battery_clock()) s_right = true;
 }
 
 // Once right, always right: the kernel trusts a clock no longer after some hours without a network. Its flag alone does not
@@ -75,7 +76,14 @@ void clock_start() {
 static bool system_time_right() {
     if (s_right) return true;
     timex t{};
-    if (adjtimex(&t) >= 0 && (t.status & STA_UNSYNC) && t.maxerror >= 16000000) return false;   // < 0: not allowed to ask, so believe it
+    // glibc asks by clock_adjtime, which an older Docker forbids; and when the other is forbidden too, believe the system.
+    if ((adjtimex(&t) >= 0 || syscall(SYS_adjtimex, &t) >= 0) && (t.status & STA_UNSYNC) && t.maxerror >= 16000000) {
+        static std::atomic<int64_t> look{0};   // a battery clock can come later: its driver is loaded after the hub's start
+        const int64_t now = now_us(CLOCK_BOOTTIME);
+        if (now < look) return false;
+        look = now + 10 * 1000000;
+        if (!battery_clock()) return false;
+    }
     if (!s_right.exchange(true)) remember(0);
     return true;
 }

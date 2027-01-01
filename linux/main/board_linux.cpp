@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hub_random.h"
+#include "kept.h"
 #include "ota_update.h"
 #include "pair_button.h"
 #include "status_led.h"
@@ -20,8 +21,10 @@
 #include "user_io.h"
 #include <algorithm>
 #include <atomic>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <map>
 #include <mutex>
 #include <unistd.h>
@@ -71,10 +74,16 @@ bool ota_update_start(const char*, bool, const char** err) { *err = "updated_by_
 bool ota_update_slot_claim() { std::lock_guard<std::mutex> l(s_slot_m); return s_slot ? false : (s_slot = true); }
 void ota_update_slot_release() { std::lock_guard<std::mutex> l(s_slot_m); s_slot = false; }
 
-// Restart: the shutdown handlers write what is pending, then the service manager starts the program again.
+// Restart: the shutdown handlers write what is pending, then the service manager starts the program again. A minute for
+// that: one of them may wait for a part that hangs.
+void end_in_a_minute() {
+    signal(SIGALRM, [](int) { _exit(75); });
+    alarm(60);
+}
 static std::mutex s_handlers_m;
 static std::vector<shutdown_handler_t>& s_handlers = *new std::vector<shutdown_handler_t>;
 [[noreturn]] void hub_shutdown(int code) {
+    end_in_a_minute();
     static std::mutex once;   // "Restart hub" and SIGTERM together: the second waits for the end the first one makes
     once.lock();
     std::vector<shutdown_handler_t> run;
@@ -84,7 +93,7 @@ static std::vector<shutdown_handler_t>& s_handlers = *new std::vector<shutdown_h
     }
     for (auto it = run.rbegin(); it != run.rend(); ++it) (*it)();
     storage_save();
-    sync();
+    syncfs(open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));   // what a script or the log of the hub has open
     fflush(stdout);
     _exit(code);
 }
@@ -95,7 +104,10 @@ esp_err_t esp_register_shutdown_handler(shutdown_handler_t h) {
     s_handlers.push_back(h);
     return ESP_OK;
 }
-void esp_restart(void) { hub_shutdown(75); }   // 75 = "start me again" (the unit, run.sh and Docker do)
+void esp_restart(void) {   // 75 = "start me again" (the unit, run.sh and Docker do)
+    kept_write(ESP_RST_SW);
+    hub_shutdown(75);
+}
 
 // Shown on the status page: the computer's memory in place of the chip's. The callers keep 32 bits: 4 GB is the most shown.
 static uint64_t meminfo(const char* fmt) {
@@ -121,21 +133,20 @@ size_t __wrap_heap_caps_get_largest_free_block(uint32_t caps) { return __wrap_he
 esp_err_t esp_flash_get_size(esp_flash_t*, uint32_t* out) { *out = 0; return ESP_OK; }
 esp_err_t esp_flash_read(esp_flash_t*, void*, uint32_t, uint32_t) { return ESP_ERR_NOT_SUPPORTED; }
 
-// The chip's task watchdog: the main thread looks (zhacd.cpp). Three minutes, where a board has ten seconds: a card can
-// take long to write. shortcut: supervisor.cpp counts its restarts in a row in memory that a board keeps and a program does
-// not, so a part that hangs after every start restarts the hub every few minutes; count in a file if that is ever seen.
+// The chip's task watchdog: the main thread looks every ten seconds (zhacd.cpp). Three minutes, where a board has ten
+// seconds: a card can take long to write. Looks are counted, not time: a hub that was paused is not one that hangs.
 static std::mutex s_wdt_m;
-static std::map<TaskHandle_t, int64_t> s_wdt;   // when each was heard last
+static std::map<TaskHandle_t, int> s_wdt;   // looks since each was heard last
 esp_err_t esp_task_wdt_add(TaskHandle_t t) {
     std::lock_guard<std::mutex> l(s_wdt_m);
-    s_wdt[t ? t : xTaskGetCurrentTaskHandle()] = esp_timer_get_time();
+    s_wdt[t ? t : xTaskGetCurrentTaskHandle()] = 0;
     return ESP_OK;
 }
 esp_err_t esp_task_wdt_reset(void) {
     std::lock_guard<std::mutex> l(s_wdt_m);
     const auto it = s_wdt.find(xTaskGetCurrentTaskHandle());
     if (it == s_wdt.end()) return ESP_ERR_NOT_FOUND;   // never added: not watched
-    it->second = esp_timer_get_time();
+    it->second = 0;
     return ESP_OK;
 }
 
@@ -149,8 +160,8 @@ esp_err_t esp_core_dump_get_panic_reason(char*, size_t) { return ESP_ERR_NOT_FOU
 
 const char* silent_task() {
     std::lock_guard<std::mutex> l(s_wdt_m);
-    for (const auto& [task, heard] : s_wdt)
-        if (esp_timer_get_time() - heard > 180 * 1000000LL) return pcTaskGetName(task);
+    for (auto& [task, looks] : s_wdt)
+        if (++looks > 18) return pcTaskGetName(task);
     return nullptr;
 }
 

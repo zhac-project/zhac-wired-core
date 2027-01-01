@@ -36,7 +36,7 @@ const start = async (name) => {
     stop: () => new Promise((r) => { hub.on('exit', r); hub.kill('SIGTERM'); }) };
 };
 // The computer: which of clock.c's files there are, with what in them.
-const computer = (files) => { for (const f of ['behind', 'synced', 'local', 'rtc0', 'rtc1']) { rmSync(join(root, f), { force: true }); if (f in files) writeFileSync(join(root, f), String(files[f])); } };
+const computer = (files) => { for (const f of ['behind', 'synced', 'local', 'refused', 'rtc0', 'rtc1']) { rmSync(join(root, f), { force: true }); if (f in files) writeFileSync(join(root, f), String(files[f])); } };
 const boot = () => writeFileSync(join(root, 'boot_id'), `${crypto.randomUUID()}\n`);
 // What the hub takes for the time, in seconds from ours; the page shows it to the minute.
 const off = async () => { const v = (await call('GET', '/api/status')).local_time; return v ? (Date.parse(v.replace(' UTC', 'Z').replace(' ', 'T')) - Date.now()) / 1000 : NaN; };
@@ -70,6 +70,12 @@ try {
   computer(power_cut);
   hub = await start('a');
   check('but not after the next power cut', (await hub.set()) === false);
+  boot();
+  computer({ ...power_cut, refused: '' });
+  hub = await start('c');
+  check('nor in an older Docker', (await hub.set()) === false);
+  computer({ rtc0: now() });
+  check('until a battery clock is there, whose driver was late', await until(() => hub.set(), 15000));
   for (const [name, files] of Object.entries({
     'kept by a time client': { synced: '' },
     'kept, with a battery clock in local time': { local: '', rtc0: now() + 7200 },

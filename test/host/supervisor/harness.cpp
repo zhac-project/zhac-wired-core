@@ -30,6 +30,7 @@ int main() {
     expect("a component never seen (0) is not stalled", !stalled(0, 10 * kStallUs));
     expect("silent 3 minutes: not yet; longer: stalled",
            !stalled(1000, 1000 + kStallUs) && stalled(1000, 1000 + kStallUs + 1));
+    expect("a round that comes late is no pause; the whole hub standing still is", !paused(1000, 1000 + 15 * 1000000LL) && paused(1000, 1000 + 190 * 1000000LL));
     std::printf("%s\n", g_fail ? "FAILED" : "ALL PASSED");
     return g_fail;
 }

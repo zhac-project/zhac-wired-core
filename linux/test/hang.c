@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Preloaded into the hub by hang.mjs: once the file $HANG_FILE is there, the thread named $HANG stops for ever where it
-// next waits for something.
+// next waits for something. HANG=end: the way out of the hub hangs. $LOOK: seconds between two looks of the main thread, not ten.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -36,4 +37,14 @@ int select(int n, fd_set* r, fd_set* w, fd_set* e, struct timeval* t) {
     REAL(select);
     while (hangs()) pause();
     return real(n, r, w, e, t);
+}
+int sigtimedwait(const sigset_t* set, siginfo_t* info, const struct timespec* t) {
+    REAL(sigtimedwait);
+    const struct timespec look = {getenv("LOOK") ? atoi(getenv("LOOK")) : t->tv_sec, 0};
+    return real(set, info, &look);
+}
+int syncfs(int fd) {
+    REAL(syncfs);
+    while (strcmp(getenv("HANG"), "end") == 0) pause();
+    return real(fd);
 }

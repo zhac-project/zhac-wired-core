@@ -130,6 +130,12 @@ try {
   await ask('system.restart');
   const again = await Promise.race([hub.done, sleep(8000)]);
   check('asks to be started again on "Restart hub"', again?.code === 75, JSON.stringify(again));
+  const why = async () => { await start(); return (await call('GET', '/api/status')).json?.reset_reason; };
+  check('and knows that it was', await why() === 'sw');
+  await stop('SIGTERM');
+  check('a hub that was stopped starts like new', await why() === 'power_on');
+  const crash = await stop('SIGSEGV');
+  check('after a crash it knows that too', crash.sig === 'SIGSEGV' && await why() === 'panic', JSON.stringify(crash));
   check('private files only', (statSync(join(dir, 'storage.bin')).mode & 0o077) === 0);
 } finally {
   if (hub && !hub.over) hub.kill('SIGKILL');

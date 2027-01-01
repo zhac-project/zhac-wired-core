@@ -6,6 +6,7 @@
 // $ZHAC_HTTP_PORT: the web page's port, default 80.
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "kept.h"
 #include "sdkconfig.h"
 #include "storage.h"
 #include "ws_server.h"
@@ -24,7 +25,8 @@
 
 extern "C" void app_main(void);
 [[noreturn]] void hub_shutdown(int code);   // board_linux.cpp: the pending writes, then the end
-const char* silent_task();                  // board_linux.cpp: one that hangs, or null
+void end_in_a_minute();                     // board_linux.cpp: whatever still hangs
+const char* silent_task();                  // board_linux.cpp: one that hangs, or null; every ten seconds
 void clock_start();                         // clock_linux.cpp
 [[noreturn]] static void fail(const char* what) {
     fprintf(stderr, "zhacd: %s: %s\n", what, strerror(errno));
@@ -68,6 +70,7 @@ int main(int argc, char** argv) {
     const int lock = open("lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock < 0) fail("the data folder cannot be written");
     if (flock(lock, LOCK_EX | LOCK_NB)) fail(errno == EWOULDBLOCK ? "another zhacd uses this folder" : "lock");
+    kept_read();
     storage_open();
     clock_start();
 
@@ -86,9 +89,11 @@ int main(int argc, char** argv) {
     xTaskCreate([](void*) { app_main(); vTaskDelete(nullptr); }, "main", CONFIG_ESP_MAIN_TASK_STACK_SIZE, nullptr, 1, nullptr);
     const timespec look{10, 0};
     while (sigtimedwait(&stop, nullptr, &look) < 0) {
-        if (const char* task = silent_task()) {   // no clean end: that may wait for the one that hangs
+        if (const char* task = silent_task()) {
+            end_in_a_minute();   // the message itself can hang, when nobody reads the log
             fprintf(stderr, "zhacd: %s has not answered for three minutes: ending, to be started again\n", task);
-            _exit(75);
+            kept_write(ESP_RST_TASK_WDT);
+            hub_shutdown(75);
         }
     }
     hub_shutdown(0);

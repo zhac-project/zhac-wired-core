@@ -174,8 +174,12 @@ ezb_err_t ezb_address_extended_by_short(ezb_shortaddr_t nwk, ezb_extaddr_t* ext)
         if (it->second.until > now_ms()) return EZB_ERR_NONE;
     }
     if (const auto it = s_unknown.find(nwk); it != s_unknown.end() && it->second > now_ms()) return EZB_ERR_NOT_FOUND;
+    static int64_t silent_until = 0;   // no answer: many addresses are asked for in a row, and each would wait as long
+    if (now_ms() < silent_until) return old ? EZB_ERR_NONE : EZB_ERR_NOT_FOUND;
     Frame a;   // UTIL_ADDRMGR_NWK_ADDR_LOOKUP
-    uint64_t ieee = znp::call(znp::UTIL, 0x41, Out{}.u16(nwk), a) ? In(a).u64() : 0;
+    const bool answered = znp::call(znp::UTIL, 0x41, Out{}.u16(nwk), a);
+    if (!answered) silent_until = now_ms() + 10000;
+    uint64_t ieee = answered ? In(a).u64() : 0;
     if (old && (ieee == 0 || ieee == UINT64_MAX)) ieee = old;
     if (ieee == 0 || ieee == UINT64_MAX) {
         s_unknown[nwk] = now_ms() + 60000;

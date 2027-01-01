@@ -22,6 +22,7 @@ foreach(h cdefs queue)
     idf_build_set_property(COMPILE_OPTIONS "-DZHAC_SYS_${H}_H=\"${path}\"" APPEND)
 endforeach()
 idf_build_set_property(COMPILE_OPTIONS "-I${CMAKE_CURRENT_LIST_DIR}/shim" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "SHELL:-iquote ${CMAKE_CURRENT_LIST_DIR}/shim/first" APPEND)   # found before IDF's own
 idf_build_set_property(COMPILE_OPTIONS "-Uunix" APPEND)   # GNU C++ predefines it; device definitions use it as a name
 
 # A program runs only where glibc is as new as the newest function it uses, and the systems offered for boards are

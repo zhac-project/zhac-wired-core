@@ -176,11 +176,13 @@ bool recv_exact(httpd_req_t* req, void* dst, size_t n) {
 }
 
 // The download. Its headers go out with the first piece, so an error found before it (the snapshot) still gets a
-// JSON reply.
+// JSON reply. It has a limit: the web server's task is in here, and the supervisor restarts the hub after 3 minutes.
+constexpr int64_t kDownloadBudgetUs = 150 * 1000 * 1000;
 struct Chunks : Sink {
     httpd_req_t* req;
     const char* disposition;
     size_t bytes = 0;
+    const int64_t until = esp_timer_get_time() + kDownloadBudgetUs;
     Chunks(httpd_req_t* r, const char* d) : req(r), disposition(d) {}
     bool put(const uint8_t* p, size_t n) override {
         if (!bytes) {
@@ -188,7 +190,7 @@ struct Chunks : Sink {
             httpd_resp_set_hdr(req, "Content-Disposition", disposition);
         }
         bytes += n;
-        return httpd_resp_send_chunk(req, reinterpret_cast<const char*>(p), n) == ESP_OK;
+        return esp_timer_get_time() < until && httpd_resp_send_chunk(req, reinterpret_cast<const char*>(p), n) == ESP_OK;
     }
 };
 
