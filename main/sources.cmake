@@ -57,4 +57,5 @@ set(ZHAC_APP_SRCS
     "device_timer.cpp"
     "sound_synth.cpp"
     "sound.cpp"
+    "supervisor.cpp"
 )

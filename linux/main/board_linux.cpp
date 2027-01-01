@@ -17,12 +17,12 @@
 #include "pair_button.h"
 #include "status_led.h"
 #include "storage.h"
-#include "supervisor.h"
 #include "user_io.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <unistd.h>
 #include <vector>
@@ -71,9 +71,6 @@ bool ota_update_start(const char*, bool, const char** err) { *err = "updated_by_
 bool ota_update_slot_claim() { std::lock_guard<std::mutex> l(s_slot_m); return s_slot ? false : (s_slot = true); }
 void ota_update_slot_release() { std::lock_guard<std::mutex> l(s_slot_m); s_slot = false; }
 
-// supervisor.h. shortcut: nothing watches for a stall yet; systemd's WatchdogSec with a real check when the package is made.
-void supervisor_start(httpd_handle_t) {}
-
 // Restart: the shutdown handlers write what is pending, then the service manager starts the program again.
 static std::mutex s_handlers_m;
 static std::vector<shutdown_handler_t>& s_handlers = *new std::vector<shutdown_handler_t>;
@@ -98,7 +95,7 @@ esp_err_t esp_register_shutdown_handler(shutdown_handler_t h) {
     s_handlers.push_back(h);
     return ESP_OK;
 }
-void esp_restart(void) { hub_shutdown(75); }   // 75 = "start me again" (RestartForceExitStatus in the unit)
+void esp_restart(void) { hub_shutdown(75); }   // 75 = "start me again" (the unit, run.sh and Docker do)
 
 // Shown on the status page: the computer's memory in place of the chip's. The callers keep 32 bits: 4 GB is the most shown.
 static uint64_t meminfo(const char* fmt) {
@@ -124,9 +121,23 @@ size_t __wrap_heap_caps_get_largest_free_block(uint32_t caps) { return __wrap_he
 esp_err_t esp_flash_get_size(esp_flash_t*, uint32_t* out) { *out = 0; return ESP_OK; }
 esp_err_t esp_flash_read(esp_flash_t*, void*, uint32_t, uint32_t) { return ESP_ERR_NOT_SUPPORTED; }
 
-// No task watchdog here (see supervisor_start).
-esp_err_t esp_task_wdt_add(TaskHandle_t) { return ESP_OK; }
-esp_err_t esp_task_wdt_reset(void) { return ESP_OK; }
+// The chip's task watchdog: the main thread looks (zhacd.cpp). Three minutes, where a board has ten seconds: a card can
+// take long to write. shortcut: supervisor.cpp counts its restarts in a row in memory that a board keeps and a program does
+// not, so a part that hangs after every start restarts the hub every few minutes; count in a file if that is ever seen.
+static std::mutex s_wdt_m;
+static std::map<TaskHandle_t, int64_t> s_wdt;   // when each was heard last
+esp_err_t esp_task_wdt_add(TaskHandle_t t) {
+    std::lock_guard<std::mutex> l(s_wdt_m);
+    s_wdt[t ? t : xTaskGetCurrentTaskHandle()] = esp_timer_get_time();
+    return ESP_OK;
+}
+esp_err_t esp_task_wdt_reset(void) {
+    std::lock_guard<std::mutex> l(s_wdt_m);
+    const auto it = s_wdt.find(xTaskGetCurrentTaskHandle());
+    if (it == s_wdt.end()) return ESP_ERR_NOT_FOUND;   // never added: not watched
+    it->second = esp_timer_get_time();
+    return ESP_OK;
+}
 
 // Crashes belong to systemd-coredump.
 esp_err_t esp_core_dump_image_check(void) { return ESP_ERR_NOT_FOUND; }
@@ -134,6 +145,13 @@ esp_err_t esp_core_dump_image_get(size_t*, size_t*) { return ESP_ERR_NOT_FOUND; 
 esp_err_t esp_core_dump_image_erase(void) { return ESP_OK; }
 esp_err_t esp_core_dump_get_summary(esp_core_dump_summary_t*) { return ESP_ERR_NOT_FOUND; }
 esp_err_t esp_core_dump_get_panic_reason(char*, size_t) { return ESP_ERR_NOT_FOUND; }
+}
+
+const char* silent_task() {
+    std::lock_guard<std::mutex> l(s_wdt_m);
+    for (const auto& [task, heard] : s_wdt)
+        if (esp_timer_get_time() - heard > 180 * 1000000LL) return pcTaskGetName(task);
+    return nullptr;
 }
 
 void linux_memory(JsonObject d) {

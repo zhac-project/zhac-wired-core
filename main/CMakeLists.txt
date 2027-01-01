@@ -29,7 +29,6 @@ idf_component_register(
         "net_addr.cpp"
         "ota_update.cpp"
         "ota_sig.cpp"
-        "supervisor.cpp"
         "hub_random.cpp"
         "status_led.cpp"
         "pair_button.cpp"

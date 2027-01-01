@@ -24,6 +24,7 @@
 
 extern "C" void app_main(void);
 [[noreturn]] void hub_shutdown(int code);   // board_linux.cpp: the pending writes, then the end
+const char* silent_task();                  // board_linux.cpp: one that hangs, or null
 [[noreturn]] static void fail(const char* what) {
     fprintf(stderr, "zhacd: %s: %s\n", what, strerror(errno));
     exit(1);
@@ -81,7 +82,12 @@ int main(int argc, char** argv) {
     sigaddset(&stop, SIGINT);
     pthread_sigmask(SIG_BLOCK, &stop, nullptr);   // before the first thread: only sigwait below sees them
     xTaskCreate([](void*) { app_main(); vTaskDelete(nullptr); }, "main", CONFIG_ESP_MAIN_TASK_STACK_SIZE, nullptr, 1, nullptr);
-    int sig;
-    sigwait(&stop, &sig);
+    const timespec look{10, 0};
+    while (sigtimedwait(&stop, nullptr, &look) < 0) {
+        if (const char* task = silent_task()) {   // no clean end: that may wait for the one that hangs
+            fprintf(stderr, "zhacd: %s has not answered for three minutes: ending, to be started again\n", task);
+            _exit(75);
+        }
+    }
     hub_shutdown(0);
 }
