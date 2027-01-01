@@ -147,6 +147,13 @@ inline size_t cluster_command(uint8_t* buf, size_t cap, uint8_t tsn,
     return p + payload_len;
 }
 
+// The sequence number of a frame the device library encoded, whose number stands at `tsn_at`: `next`, for the library
+// writes the placeholder 0. A frame to a device's client side with a number of its own is a reply to the command that
+// carried it (a keypad's Arm is answered with armRsp) and keeps it.
+inline uint8_t library_tsn(const uint8_t* f, size_t tsn_at, uint8_t next) {
+    return (f[0] & 0x08) && f[tsn_at] ? f[tsn_at] : next;
+}
+
 // An incoming frame's ZCL header (§2.4.1). Radio input: every ingress helper
 // goes through this rather than indexing the frame itself, because the TSN and
 // command id move by two bytes when the manufacturer-specific bit is set and a
