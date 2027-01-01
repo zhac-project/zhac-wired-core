@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const ports = 24000 + Math.floor(Math.random() * 800);
 const exe = resolve(process.argv[2] ?? 'build/zhacd.elf'), count = Number(process.argv[3] ?? 1500), seed = Number(process.argv[4] ?? Date.now() % 1e6);
 const here = dirname(fileURLToPath(import.meta.url)), root = mkdtempSync(join(tmpdir(), 'zhacd-frames-'));
 const TUYA = [0xEF00], LUMI = [0, 0xFCC0, 0xFCC0, 2, 6, 0x0C, 0x12, 0x101, 0x201];   // what each mostly speaks on
@@ -52,7 +53,7 @@ function frames(a, own_clusters) {   // mulberry32
 
 let shown = 0;
 async function one(k) {
-  const dir = join(root, `${k}`), port = 20000 + Math.floor(Math.random() * 12000) + k, log = openSync(`${dir}.log`, 'a', 0o600), last = [];   // the log holds the token: never printed
+  const dir = join(root, `${k}`), port = ports + k, log = openSync(`${dir}.log`, 'a', 0o600), last = [];   // the log holds the token: never printed
   const stick = spawn('python3', ['-I', join(here, 'fake_stick.py'), `${dir}.stick`, `--is=${DEVICES[k][0]}`], { stdio: ['pipe', 'ignore', 'inherit'] });
   await sleep(700);
   const hub = spawn(exe, [dir], { env: { ...process.env, ZHAC_HTTP_PORT: String(port), ZHAC_RADIO: `${dir}.stick` }, stdio: ['ignore', log, log] });

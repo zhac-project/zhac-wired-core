@@ -49,7 +49,7 @@ const call = async (method, path, body, raw) => {
 const start = async () => {
   starts++;
   over = undefined;
-  port = 20000 + Math.floor(Math.random() * 12000);
+  port = 29000 + Math.floor(Math.random() * 800);
   const log = openSync(join(root, 'log'), 'a', 0o600);   // holds the token: never printed
   hub = spawn(exe, [join(root, 'data')], { env: { ...process.env, ZHAC_HTTP_PORT: String(port), ZHAC_RADIO: join(root, 'stick') }, stdio: ['ignore', log, log] });
   hub.once('exit', (code, sig) => { over = code ?? sig; });

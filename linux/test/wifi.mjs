@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 
 const exe = resolve(process.argv[2] ?? 'build/zhacd.elf');
 const dir = mkdtempSync(join(tmpdir(), 'zhacd-wifi-')), nm = join(dir, 'nm.json');
-const port = 20000 + Math.floor(Math.random() * 12000), base = `http://127.0.0.1:${port}`;
+const port = 25000 + Math.floor(Math.random() * 800), base = `http://127.0.0.1:${port}`;
 let hub, token, failed = 0;
 const check = (what, ok, more = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : ' ' + JSON.stringify(more)}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

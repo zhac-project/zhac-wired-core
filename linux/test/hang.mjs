@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const exe = resolve(process.argv[2] ?? 'build/zhacd.elf'), root = mkdtempSync(join(tmpdir(), 'zhacd-hang-')), lib = join(root, 'hang.so');
-const base = 20000 + Math.floor(Math.random() * 12000);
+const base = 28000 + Math.floor(Math.random() * 800);
 let failed = 0;
 const check = (what, ok, more = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : ' ' + more}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
