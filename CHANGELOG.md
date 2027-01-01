@@ -27,6 +27,9 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **A newly paired device could keep a generic description until its page was opened or the hub restarted.** It happened when
+  the device's model arrived while one of its messages was being read: the presses of a button, for example, reached no rule
+  and no MQTT topic. In the same case a plug's meter was not polled until a restart.
 - **A full backup that waits for the restart and cannot be read no longer restarts the hub for ever.** The hub says so in the log,
   drops the copy and goes on with what it had.
 - **The download of a full backup ends after two and a half minutes** when the connection is too slow for it. It used to hold the web
