@@ -34,6 +34,7 @@
 #include "simple_rules.h"
 #include "sys_state.h"
 #include "task_stacks.h"
+#include "ws_server.h"
 #include "zhac_task.h"
 
 namespace {
@@ -45,7 +46,6 @@ constexpr char TAG[] = "hub_link";
 constexpr char kNs[] = "zhac_hubs", kKey[] = "group";
 constexpr char kService[] = "_zhac-hub", kProto[] = "_tcp";
 constexpr uint32_t kSearchMs = 2000;   // hubs answer mDNS within a second
-constexpr uint16_t kPort = 80;         // of this hub's page
 
 EXT_RAM_BSS_ATTR hublink::Core s_core;   // ~8 KB
 SemaphoreHandle_t s_mu = nullptr;        // the core
@@ -143,7 +143,7 @@ void advertise() {
         char name[20];
         snprintf(name, sizeof name, "zhac-%s", id);
         mdns_txt_item_t txt[] = {{"id", id}, {"grp", tag}};
-        const esp_err_t e = mdns_service_add(name, kService, kProto, kPort, txt, std::size(txt));
+        const esp_err_t e = mdns_service_add(name, kService, kProto, ws_server_port(), txt, std::size(txt));
         if (e != ESP_OK) ESP_LOGW(TAG, "not shown in mDNS (%s): the other hubs need this one's address typed in", esp_err_to_name(e));
     }
     memcpy(have, want, sizeof have);
@@ -173,7 +173,7 @@ void search_poll() {
         hublink::Id from;
         if (strcmp(txt_value(r, "grp"), tag) || !hublink::parse_id(txt_value(r, "id"), &from)) continue;
         for (const mdns_ip_addr_t* a = r->addr; a && n < std::size(f); a = a->next)
-            if (a->addr.type == ESP_IPADDR_TYPE_V4) f[n++] = {from, {a->addr.u_addr.ip4.addr, r->port ? r->port : kPort}};
+            if (a->addr.type == ESP_IPADDR_TYPE_V4) f[n++] = {from, {a->addr.u_addr.ip4.addr, r->port ? r->port : uint16_t{80}}};
     }
     mdns_query_results_free(res);
     Lock l;
@@ -328,7 +328,7 @@ void hub_link_init() {
         if (nvs_get_blob(h, kKey, &s_stored, &n) != ESP_OK || (n != sizeof s_stored && n != hublink::kStoredShort)) s_stored = {};
         nvs_close(h);
     }
-    s_core.begin({[](void* p, size_t n) { esp_fill_random(p, n); }, raise, log}, s_stored, kPort);
+    s_core.begin({[](void* p, size_t n) { esp_fill_random(p, n); }, raise, log}, s_stored, ws_server_port());
     simple_rules_set_hub_hooks(rule_check, rule_run);
 }
 

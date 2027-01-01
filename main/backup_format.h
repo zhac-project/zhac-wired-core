@@ -198,6 +198,10 @@ inline bool newer_fw(const char* backup_fw, const char* hub_fw) {
     return tag(backup_fw) && tag(hub_fw) && strncmp(backup_fw + 1, hub_fw + 1, 10) > 0;
 }
 
+// A board keeps the Zigbee network in its own storage, the Linux hub in the USB stick: neither can run the other's, and
+// every device would be on the list and none would answer.
+inline bool same_kind(const char* a, const char* b) { return (strcmp(a, "linux") == 0) == (strcmp(b, "linux") == 0); }
+
 // Whether this hub's partition can take the file's: the same size, or an NVS one larger here (NVS reads the erased
 // rest as free pages). Hubs installed before 2026-10-25 have a 16 KB zb_storage, later ones 128 KB (wired 2d23a0e).
 // SPIFFS (scripts) keeps its geometry in its size: the same only (review P5 I2).

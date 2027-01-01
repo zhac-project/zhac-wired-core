@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "mdns.h"
 #include "sdkconfig.h"
+#include "ws_server.h"
 
 #include <cstdio>
 #include <cstring>
@@ -51,7 +52,7 @@ void net_discovery_start(const char* hostname) {
         {"zhac", "1"},
         {"path", "/"},
     };
-    err = mdns_service_add(nullptr, "_http", "_tcp", 80,
+    err = mdns_service_add(nullptr, "_http", "_tcp", ws_server_port(),
                            txt, sizeof(txt) / sizeof(txt[0]));
     if (err != ESP_OK) {
         // Name resolution still works without the service record; only
@@ -60,7 +61,7 @@ void net_discovery_start(const char* hostname) {
                  esp_err_to_name(err));
     }
 
-    ESP_LOGI(TAG, "advertising http://%s.local/", s_hostname);
+    ESP_LOGI(TAG, "advertising http://%s.local:%u/", s_hostname, ws_server_port());
 
     // Two units on one LAN both defaulting to "zhac" is a real collision.
     // mDNS conflict resolution will rename one of them, so the name printed

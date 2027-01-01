@@ -13,6 +13,12 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **The hub runs on Linux**, as a third "board" beside the ESP32-P4 and the ESP32-S31: the same code, page, rules and API, with a
+  USB Zigbee stick as its radio (TI chips with Z-Stack 3: CC2652P, CC2652R, CC1352P, CC2538). As a Docker image or a Debian
+  package, for PCs and 64-bit ARM boards; about 20 MB of memory. Not there yet on Linux: updates from the page, GPIO, sound and
+  LED, updates of device firmware, install codes, another channel or key for a running network, taking over a network from
+  Zigbee2MQTT or ZHA. Tried with a CC2538 on a PC; no device was paired with it yet, and no ARM board was tried. See
+  [linux/README.md](linux/README.md).
 - **Neighbour hubs: a hub whose page is on another port than 80.** The hubs find it by themselves (the mDNS record and the
   hub's own greeting say the port), and an address may be typed in as `192.168.1.20:8080`. `GET /api/hubs` shows the port
   behind the address when it is not 80. A board stays on port 80. Such a hub and a hub with an older version cannot exchange
@@ -24,6 +30,10 @@ contents become the release-tag annotation at `just release`.
 - **A newly paired device could keep a generic description until its page was opened or the hub restarted.** It happened when
   the device's model arrived while one of its messages was being read: the presses of a button, for example, reached no rule
   and no MQTT topic. In the same case a plug's meter was not polled until a restart.
+- **A full backup that waits for the restart and cannot be read no longer restarts the hub for ever.** The hub says so in the log,
+  drops the copy and goes on with what it had.
+- **The download of a full backup ends after two and a half minutes** when the connection is too slow for it. It used to hold the web
+  server until the hub restarted itself.
 - **Some metering plugs were never asked for their values.** Power, current and energy of TS011F plugs that do not report them by
   themselves, such as the Nous A1Z, are now read every minute. The hub knew these plugs by their firmware version when it showed
   them, but not when it chose which plugs to ask.

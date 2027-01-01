@@ -38,6 +38,12 @@
 #include "ota_feed.h"   // R10: ota_feed_extra_sources
 #include "sun.h"
 #include "ws_server.h"
+#ifdef CONFIG_ZHAC_WIFI_HOSTED
+#include "wifi_hosted.h"
+#endif
+#ifdef CONFIG_IDF_TARGET_LINUX
+#include "storage.h"
+#endif
 #include "zap_clock.h"
 #include "zigbee_pool.h"
 #include "http_out.h"
@@ -113,14 +119,21 @@ static void fill_auth(JsonObject doc) {
     doc["pair_button"] = pair_button_present();   // the setup card may offer "press the button on the hub"
 }
 
+// The Linux hub has no image slots: nothing to update from the page.
+#ifdef CONFIG_IDF_TARGET_LINUX
+static constexpr bool kSlots = false;
+#else
+static constexpr bool kSlots = true;
+#endif
+
 void api_status_fill(JsonObject doc) {
     doc["sku"]      = "wired";
     doc["api_version"] = ZHAC_API_VERSION;   // signed-in callers only: the public reply names no version (HS-08)
-    doc["ota"]      = true;       // ota.update: the web UI shows its update field
+    doc["ota"]      = kSlots;       // ota.update: the web UI shows its update field
     doc["restart"]  = true;       // system.restart: the web UI shows the Restart hub button
     doc["identify"] = hub_identify_available();   // hub.identify: the web UI shows its Identify button
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
-    doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
+    if (wifi_hosted_there()) doc["wifi_hosted"] = true;    // wifi.*: the web UI shows the WiFi card beside Ethernet
 #endif
     doc["ota_state"] = ota_update_state();   // "pending" while a new image is on trial
     if (const char* why = ota_update_rollback_reason()) doc["ota_rollback_reason"] = why;
@@ -220,6 +233,9 @@ void api_status_fill(JsonObject doc) {
     fill_auth(doc);
     if (auth_token_old()) doc["token_old"] = true;   // made by a version whose random numbers could be guessed; signed-in callers only
     if (sys_storage_error()) doc["storage_error"] = true;   // NVS unusable at boot; nothing erased; Settings offers the reset
+#ifdef CONFIG_IDF_TARGET_LINUX
+    if (const char* e = storage_save_error()) doc["save_error"] = e;   // disk full or worn out: changes are only in memory
+#endif
     if (const char* f = sys_start_failure()) doc["start_failure"] = f;   // R13: rules, alarm or timers did not start
     // Schedules (cron rules, Lua on_cron) wait until SNTP has set the clock;
     // the web UI's Rules page says so while this is false.
@@ -245,8 +261,8 @@ void api_status_fill(JsonObject doc) {
     doc["remote_available"] = remote;
     doc["full_backup"] = true;   // Settings › Backup offers POST /api/backup/full|restore (research 2026-11-18 C1)
     doc["device_history"] = true;   // a device page may ask for the last 24 hours (device.history)
-    doc["device_ota"] = true;    // a device page offers POST /api/device/ota (research 2026-11-18 C2)
-    doc["ota_extra_feeds"] = ota_feed_extra_sources();   // R10: IKEA's and LEDVANCE's update lists are on (settings.set)
+    doc["device_ota"] = kSlots;    // a device page offers POST /api/device/ota (research 2026-11-18 C2)
+    if (kSlots) doc["ota_extra_feeds"] = ota_feed_extra_sources();   // R10: IKEA's and LEDVANCE's update lists are on (settings.set)
 #ifdef CONFIG_ZHAC_REMOTE_CLIENT_ENABLE
     // The hub page shows its "Allow script changes from the cloud" switch only when this is present.
     doc["remote_scripts"] = sys_remote_scripts();

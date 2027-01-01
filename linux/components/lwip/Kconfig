@@ -1,0 +1,20 @@
+menu "Sockets (Linux)"
+    config LWIP_MAX_SOCKETS
+        int "Sockets the web server may plan with"
+        default 64
+    config LWIP_IPV4
+        bool
+        default y
+    config LWIP_IPV6
+        bool
+        default y
+    config LWIP_NETIF_LOOPBACK
+        bool
+        default y
+    config LWIP_SO_REUSE
+        bool
+        default y
+    config LWIP_UDP_RECVMBOX_SIZE
+        int
+        default 6
+endmenu

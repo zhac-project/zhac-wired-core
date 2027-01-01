@@ -29,6 +29,9 @@ constexpr bool     may_restart(uint32_t count) { return count < kMaxRestarts; }
 constexpr bool     run_over(int64_t uptime_us, int64_t longest_silence_us) {
     return uptime_us >= kSettledUs && longest_silence_us <= kHealthyUs;
 }
+// Between two rounds of the supervisor, which are 5 s apart. So long a gap means that the hub as a whole stood still (on
+// Linux: a paused container), and nobody could answer. A board never sees one: its watchdog ends it after 10 s.
+constexpr bool     paused(int64_t last_round_us, int64_t now_us) { return now_us - last_round_us > 30 * 1000000LL; }
 // `seen_us`: when the component last showed it runs (esp_timer); 0 = not running, nothing to watch.
 constexpr bool     stalled(int64_t seen_us, int64_t now_us) { return seen_us && now_us - seen_us > kStallUs; }
 

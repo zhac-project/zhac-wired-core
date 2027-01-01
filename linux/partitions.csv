@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The hub's storage file (<data dir>/storage.bin): the data parts of ../partitions.csv, without the image slots.
+nvs,        data, nvs, 0xD000,  64K
+zb_storage, data, nvs, ,        128K
+zhac_data,  data, nvs, ,        1M

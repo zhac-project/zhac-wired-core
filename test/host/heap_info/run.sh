@@ -13,7 +13,7 @@ R=$(cd "$H/../../.." && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/wired-host-heap-info.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 export PATH=/usr/bin:$PATH   # the ESP32-ULP `as` on PATH poisons g++
-sed -n '/^static void log_heap_info(/,/^}/p' "$R/main/main.cpp" > "$W/slice.inc"
+sed -n '/^static void log_heap_info() {$/,/^}/p' "$R/main/main.cpp" > "$W/slice.inc"
 test "$(wc -l < "$W/slice.inc")" -gt 5   # the slice found the whole function
 g++ -std=c++17 -g -fsanitize=address,undefined -Wall -Wextra -Werror -I"$W" "$H/harness.cpp" -o "$W/harness"
 set +e

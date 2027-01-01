@@ -1,0 +1,5 @@
+dependencies:
+  idf:
+    version: '>=6.0.0'
+  espressif/mqtt: "==1.1.0"   # as main/idf_component.yml
+  espressif/mdns: "==1.15.1"   # as main/idf_component.yml

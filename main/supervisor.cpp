@@ -59,10 +59,18 @@ void task_supervisor(void*) {
     s_httpd_seen_us.store(esp_timer_get_time());
     uint32_t rounds = 0;
     int64_t  pump_seen = 0;   // when the event pump's round count last moved; 0 while it has not run
+    int64_t  last = esp_timer_get_time();
     for (uint32_t tick = 0;; tick++) {
         vTaskDelay(pdMS_TO_TICKS(kTickMs));
         esp_task_wdt_reset();
         const int64_t now = esp_timer_get_time();
+        const bool paused = rule::paused(last, now);
+        last = now;
+        if (paused) {   // what was heard before it says nothing: from now on again
+            s_httpd_seen_us.store(now);
+            if (pump_seen) pump_seen = now;
+            continue;
+        }
         if (s_hd && tick % kProbeEvery == 0) {
             httpd_queue_work(s_hd, [](void*) { s_httpd_seen_us.store(esp_timer_get_time()); }, nullptr);
         }

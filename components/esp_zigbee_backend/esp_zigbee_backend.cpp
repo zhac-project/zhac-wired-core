@@ -70,12 +70,14 @@
 #include "ezbee/error.h"
 #include "ezbee/af.h"
 #include "zigbee_mgr.h"
+#include "ezbee/platform/radio.h"
+#if !CONFIG_IDF_TARGET_LINUX   // there the radio is a USB stick (linux/components/espressif__esp-zigbee-lib)
 #include "ezbee/zcl/cluster/basic_desc.h"
 #include "ezbee/zcl/cluster/groups.h"
 #include "ezbee/zcl/cluster/groups_desc.h"
 #include "ezbee/zcl/cluster/ota_upgrade_desc.h"
-#include "ezbee/platform/radio.h"
 #include "driver/gpio.h"   // the RCP reset line
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "zhac_task.h"
@@ -200,6 +202,7 @@ static void pool_set_nwk(uint64_t ieee, uint16_t nwk) {
 // Part B) -- this is the esp-zigbee "rank 1" path from that document.
 static constexpr uint16_t kDefaultGroups[] = {101, 102, 103, 104, 105, 106, 107, 108};
 
+#if !CONFIG_IDF_TARGET_LINUX
 // coord-endpoints begin (cut out by test/host/coord_endpoints)
 static bool s_ep11_registered = false;
 bool esp_zb_endpoint11_registered() { return s_ep11_registered; }
@@ -287,6 +290,11 @@ static void register_coordinator_endpoint() {
              s_ep110_registered ? "registered" : "not registered");
 }
 // coord-endpoints end
+#else
+bool esp_zb_endpoint11_registered() { return true; }   // the stick does not start without all three
+bool esp_zb_endpoint110_registered() { return true; }
+static void register_coordinator_endpoint() {}
+#endif
 
 // The stack's own Groups server calls this to add an endpoint to a group (it
 // is what an incoming Add Group ends in): exported by libesp-zigbee-core but
@@ -1135,6 +1143,9 @@ static void network_reset_if_marked() {
     esp_zb_net_change_forget();
     e = nvs_flash_erase_partition(CONFIG_ZHAC_ZB_STORAGE_PARTITION);
     if (e == ESP_OK && nvs_erase_key(h, kPinKey) == ESP_OK) nvs_commit(h);   // new network, radio's address
+#if CONFIG_IDF_TARGET_LINUX
+    if (e == ESP_OK) esp_zigbee_stick_may_erase();   // the network itself is on the stick
+#endif
     nvs_close(h);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "Zigbee network reset: erasing '%s' failed (%s) -- the old network stays; "
@@ -1755,7 +1766,9 @@ static bool zb_init() {
     cfg.device_config.zczr_config.max_children = CONFIG_ZHAC_ZB_MAX_CHILDREN;
     cfg.platform_config.storage_partition_name = CONFIG_ZHAC_ZB_STORAGE_PARTITION;
 
-#if CONFIG_ZB_RADIO_NATIVE
+#if CONFIG_IDF_TARGET_LINUX
+    // the stick on the port ZHAC_RADIO names
+#elif CONFIG_ZB_RADIO_NATIVE
     cfg.platform_config.radio_config.radio_mode = ESP_ZIGBEE_RADIO_MODE_NATIVE;
     ESP_LOGI(TAG, "radio: native 802.15.4");
 #else
@@ -1799,8 +1812,13 @@ static bool zb_init() {
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_zigbee_init failed: %s", esp_err_to_name(err));
         s_last_error = "radio_init_failed";
+        bool again = true;
+#if CONFIG_IDF_TARGET_LINUX
+        s_last_error = esp_zigbee_stick_error();
+        again = err != ESP_ERR_INVALID_STATE;   // no stick, or not this hub's network: a person has to decide
+#endif
         s_guard.disarm();   // a failure, not a crash
-        schedule_radio_retry();
+        if (again) schedule_radio_retry();
         import_abandon();
         return false;
     }

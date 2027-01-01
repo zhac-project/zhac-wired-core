@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "slice.inc"   // kAp*, ap_step, cut from components/wifi_hosted/wifi_hosted.cpp
+#include "ap_policy.h"
 
 static int g_fail = 0;
 static void expect(const char* what, int got, int want) {

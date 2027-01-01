@@ -1,0 +1,8 @@
+# Settings of the ZHAC hub, read when it starts: sudo systemctl restart zhac
+
+# The Zigbee stick's serial port. auto: the port whose name says it is a Zigbee stick, else the only one there is.
+# With several sticks, or one that does not say what it is: /dev/serial/by-id/usb-...
+ZHAC_RADIO=auto
+
+# The port of the web page
+#ZHAC_HTTP_PORT=80

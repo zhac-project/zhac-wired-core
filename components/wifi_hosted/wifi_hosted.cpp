@@ -39,6 +39,7 @@
 // calls are one-line wrappers around those and WIFI_REMOTE_EVENT is
 // WIFI_EVENT. On the S31 the plain calls would drive its own radio, which
 // stays off (it shares the antenna with Zigbee).
+#include "ap_policy.h"
 #include "wifi_hosted.h"
 
 #include "esp_event.h"
@@ -75,23 +76,6 @@ static constexpr uint32_t kRetryMs = 5000;
 static constexpr EventBits_t kRetryBit   = BIT0;
 static constexpr EventBits_t kRestartBit = BIT1;   // the co-processor booted
 
-// ap-policy begin -- cut out by test/host/ap_policy/run.sh
-static constexpr uint32_t kApAfterMs      = 30 * 1000;        // fresh hub: no network this long -> AP
-static constexpr uint32_t kApAfterSetUpMs = 15 * 60 * 1000;   // set-up hub: only after this long
-static constexpr uint32_t kApGraceMs      = 120 * 1000;       // network held this long -> AP off
-static constexpr uint32_t kApMaxMs        = 30 * 60 * 1000;   // AP off after this, used or not
-
-// +1 open the AP, -1 close it, 0 leave it. down_ms / up_ms: how long the hub
-// has been without / with a network (0 while the other holds); open_ms: how
-// long the AP has been up. settled: a network has held kApGraceMs this boot,
-// after which a lost network (an outage, a jammed Wi-Fi) opens nothing until
-// the next boot.
-static int ap_step(bool ap_up, bool disabled, bool set_up, bool settled, uint32_t down_ms, uint32_t up_ms,
-                   uint32_t open_ms) {
-    if (!ap_up) return !disabled && !settled && down_ms >= (set_up ? kApAfterSetUpMs : kApAfterMs) ? 1 : 0;
-    return disabled || up_ms >= kApGraceMs || open_ms >= kApMaxMs ? -1 : 0;
-}
-// ap-policy end
 static_assert(kApAfterSetUpMs > kZapSetupWindowS * 1000u,
               "a set-up hub's AP must not open inside the password set-up window");
 

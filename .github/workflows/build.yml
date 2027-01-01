@@ -144,6 +144,79 @@ jobs:
           path: zhac-wired-core
           command: apt-get update -qq && apt-get install -y -qq libssl-dev python3-cryptography > /dev/null && sh tools/host_tests.sh
 
+  # The hub as a Linux program (linux/README.md): built for a PC and for ARM boards, packed, and the PC one put through
+  # its tests: a hub without a radio, with a made-up stick, with a made-up Wi-Fi, a backup, power cuts.
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      CPUS: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: zhac-wired-core
+          fetch-depth: 0
+      - name: Pinned sibling revisions
+        id: pins
+        working-directory: zhac-wired-core
+        run: |
+          for r in zhac-components embedded-zhc www-spa zhac-docs; do
+            echo "${r//-/_}=$(jq -er ".siblings[\"$r\"]" release-manifest.json)" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/zhac-components
+          ref: ${{ steps.pins.outputs.zhac_components }}
+          path: zhac-components
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/embedded-zhc
+          ref: ${{ steps.pins.outputs.embedded_zhc }}
+          path: embedded-zhc
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/www-spa
+          ref: ${{ steps.pins.outputs.www_spa }}
+          path: www-spa
+      - uses: actions/checkout@v4
+        with:
+          repository: zhac-project/zhac-docs
+          ref: ${{ steps.pins.outputs.zhac_docs }}
+          path: zhac-docs
+      # The tests need a WebSocket of Node's own: 22 or newer.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the web UI (embedded in the program)
+        run: cd www-spa && npm ci && npm run build && test -s dist/index.html
+
+      - name: Tasks and the stick's protocol
+        working-directory: zhac-wired-core/linux
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28   # ThreadSanitizer, as above
+          root=$(cd ../.. && pwd)
+          for t in freertos espressif__esp-zigbee-lib; do
+            docker run --rm -v "$root:$root:ro" -w "$PWD" --entrypoint bash espressif/idf:v6.0 -c "IDF_PATH=/opt/esp/idf components/$t/test/run.sh"
+          done
+
+      - name: Build for a PC
+        working-directory: zhac-wired-core/linux
+        run: ./docker.sh amd64 && ./package.sh amd64
+      - name: Tests
+        working-directory: zhac-wired-core/linux/test
+        run: |
+          failed=
+          python3 -c 'import cryptography' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-cryptography; } > /dev/null
+          for t in smoke clock radio mqtt frames wifi hubs backup powercut readonly hang; do
+            echo "::group::$t"
+            node $t.mjs ../build.docker/image/zhacd || failed="$failed $t"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed" >&2; exit 1; fi
+
+      - name: Build for ARM
+        working-directory: zhac-wired-core/linux
+        run: ./docker.sh arm64 && ./package.sh arm64
+
   # libFuzzer on the hub's input parsers (test/fuzz/README.md): every target of test/fuzz/targets for 45 s, from its
   # committed seeds. No matrix: the targets are host code, the board does not matter. Same pinned zhac-components
   # as the build job (the targets need no other sibling).

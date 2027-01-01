@@ -37,6 +37,9 @@
 #include "log_cloud.h"
 #include "nvs.h"
 #include "ota_update.h"
+#ifdef CONFIG_IDF_TARGET_LINUX
+#include "storage.h"
+#endif
 #include "zap_store.h"
 #include "zb_import_core.h"
 #include "zb_import_stage.h"
@@ -82,11 +85,15 @@ esp_err_t reply(httpd_req_t* req, const char* status, const char* body) {
 
 // True once it answered 409 (zbimport::refusal): the firmware is on trial or rolling back (a restart may boot the
 // previous image, which leaves the mark and the stage for a later update), an import is staged already, or the Zigbee
-// stack holds no network (as the export refuses).
+// stack holds no network (as the export refuses). On Linux also a card that became read-only: the restart would forget
+// the import.
 bool refused_now(httpd_req_t* req) {
     const char* why = zbimport::refusal(ota_update_state(), s_restarting, esp_zigbee_backend_network_up());
+#ifdef CONFIG_IDF_TARGET_LINUX
+    if (!storage_save()) why = "the data folder cannot be written";
+#endif
     if (!why) return false;
-    char b[48];
+    char b[64];
     snprintf(b, sizeof b, "{\"error\":\"%s\"}", why);
     reply(req, "409 Conflict", b);
     return true;

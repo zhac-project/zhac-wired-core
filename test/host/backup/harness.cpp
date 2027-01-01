@@ -332,16 +332,28 @@ static void test_sha() {
 // ── core ────────────────────────────────────────────────────────────────────
 // NOR flash: erase sets 4096-byte sectors to 0xFF, a write can only clear bits. fail_after = the erases and writes
 // that still succeed (a power cut after them); on_read runs before each read (a store writing meanwhile).
+static int g_left = -1;   // what all of them together still do before the power goes; -1: it stays
 struct Fake : Flash {
-    std::vector<uint8_t> m;
+    std::vector<uint8_t> m, disk;   // disk: as a file has it after a power cut, what sync() saw last
     int fail_after = -1, ops = 0, erases = 0, writes = 0, reads = 0;
+    size_t readable = SIZE_MAX;    // reads that go past it fail: a bad block, a file that lost its end
     std::vector<std::pair<uint32_t, size_t>> wlog;
     std::function<void(Fake&)> on_read;
     Fake(size_t n, uint8_t fill) : m(n, fill) {}
     uint32_t size() const override { return (uint32_t)m.size(); }
-    bool cut() { return fail_after >= 0 && ops++ >= fail_after; }
+    bool cut() {
+        if (g_left == 0) return true;
+        if (g_left > 0) g_left--;
+        return fail_after >= 0 && ops++ >= fail_after;
+    }
+    bool sync() override {   // no step on flash: fail_after does not count it
+        if (g_left == 0) return false;
+        if (g_left > 0) g_left--;
+        disk = m;
+        return true;
+    }
     bool read(uint32_t off, void* d, size_t n) override {
-        if (off + n > m.size()) return false;
+        if (off + n > m.size() || off + n > readable) return false;
         reads++;
         if (on_read) on_read(*this);
         memcpy(d, m.data() + off, n);
@@ -432,7 +444,7 @@ static Err stage(const std::vector<uint8_t>& file, Fake& slot, const Hub& target
                  uint32_t fc = 777) {
     Header h{};
     const char* why = nullptr;
-    Err e = check(file.data(), &h, target.list, 4, "v2026111903", &why);
+    Err e = check(file.data(), &h, target.list, 4, "esp32p4", "v2026111903", &why);
     if (e != Err::None) return e;
     if (file.size() != kHeaderLen + total(h) + kTagLen) return Err::Length;
     uint8_t key[32];
@@ -606,10 +618,12 @@ static void test_refusals() {
     Header h{};
     parse(file.data(), &h);
     const char* why = nullptr;
-    CHECK(check(file.data(), &h, dst.list, 4, "v2026111001", &why) == Err::Newer, "newer firmware's backup: refused");
+    CHECK(check(file.data(), &h, dst.list, 4, "esp32p4", "v2026111001", &why) == Err::Newer, "newer firmware's backup: refused");
+    CHECK(check(file.data(), &h, dst.list, 4, "linux", "v2026111903", &why) == Err::Kind && same_kind("linux", "linux") &&
+          same_kind("esp32s31", "esp32p4") && !same_kind("linux", "esp32p4"), "a board's backup on the Linux hub: refused");
     std::vector<uint8_t> junk = file;
     junk[0] = 'X';
-    CHECK(check(junk.data(), &h, dst.list, 4, "v2026111903", &why) == Err::Format, "not a backup: refused");
+    CHECK(check(junk.data(), &h, dst.list, 4, "esp32p4", "v2026111903", &why) == Err::Format, "not a backup: refused");
 
     std::vector<uint8_t> bad = file;
     bad[kHeaderLen + 0x5000] ^= 1;
@@ -684,6 +698,54 @@ static void test_power_cuts() {
         snprintf(m, sizeof m, "cut during apply (%d ops per partition): next boot applies it all", k);
         CHECK(first == Applied::Flash && second == Applied::Done && same(src, dst), m);
     }
+}
+
+// The Linux hub keeps all of it in files: after a power cut a file has what was synced, and maybe what came later.
+static void test_files() {
+    printf("files instead of flash\n");
+    Hub src(1);
+    const Hub orig(9);
+    const std::vector<uint8_t> file = make_file(src);
+    std::vector<uint8_t> tmp(kPiece);
+    Stage st{};
+    int bad = 0, k = 0;
+    for (bool whole = false; !whole; k++) {   // the upload: the header is on the disk, the data only if synced
+        Hub dst(9);
+        Fake slot(0x50000, 0x00);
+        slot.disk = slot.m;
+        g_left = k;
+        whole = stage(file, slot, dst, kPw, 4096) == Err::None;
+        g_left = -1;
+        std::copy(slot.disk.begin() + kSector, slot.disk.end(), slot.m.begin() + kSector);
+        const Applied a = apply(slot, Hub::find, &dst, tmp.data(), &st);
+        bad += !(a == Applied::Done ? same(src, dst) : a == Applied::Nothing && !whole && same(orig, dst));
+        if (whole) CHECK(parse(slot.disk.data(), &st), "an upload that was accepted is on the disk");
+    }
+    CHECK(bad == 0 && k > 50, "the upload cut anywhere: the old storage or all of the new one");
+    for (const bool slot_first : {true, false}) {   // the start: which of the files kept its last writes
+        bad = k = 0;
+        for (bool whole = false; !whole; k++) {
+            Hub dst(9);
+            Fake slot(0x50000, 0x00);
+            stage(file, slot, dst, kPw, 4096);
+            for (Fake& p : dst.p) p.disk = p.m;
+            g_left = k;
+            whole = apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::Done && g_left > 0;
+            g_left = -1;
+            if (slot_first) for (Fake& p : dst.p) p.m = p.disk;
+            else slot.m = slot.disk;
+            const Applied a = apply(slot, Hub::find, &dst, tmp.data(), &st);
+            bad += !((a == Applied::Done || a == Applied::AlreadyDone) && same(src, dst));
+            if (whole) CHECK(a == Applied::AlreadyDone, "done once, never again over newer changes");
+        }
+        CHECK(bad == 0 && k > 50, slot_first ? "the start cut anywhere, the copy's file ahead" : "the start cut anywhere, the storage ahead");
+    }
+    Hub dst(9);
+    Fake slot(0x50000, 0x00);
+    stage(file, slot, dst, kPw, 4096);
+    slot.readable = 0x8000;
+    CHECK(apply(slot, Hub::find, &dst, tmp.data(), &st) == Applied::BadSha && same(orig, dst) && !parse(slot.m.data(), &st),
+          "a copy that cannot be read: given up, not tried for ever");
 }
 
 static void test_boot_checks() {
@@ -853,6 +915,7 @@ int main(int argc, char** argv) {
     test_old_layout_scripts();
     test_refusals();
     test_power_cuts();
+    test_files();
     test_boot_checks();
     test_stage_bounds();
     test_write_errors();

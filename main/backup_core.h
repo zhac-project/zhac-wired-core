@@ -22,6 +22,7 @@ struct Flash {
     virtual bool read(uint32_t off, void* dst, size_t n) = 0;
     virtual bool write(uint32_t off, const void* src, size_t n) = 0;
     virtual bool erase(uint32_t off, size_t n) = 0;   // on sector boundaries
+    virtual bool sync() { return true; }              // all of it survives a power cut now; flash always does
 };
 
 struct Sink {
@@ -33,7 +34,7 @@ constexpr size_t   kPiece = 4096;     // data moved per step; the io buffers hol
 constexpr uint32_t kBlock = 0x10000;  // the stager erases ahead in 64 KB blocks (faster than sectors)
 constexpr int      kSnapshotTries = 5;
 
-enum class Err { None, Format, Parts, Newer, Password, Busy, Kdf, Crypto, Sink, Flash, Length, Damaged, Space };
+enum class Err { None, Format, Kind, Parts, Newer, Password, Busy, Kdf, Crypto, Sink, Flash, Length, Damaged, Space };
 
 // Copy every partition into its buffer as they all were at one instant: read them all, then read them all again
 // comparing. A store that writes in between shows as a difference and the copy starts over. Equal passes mean nothing
@@ -84,9 +85,11 @@ inline Err write_file(Header h, const char* pw, size_t pw_len, Flash* const* par
 }
 
 // Restore, before anything is written: the header against this hub (`why` names a partition that differs).
-inline Err check(const uint8_t* hdr, Header* h, const Part* hub, size_t n_hub, const char* hub_fw, const char** why) {
+inline Err check(const uint8_t* hdr, Header* h, const Part* hub, size_t n_hub, const char* hub_chip, const char* hub_fw,
+                 const char** why) {
     *why = nullptr;
     if (!parse(hdr, h)) return Err::Format;
+    if (!same_kind(h->chip, hub_chip)) return Err::Kind;
     if (!parts_match(*h, hub, n_hub, why)) return Err::Parts;
     if (newer_fw(h->fw, hub_fw)) return Err::Newer;
     return Err::None;
@@ -151,7 +154,7 @@ public:
         s.created = h_.created;
         uint8_t b[kStageLen];
         pack(s, b);
-        if (!slot_->write(8, b + 8, kStageLen - 8) || !slot_->write(0, b, 8)) return Err::Flash;
+        if (!slot_->sync() || !slot_->write(8, b + 8, kStageLen - 8) || !slot_->write(0, b, 8) || !slot_->sync()) return Err::Flash;
         return Err::None;
     }
 
@@ -257,23 +260,24 @@ inline Applied apply(Flash& slot, Flash* (*find)(const char* name, void* ctx), v
             ok = slot.read(st->parts[i].offset + off, tmp, kPiece) && sha.update(tmp, kPiece);
         }
     }
-    if (!ok || !sha.finish(d)) return Applied::Flash;
-    if (memcmp(d, st->sha256, 32) != 0) {
+    // A copy that cannot be read is as bad as a wrong one: no try is counted yet, so Flash would start the hub for ever.
+    if (!ok || !sha.finish(d) || memcmp(d, st->sha256, 32) != 0) {
         erase_data(slot, *st);   // as for Parts (R08)
         slot.erase(0, kSector);
         return Applied::BadSha;
     }
     detail::put32(w, word << 1);   // this try, counted before the first erase
-    if (!slot.write(kTriesAt, w, sizeof w)) return Applied::Flash;
+    if (!slot.write(kTriesAt, w, sizeof w) || !slot.sync()) return Applied::Flash;
     for (uint16_t i = 0; i < st->n_parts; i++) {
         if (!dst[i]) continue;
         if (!dst[i]->erase(0, dst[i]->size())) return Applied::Flash;   // all of it: a larger one's rest is free
         for (uint32_t off = 0; off < st->parts[i].size; off += kPiece) {
             if (!slot.read(st->parts[i].offset + off, tmp, kPiece) || !dst[i]->write(off, tmp, kPiece)) return Applied::Flash;
         }
+        if (!dst[i]->sync()) return Applied::Flash;
     }
     static const uint8_t kZero[4] = {0, 0, 0, 0};
-    if (!slot.write(8, kZero, sizeof kZero)) return Applied::Flash;
+    if (!slot.write(8, kZero, sizeof kZero) || !slot.sync()) return Applied::Flash;
     st->applied = 0;
     erase_copy(slot, *st);   // R08; a failure leaves it to the next boot (AlreadyDone)
     if (scripts_skipped) *scripts_skipped = skip;
