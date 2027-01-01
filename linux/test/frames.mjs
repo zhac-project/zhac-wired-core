@@ -52,7 +52,7 @@ function frames(a, own_clusters) {   // mulberry32
 
 let shown = 0;
 async function one(k) {
-  const dir = join(root, `${k}`), port = 20000 + Math.floor(Math.random() * 20000) + k, log = openSync(`${dir}.log`, 'a', 0o600), last = [];   // the log holds the token: never printed
+  const dir = join(root, `${k}`), port = 20000 + Math.floor(Math.random() * 12000) + k, log = openSync(`${dir}.log`, 'a', 0o600), last = [];   // the log holds the token: never printed
   const stick = spawn('python3', ['-I', join(here, 'fake_stick.py'), `${dir}.stick`, `--is=${DEVICES[k][0]}`], { stdio: ['pipe', 'ignore', 'inherit'] });
   await sleep(700);
   const hub = spawn(exe, [dir], { env: { ...process.env, ZHAC_HTTP_PORT: String(port), ZHAC_RADIO: `${dir}.stick` }, stdio: ['ignore', log, log] });

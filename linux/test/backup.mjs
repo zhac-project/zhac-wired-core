@@ -14,7 +14,7 @@ const exe = resolve(process.argv[2] ?? 'build/zhacd.elf'), top = mkdtempSync(joi
 const tool = join(dirname(fileURLToPath(import.meta.url)), '../../tools/zhac_backup.py');
 const secret = () => Math.random().toString(36).slice(2) + 'Aa1!';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let port = 20000 + Math.floor(Math.random() * 20000), failed = 0;
+let port = 20000 + Math.floor(Math.random() * 12000), failed = 0;   // below 32768: from there on any outgoing connection may have it
 const check = (what, ok, more = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : ' ' + more}`); if (!ok) failed++; };
 
 class Hub {

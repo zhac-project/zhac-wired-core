@@ -33,7 +33,7 @@ async function stick(...args) {
 }
 
 class Hub {
-  constructor(name, stick) { Object.assign(this, { dir: join(root, name), stick, port: 20000 + Math.floor(Math.random() * 20000), log: join(root, name + '.log') }); }
+  constructor(name, stick) { Object.assign(this, { dir: join(root, name), stick, port: 20000 + Math.floor(Math.random() * 12000), log: join(root, name + '.log') }); }
   async call(method, path, body) {
     const r = await fetch(`http://127.0.0.1:${this.port}${path}`, { method, headers: { ...(this.token && { 'X-Api-Key': this.token }), ...(body && { 'Content-Type': 'application/json' }) },
       body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000) });

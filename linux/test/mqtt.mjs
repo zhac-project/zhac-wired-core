@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const exe = resolve(process.argv[2] ?? 'build/zhacd.elf'), count = Number(process.argv[3] ?? 1500), seed = Number(process.argv[4] ?? Date.now() % 1e6);
-const here = dirname(fileURLToPath(import.meta.url)), root = mkdtempSync(join(tmpdir(), 'zhacd-mqtt-')), port = 20000 + Math.floor(Math.random() * 20000);
+const here = dirname(fileURLToPath(import.meta.url)), root = mkdtempSync(join(tmpdir(), 'zhacd-mqtt-')), port = 20000 + Math.floor(Math.random() * 12000);
 let failed = 0;
 const check = (what, ok, more = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : ' ' + more}`); if (!ok) failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

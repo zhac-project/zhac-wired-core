@@ -19,7 +19,7 @@ const password = Math.random().toString(36).slice(2) + 'Aa1!';
 // The k-th cut is the same for the same seed (mulberry32).
 const dice = (k) => { let a = seed * 4096 + k; return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; }; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let nextPort = 20000 + Math.floor(Math.random() * 20000);
+let nextPort = 20000 + Math.floor(Math.random() * 12000);
 
 class Hub {
   constructor(dir, env = {}) { this.dir = dir; this.env = env; this.log = `${dir}.log`; this.start(); }

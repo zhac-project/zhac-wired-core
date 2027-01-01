@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 
 const exe = resolve(process.argv[2] ?? 'build/zhacd.elf');
 const dir = mkdtempSync(join(tmpdir(), 'zhacd-'));
-const port = 20000 + Math.floor(Math.random() * 20000);
+const port = 20000 + Math.floor(Math.random() * 12000);
 const base = `http://127.0.0.1:${port}`;
 const log = join(dir, 'hub.log');
 let hub, token, failed = 0;
