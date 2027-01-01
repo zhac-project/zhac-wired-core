@@ -116,9 +116,9 @@ inline bool read_nib(const uint8_t* d, size_t len, Network& out) {
 }
 
 // Which part of what was asked a device's answer is about: the endpoint of a Simple_Desc_rsp, the first row of a
-// Mgmt_Lqi_rsp. An answer that comes late must not pass for the next one's. -1: it does not say.
+// Mgmt_Lqi_rsp or Mgmt_Rtg_rsp. An answer that comes late must not pass for the next one's. -1: it does not say.
 inline int answer_part(const Frame& f) {
-    if (f.cmd1 != 0x84 && f.cmd1 != 0xB1) return -1;
+    if (f.cmd1 != 0x84 && f.cmd1 != 0xB1 && f.cmd1 != 0xB2) return -1;
     In in(f);
     in.u16();
     const bool failed = in.u8() != 0;

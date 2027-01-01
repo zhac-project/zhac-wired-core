@@ -92,6 +92,7 @@ int main() {
     CHECK(part(0x84, {0x21, 0x4A, 0x82, 0x21, 0x4A, 0}) == -1);    // refused: does not say for which endpoint
     CHECK(part(0x84, {0x21, 0x4A, 0, 0x21, 0x4A, 8}) == -1);       // cut off
     CHECK(part(0xB1, {0, 0, 0, 7, 3, 3}) == 3);                    // rows from 3
+    CHECK(part(0xB2, {0, 0, 0, 9, 4, 2}) == 4);                    // the same in the answer with routes
     CHECK(part(0x85, {0x21, 0x4A, 0, 0x21, 0x4A, 1, 1}) == -1);
 
     znp::Parser late;

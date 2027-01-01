@@ -42,6 +42,9 @@ hub finds its stick again after it was plugged out and in. The hub runs as user 
 and Ubuntu); where the port belongs to another group, add `--user 1000:<its number>`. A folder in place of the volume has
 to belong to user 1000.
 
+Neighbour hubs (Settings) talk to each other on port 80 only, so a hub on another port cannot be in a group yet. The package
+below uses port 80.
+
 ## As a package
 
 `./docker.sh [arm64]`, then `./package.sh [amd64|arm64]` make `zhac_<version>_<arch>.deb` for Debian 12, Ubuntu 22.04 and what
@@ -100,8 +103,8 @@ Keys, children and counters are in the stick's memory; the hub keeps only which 
 - The user the hub runs as needs access to the port (usually the group `dialout`). Stop every other program that uses
   the stick.
 
-Not there yet: updates of device firmware, install codes, another channel or key for a running network, the noise
-scan, taking over a network from Zigbee2MQTT or ZHA.
+Not there yet: a neighbour hub on a port other than 80, updates of device firmware, install codes, another channel or key for a
+running network, the noise scan, taking over a network from Zigbee2MQTT or ZHA.
 
 ## Tests
 

@@ -109,6 +109,9 @@ try {
   check('still has the plug', /TRADFRI/.test(text(await hub.device())));
   await set('OFF');
   check('and switches it', await until(() => s.did('plug', 'off'), 8000));
+  const map = await until(async () => { const m = (await hub.ask('net.map.passive'))?.data; return m?.nodes?.some((n) => n.via) ? m : null; }, 8000);
+  check('draws the map: the plug it hears itself, and a device behind a router', map?.links.some((l) => l.dst === ieee) &&
+    map.nodes.filter((n) => n.via).map((n) => `${n.ieee} ${n.via}`).join() === '0x0111223344556677 0x0011223344556677', text(map).slice(0, 900));
 
   const foreign = await stick('--network', '--other');
   await hub.stop();

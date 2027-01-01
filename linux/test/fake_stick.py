@@ -17,6 +17,7 @@ import json, os, pty, select, struct, sys, threading, tty
 
 STICK = bytes.fromhex('1807060504030201' if '--other' in sys.argv else '0807060504030201')   # as on the wire, low byte first
 PLUG = bytes.fromhex('a8a7a6a5a4a3a201')
+OTHERS = {0x9001: bytes.fromhex('7766554433221100'), 0x9002: bytes.fromhex('7766554433221101')}   # a router, and a device behind it: only in the stick's tables
 ATTRS = {0x0000: {0x0000: (0x20, b'\x03'), 0x0001: (0x20, b'\x21'), 0x0004: (0x42, b'IKEA of Sweden'),
                   0x0005: (0x42, b'TRADFRI control outlet'), 0x0007: (0x30, b'\x01'), 0x4000: (0x42, b'2.0.024')}}
 for i, name in enumerate(next((a[5:].split(',') for a in sys.argv if a.startswith('--is=')), [])):
@@ -162,8 +163,13 @@ def zdo(cmd, d):
     dst = struct.unpack_from('<H', d)[0]
     head = struct.pack('<H', dst)
     if cmd == 0x31 and dst == 0:
-        row = network()[1] + PLUG + struct.pack('<HBBBB', nwk, 1 | 1 << 2 | 1 << 4, 0, 1, 180) if joined else b''
-        return head + bytes([0, len(row) // 22, 0, len(row) // 22]) + row
+        rows = [(PLUG, nwk, 1), (OTHERS[0x9001], 0x9001, 2)] if joined else []
+        return head + bytes([0, len(rows), 0, len(rows)]) + b''.join(
+            network()[1] + ieee + struct.pack('<HBBBB', a, 1 | 1 << 2 | relation << 4, 0, 1, 180) for ieee, a, relation in rows)
+    if cmd == 0x32 and dst == 0:    # its routes, two at a time: one it is still looking for, a dead one, and one in use
+        rows = [struct.pack('<HBH', *r) for r in ((0x2222, 1, 0xFFFE), (0x9002, 3, nwk), (0x9002, 0, 0x9001))] if joined else []
+        page = rows[d[2]:d[2] + 2]
+        return head + bytes([0, len(rows), d[2], len(page)]) + b''.join(page)
     if not joined or not answering or dst != nwk:
         return None
     if cmd == 0x02:
@@ -228,8 +234,8 @@ def command(sub, cmd, d):
             return later(0.3, form) if d[0] == 4 else None
         return answer()
     if sub == 7 and cmd == 0x41:
-        known = joined and struct.unpack_from('<H', d)[0] == nwk
-        return answer(PLUG if known else bytes(8))
+        who = struct.unpack_from('<H', d)[0]
+        return answer((PLUG if who == nwk else OTHERS.get(who, bytes(8))) if joined else bytes(8))
     if sub == 4:
         if cmd == 0x00:
             if d[0] in endpoints:

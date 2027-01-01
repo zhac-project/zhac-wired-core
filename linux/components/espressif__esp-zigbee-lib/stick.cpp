@@ -186,7 +186,7 @@ ezb_err_t ezb_address_extended_by_short(ezb_shortaddr_t nwk, ezb_extaddr_t* ext)
     return EZB_ERR_NONE;
 }
 
-// ── Neighbours: the stick's own table, asked once a minute as any device's is ────────────────────────────────
+// ── Neighbours and routes: the stick's own tables, asked once a minute as any device's are ───────────────────
 static std::vector<ezb_nwk_neighbor_info_t> s_near, s_near_new;
 
 // The stick gives a link quality made from the signal: 0 at -87 dBm, 255 at -10.
@@ -205,6 +205,25 @@ static ezb_zdp_nwk_mgmt_lqi_neighbor_table_entry_t read_neighbour(In& in) {
     n.device_depth = in.u8();
     n.lqa = in.u8();
     return n;
+}
+static std::vector<ezb_nwk_route_info_t> s_routes, s_routes_new;
+static void ask_routes(uint8_t start) {
+    ask(0x32, Out{}.u16(0).u8(start), 0, [start](ezb_err_t e, In& in) {
+        if (e || in.u8()) return;
+        const uint8_t total = in.u8();
+        in.u8();
+        const uint8_t count = in.u8();
+        for (uint8_t i = 0; i < count; i++) {
+            ezb_nwk_route_info_t r{};
+            r.dest_addr = in.u16();
+            r.flags.status = in.u8() & 7;   // the numbers of ezb_nwk_route_state_t
+            r.next_hop_addr = in.u16();
+            if (in.bad) return;
+            s_routes_new.push_back(r);
+        }
+        if (count && start + count < total) ask_routes(static_cast<uint8_t>(start + count));
+        else s_routes.swap(s_routes_new);
+    }, start);
 }
 static void ask_neighbours(uint8_t start) {
     ask(0x31, Out{}.u16(0).u8(start), 0, [start](ezb_err_t e, In& in) {
@@ -227,7 +246,7 @@ static void ask_neighbours(uint8_t start) {
             s_near_new.push_back(v);
         }
         if (count && start + count < total) ask_neighbours(static_cast<uint8_t>(start + count));
-        else s_near.swap(s_near_new);
+        else { s_near.swap(s_near_new); ask_routes(0); }
     }, start);
 }
 static void refresh_neighbours() {
@@ -235,6 +254,7 @@ static void refresh_neighbours() {
     if (now_ms() < next) return;
     next = now_ms() + 60000;
     s_near_new.clear();
+    s_routes_new.clear();
     ask_neighbours(0);
 }
 ezb_err_t ezb_nwk_get_next_neighbor(ezb_nwk_info_iterator_t* it, ezb_nwk_neighbor_info_t* out) {
@@ -244,8 +264,15 @@ ezb_err_t ezb_nwk_get_next_neighbor(ezb_nwk_info_iterator_t* it, ezb_nwk_neighbo
     *it = reinterpret_cast<void*>(i + 1);
     return EZB_ERR_NONE;
 }
-// shortcut: the stick's routing tables are not read, so the network map has no routes; Mgmt_Rtg_req (0x32) when the map needs them.
-ezb_err_t ezb_nwk_get_next_route(ezb_nwk_info_iterator_t*, ezb_nwk_route_info_t*) { return EZB_ERR_NOT_FOUND; }
+ezb_err_t ezb_nwk_get_next_route(ezb_nwk_info_iterator_t* it, ezb_nwk_route_info_t* out) {
+    const auto i = reinterpret_cast<uintptr_t>(*it);
+    if (i >= s_routes.size()) return EZB_ERR_NOT_FOUND;
+    *out = s_routes[i];
+    *it = reinterpret_cast<void*>(i + 1);
+    return EZB_ERR_NONE;
+}
+// shortcut: no route records, so the map names only the next router on the way to a device; SRC_RTG_IND (0x45C4) brings them,
+// to be added once the order of its relays was seen on a real network.
 ezb_err_t ezb_nwk_get_next_route_record(ezb_nwk_info_iterator_t*, ezb_nwk_route_record_info_t*) { return EZB_ERR_NOT_FOUND; }
 
 // ── Which network is this hub's ──────────────────────────────────────────
