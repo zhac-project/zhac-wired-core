@@ -11,6 +11,13 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **Neighbour hubs: a hub whose page is on another port than 80.** The hubs find it by themselves (the mDNS record and the
+  hub's own greeting say the port), and an address may be typed in as `192.168.1.20:8080`. `GET /api/hubs` shows the port
+  behind the address when it is not 80. A board stays on port 80; every hub of the group that is to reach such a hub needs
+  this version. Hubs with an older version keep working with all the others.
+
 ## [v2026123101] - 2026-12-31
 
 Wall panels connect straight to the hub, rules get conditions and home modes, and several hubs can work together. Both boards.

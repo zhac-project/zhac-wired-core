@@ -27,15 +27,15 @@ static int64_t s_clock = 1000;
 static std::mt19937 s_rng(20261230);
 static bool s_dull = false;        // a random source that gives the same bytes to every hub
 
-struct Sent { uint32_t to; std::string body; };
+struct Sent { Addr to; std::string body; };
 static std::vector<Sent> s_wire;   // everything that was sent, for the replays
 
-static uint32_t ip(int last) { uint8_t b[4] = {192, 168, 7, (uint8_t)last}; uint32_t v; memcpy(&v, b, 4); return v; }
+static Addr ip(int last, uint16_t port = 80) { uint8_t b[4] = {192, 168, 7, (uint8_t)last}; uint32_t v; memcpy(&v, b, 4); return {v, port}; }
 
 struct Hub {
     std::unique_ptr<Core> core;
     Stored flash{};
-    uint32_t addr;
+    Addr addr;
     bool on = true;
     bool web_server = false;       // not a hub any more: a device that says 200 to everything,
     std::string says = "{\"ok\":true}";   //   with this
@@ -50,14 +50,14 @@ struct Hub {
     std::string answer;
     bool pending = false;
 
-    explicit Hub(int last) : addr(ip(last)) { s_net.push_back(this); boot(); }
+    explicit Hub(int last, uint16_t port = 80) : addr(ip(last, port)) { s_net.push_back(this); boot(); }
     ~Hub() { s_net.erase(std::find(s_net.begin(), s_net.end(), this)); }
     static void rnd(void* p, size_t n) { for (size_t i = 0; i < n; i++) static_cast<uint8_t*>(p)[i] = s_dull ? 7 : (uint8_t)s_rng(); }
     static void raise(const char* name, uint8_t hop) { s_now->got.push_back(std::string(name) + "@" + std::to_string(hop)); }
     static void log(bool warning, const char* text) { if (warning) s_now->warned.push_back(text); }
     void boot() {
         core = std::make_unique<Core>();
-        core->begin({rnd, raise, log}, flash);
+        core->begin({rnd, raise, log}, flash, addr.port);
         pending = false;
         if (core->in_group()) core->search();   // hub_link.cpp: once the network is up
     }
@@ -76,15 +76,15 @@ struct Hub {
 enum class Fate { OK, NO_REQUEST, NO_ANSWER };
 static std::function<Fate(Hub& from, const Job&)> s_fate;
 
-static int post(uint32_t to, uint32_t from, const std::string& body, std::string* answer) {
+static int post(Addr to, Addr from, const std::string& body, std::string* answer) {
     s_wire.push_back({to, body});
     for (Hub* h : s_net) {
-        if (h->addr != to || !h->on) continue;
+        if (!(h->addr == to) || !h->on) continue;
         if (h->web_server) { *answer = h->says; return h->says_status; }
         char out[kMsgMax] = "";
         Hub* was = s_now;
         s_now = h;
-        const int st = h->core->handle(body.data(), body.size(), from, s_clock, out, sizeof out);
+        const int st = h->core->handle(body.data(), body.size(), from.ip, s_clock, out, sizeof out);
         h->save();
         s_now = was;
         *answer = out;
@@ -115,7 +115,7 @@ static void step(Hub& h) {
                 o->core->advert(id, grp);
                 Found x{};
                 parse_id(id, &x.id);
-                x.ip = o->addr;
+                x.at = o->addr;
                 if (!strcmp(grp, mine)) f.push_back(x);
             }
             h.core->found(f.data(), f.size());
@@ -123,7 +123,7 @@ static void step(Hub& h) {
         }
         const Fate fate = s_fate ? s_fate(h, h.job) : Fate::OK;
         h.answer.clear();
-        h.status = fate == Fate::NO_REQUEST ? 0 : post(h.job.ip, h.addr, h.job.body, &h.answer);
+        h.status = fate == Fate::NO_REQUEST ? 0 : post(h.job.at, h.addr, h.job.body, &h.answer);
         s_now = &h;
         if (fate == Fate::NO_ANSWER) h.status = 0;
         h.pending = true;
@@ -169,11 +169,12 @@ static void test_parts() {
     CHECK(name_ok("a") && name_ok("house_b") && name_ok("h-2") && name_ok("abcdefghijklmno"), "hub names");
     CHECK(!name_ok("") && !name_ok("2house") && !name_ok("House") && !name_ok("a b") && !name_ok("*") && !name_ok("a/b") &&
           !name_ok("abcdefghijklmnop") && !name_ok("будинок") && !name_ok("_a"), "  and what is none");
-    uint32_t v = 0;
-    CHECK(parse_ip("192.168.7.20", &v) && v == ip(20) && parse_ip(" 10.0.0.1 ", &v), "addresses");
-    for (const char* bad : {"", "192.168.7", "192.168.7.256", "192.168.7.20:80", "http://192.168.7.20", "127.0.0.1", "0.0.0.0", "224.0.0.251",
+    Addr v{};
+    CHECK(parse_addr("192.168.7.20", &v) && v == ip(20) && parse_addr(" 10.0.0.1 ", &v) && parse_addr(" 192.168.7.20:8080 ", &v) &&
+          v == ip(20, 8080) && parse_addr("192.168.7.20:80", &v) && v == ip(20) && parse_addr("192.168.7.20:65535", &v), "addresses");
+    for (const char* bad : {"", "192.168.7", "192.168.7.256", "192.168.7.20:", "192.168.7.20:0", "192.168.7.20:65536", "192.168.7.20:80x", "192.168.7.20:-1", "192.168.7.20 :80", "192.168.7.20:8 0", "192.168.7.20:800000", "http://192.168.7.20", "127.0.0.1", "0.0.0.0", "224.0.0.251",
                             "255.255.255.255", "192.168.7.20.1", "house_b.local", "1.2.3.4 5"})
-        if (parse_ip(bad, &v)) { s_fail++; printf("  FAIL: took the address '%s'\n", bad); }
+        if (parse_addr(bad, &v)) { s_fail++; printf("  FAIL: took the address '%s'\n", bad); }
 }
 
 static void test_group() {
@@ -181,7 +182,7 @@ static void test_group() {
     Hub a(1), b(2), c(3);
     CHECK(!a.core->in_group() && has(a.state(), "\"group\":false"), "a new hub is in no group");
     char out[kMsgMax];
-    CHECK(a.core->handle("{}", 2, ip(9), s_clock, out, sizeof out) == 403, "  and refuses the others' messages");
+    CHECK(a.core->handle("{}", 2, ip(9).ip, s_clock, out, sizeof out) == 403, "  and refuses the others' messages");
     CHECK(has(a.send("*", "x"), "no group"), "  and the rules' events");
     CHECK(a.core->create("House") == Err::BAD_NAME && !a.core->in_group(), "a bad name makes no group");
     CHECK(a.core->create("house_a") == Err::NONE && a.core->create("again") == Err::IN_GROUP, "a group is made once");
@@ -320,7 +321,7 @@ static void test_silent() {
     group({{&a, "a"}, {&b, "b"}, {&c, "c"}, {&d, "d"}});
     a.mdns = false;
     b.on = c.on = false;
-    s_fate = [&](Hub& h, const Job& j) { return &h == &a && j.ip == d.addr ? Fate::NO_REQUEST : Fate::OK; };
+    s_fate = [&](Hub& h, const Job& j) { return &h == &a && j.at == d.addr ? Fate::NO_REQUEST : Fate::OK; };
     often(a, 3);
     s_fate = nullptr;
     d.got.clear();
@@ -397,7 +398,7 @@ static void test_restarts() {
     b.got.clear();
 
     const std::vector<Sent> old = s_wire;
-    auto replay = [&](uint32_t from) { for (const Sent& s : old) { std::string ans; post(s.to, from, s.body, &ans); } };
+    auto replay = [&](Addr from) { for (const Sent& s : old) { std::string ans; post(s.to, from, s.body, &ans); } };
     const Stored fa = a.flash, fb = b.flash;
     replay(ip(1));
     run(3000);
@@ -514,6 +515,71 @@ static void test_addresses() {
     CHECK(has(d.state(), "\"error\":\"self\"") && !d.knows("d"), "its own address");
 }
 
+static void test_ports() {
+    printf("a hub whose page is on another port\n");
+    {
+        Hub a(1), b(2, 8088);
+        group({{&a, "a"}, {&b, "b"}});
+        CHECK(has(a.state(), "\"ip\":\"192.168.7.2:8088\",\"up\":true") && has(b.state(), "\"ip\":\"192.168.7.1\",\"up\":true"), "both know each other, the port is shown");
+        a.send("b", "x");
+        b.send("a", "y");
+        run(500);
+        CHECK(only(b.got, {"a/x@1"}) && only(a.got, {"b/y@1"}), "  events go both ways");
+        CHECK(std::none_of(s_wire.begin(), s_wire.end(), [&](const Sent& s) { return s.to == b.addr && has(s.body, "port"); }),
+              "a hub on port 80 writes what it always wrote");
+        CHECK(stored_size(b.flash) < sizeof(Stored) && stored_size(a.flash) == sizeof(Stored), "flash: the old form as long as every neighbour is on port 80");
+        Stored old{};
+        memcpy(&old, &b.flash, stored_size(b.flash));
+        CHECK(!memcmp(&old, &b.flash, sizeof old), "  and the old form loads");
+        a.mdns = false;
+        a.got.clear(), b.got.clear();
+        a.boot();
+        a.send("b", "z");
+        run(500);
+        CHECK(only(b.got, {"a/z@1"}), "  after a restart the port is still known");
+        a.mdns = true;
+        b.addr = ip(2, 9000);
+        b.boot();
+        b.got.clear();
+        a.send("b", "moved");
+        run(9000);
+        CHECK(only(b.got, {"a/moved@1"}) && has(a.state(), "192.168.7.2:9000"), "it has another port: found again in time for the event");
+        const Stored was = a.flash;
+        std::string hello, ans;
+        for (const Sent& s : s_wire) if (s.to == a.addr && has(s.body, "\"hello\"") && has(s.body, "9000")) hello = s.body;
+        CHECK(!hello.empty(), "  its hello says the port");
+        for (const char* port : {"0", "65536", "-1", "\"x\"", "null"}) {
+            std::string m = hello;
+            m.replace(m.find("9000"), 4, port);
+            const int st = post(a.addr, b.addr, m, &ans);
+            if (strcmp(port, "null") ? st != 400 : st != 200) { s_fail++; printf("  FAIL: port %s: %d\n", port, st); }
+        }
+        std::string m = hello;
+        m.replace(m.find("9000"), 4, "9001");
+        post(a.addr, b.addr, m, &ans);
+        run(6000);
+        CHECK(!memcmp(&was, &a.flash, sizeof was), "  another port written into an old hello: the neighbour does not move");
+        a.mdns = b.mdns = false;
+        b.addr = ip(2, 9100);
+        b.boot();
+        run(3000);
+        CHECK(has(a.state(), "192.168.7.2:9100"), "  another port again and no mDNS: its hello is enough");
+    }
+    Hub c(5, 8081), d(5, 8082), e(6);
+    c.mdns = d.mdns = e.mdns = false;
+    s_now = &c;
+    CHECK(c.core->create("c") == Err::NONE && d.core->join(c.code().c_str(), "d") == Err::NONE && e.core->join(c.code().c_str(), "e") == Err::NONE &&
+          c.core->add("192.168.7.5:8082") == Err::NONE && e.core->add("192.168.7.5:8081") == Err::NONE, "two hubs on one computer and a board, no mDNS, the addresses typed in");
+    run(3000);
+    CHECK(c.knows("d") && d.knows("c") && c.knows("e") && e.knows("c") && !e.knows("d"), "  each knows the one it was told about, and the other way round");
+    c.send("*", "hi");
+    run(500);
+    CHECK(only(d.got, {"c/hi@1"}) && only(e.got, {"c/hi@1"}) && c.got.empty(), "  an event to both");
+    e.core->add("192.168.7.5:8083");
+    run(3000);
+    CHECK(has(e.state(), "\"note\":{\"ip\":\"192.168.7.5:8083\",\"error\":\"no_answer\"}"), "  a wrong port: nobody there");
+}
+
 static void test_under_way() {
     printf("changes while a request is under way\n");
     for (int what = 0; what < 3; what++) {
@@ -554,7 +620,7 @@ static void test_under_way() {
         s_now = &a;
         a.core->search();
         do { a.core->next(s_clock, &j); if (j.kind == Job::SEARCH) a.core->found(nullptr, 0); } while (j.kind == Job::SEARCH);
-        const int st = post(j.ip, a.addr, j.body, &ans);
+        const int st = post(j.at, a.addr, j.body, &ans);
         s_now = &a;
         a.core->rename("a2");
         a.core->done(j, st, ans.data(), ans.size(), s_clock);
@@ -677,6 +743,7 @@ int main() {
     test_late();
     test_restarts();
     test_addresses();
+    test_ports();
     test_under_way();
     test_forged();
     test_full();
