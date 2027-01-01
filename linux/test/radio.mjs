@@ -96,6 +96,9 @@ try {
   s.tell('report 0');
   check('hears it switched off by hand', await shows(hub, 0));
 
+  const odd = (await hub.ask('diagnostics.unhandled.get', {}))?.data?.entries;
+  check('a frame nobody decodes was seen just now, not in 1970', odd?.length && odd.every((e) => e.age_s < 300), text(odd));
+
   s.tell('move');
   await sleep(500);
   await set('ON');
