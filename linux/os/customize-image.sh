@@ -29,6 +29,7 @@ printf '127.0.0.1\tlocalhost\n127.0.1.1\tzhac\n::1\tlocalhost ip6-localhost ip6-
 rm -f /root/.not_logged_in_yet
 rm -f /etc/systemd/system/getty@.service.d/override.conf /etc/systemd/system/serial-getty@.service.d/override.conf
 passwd -l root
+chage -d -1 root   # a password marked as expired would be asked for after a login with the key too
 if [ -s "$overlay/ssh.pub" ]; then
     install -Dm600 "$overlay/ssh.pub" /root/.ssh/authorized_keys
     printf 'PasswordAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-zhac.conf
