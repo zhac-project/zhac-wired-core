@@ -636,9 +636,9 @@ bool do_interview(uint64_t ieee, uint16_t nwk) {
     CommitCtx c{&work, false};
     if (!zigbee_pool_with_device(ieee, commit_fn, &c)) return false;
     if (c.nwk_changed) zigbee_pool_mark_dirty();   // nwk index must be rebuilt
-    // What the adapter looked up while the model was unknown goes, the meter's polls included. The identity task does the
-    // same when it is the first to store the model; here it was this task.
-    if (have_identity && !known_identity) zhac_adapter_invalidate_def_cache(ieee);
+    // What the adapter looked up before this task read the identity goes, the meter's polls included. The identity task does
+    // the same when it is the first to store the model.
+    if (have_identity && read) zhac_adapter_invalidate_def_cache(ieee);
 
     // 6. IAS zones: write the CIE address and auto-enroll, as herdsman's interview (C11). Once the device answered
     //    (it is awake); one that does not end enrolled, or has no identity yet, gets the same at its next frame.

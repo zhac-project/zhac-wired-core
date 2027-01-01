@@ -342,6 +342,14 @@ int main() {
     expect_eq("default response: not OTA Upgrade End Request",   wants(0x0019, {0x01, 0x12, 0x06}), false);
     expect_eq("default response: not an OTA attribute report",   wants(0x0019, {0x08, 0x13, 0x0A}), false);
 
+    // A frame of the device library: 0 is a placeholder; a reply carries the number of the command it answers.
+    auto numbered = [](std::vector<uint8_t> f) { return library_tsn(f.data(), (f[0] & 0x04) ? 3 : 1, 0x55); };
+    expect_eq("library frame: a command gets the next number",       numbered({0x01, 0x00, 0x02}), 0x55);
+    expect_eq("library frame: a command's own number is replaced",   numbered({0x11, 0x07, 0x02}), 0x55);
+    expect_eq("library frame: server to client without a number",    numbered({0x19, 0x00, 0x04, 0x03}), 0x55);
+    expect_eq("library frame: armRsp keeps the keypad's number",     numbered({0x19, 0x07, 0x00, 0x04}), 0x07);
+    expect_eq("library frame: a manufacturer-specific reply",        numbered({0x1D, 0x2F, 0x15, 0x09, 0x01}), 0x09);
+
     n = write_cie_address(b, sizeof(b), 0x41, 0x30EDA0FFFEF43DD6ull);
     expect_bytes("write IAS_CIE_Address", b, n,
                  {0x10, 0x41, 0x02, 0x10, 0x00, 0xF0, 0xD6, 0x3D, 0xF4, 0xFE, 0xFF, 0xA0, 0xED, 0x30});

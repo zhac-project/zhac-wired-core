@@ -34,6 +34,9 @@ contents become the release-tag annotation at `just release`.
   drops the copy and goes on with what it had.
 - **The download of a full backup ends after two and a half minutes** when the connection is too slow for it. It used to hold the web
   server until the hub restarted itself.
+- **Some metering plugs were never asked for their values.** Power, current and energy of TS011F plugs that do not report them by
+  themselves, such as the Nous A1Z, are now read every minute. The hub knew these plugs by their firmware version when it showed
+  them, but not when it chose which plugs to ask.
 - **Diagnostics said that a frame it could not decode was last seen about 57 years ago.** Its age was the calendar's time minus
   the time since the hub's start; it is right now.
 
