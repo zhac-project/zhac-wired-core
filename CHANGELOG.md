@@ -24,6 +24,9 @@ contents become the release-tag annotation at `just release`.
 - **A newly paired device could keep a generic description until its page was opened or the hub restarted.** It happened when
   the device's model arrived while one of its messages was being read: the presses of a button, for example, reached no rule
   and no MQTT topic. In the same case a plug's meter was not polled until a restart.
+- **Some metering plugs were never asked for their values.** Power, current and energy of TS011F plugs that do not report them by
+  themselves, such as the Nous A1Z, are now read every minute. The hub knew these plugs by their firmware version when it showed
+  them, but not when it chose which plugs to ask.
 - **Diagnostics said that a frame it could not decode was last seen about 57 years ago.** Its age was the calendar's time minus
   the time since the hub's start; it is right now.
 
