@@ -42,8 +42,8 @@ hub finds its stick again after it was plugged out and in. The hub runs as user 
 and Ubuntu); where the port belongs to another group, add `--user 1000:<its number>`. A folder in place of the volume has
 to belong to user 1000.
 
-Neighbour hubs (Settings) talk to each other on port 80 only, so a hub on another port cannot be in a group yet. The package
-below uses port 80.
+Neighbour hubs (Settings) find this hub on any port, and take its address as `192.168.1.21:8080`. Boards with v2026123101 or
+older know port 80 only: they need an update to be in a group with a hub on another port. The package below uses port 80.
 
 ## As a package
 
@@ -107,7 +107,7 @@ Keys, children and counters are in the stick's memory; the hub keeps only which 
 - The user the hub runs as needs access to the port (usually the group `dialout`). Stop every other program that uses
   the stick.
 
-Not there yet: a neighbour hub on a port other than 80, updates of device firmware, install codes, another channel or key for a
+Not there yet: updates of device firmware, install codes, another channel or key for a
 running network, the noise scan, taking over a network from Zigbee2MQTT or ZHA.
 
 ## Tests
@@ -118,6 +118,7 @@ node test/clock.mjs build/zhacd.elf                      # a computer without a 
 node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
 node test/mqtt.mjs build/zhacd.elf                       # with a made-up broker: Home Assistant, commands, rules
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
+node test/hubs.mjs build/zhacd.elf                       # two hubs in one group, each on its own port
 node test/backup.mjs build/zhacd.elf                     # the full backup of one hub on another
 node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
 node test/hang.mjs build/zhacd.elf                       # a part or a script that hangs, a paused hub: four minutes

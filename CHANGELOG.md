@@ -19,6 +19,10 @@ contents become the release-tag annotation at `just release`.
   LED, updates of device firmware, install codes, another channel or key for a running network, taking over a network from
   Zigbee2MQTT or ZHA. Tried with a CC2538 on a PC; no device was paired with it yet, and no ARM board was tried. See
   [linux/README.md](linux/README.md).
+- **Neighbour hubs: a hub whose page is on another port than 80.** The hubs find it by themselves (the mDNS record and the
+  hub's own greeting say the port), and an address may be typed in as `192.168.1.20:8080`. `GET /api/hubs` shows the port
+  behind the address when it is not 80. A board stays on port 80; every hub of the group that is to reach such a hub needs
+  this version. Hubs with an older version keep working with all the others.
 
 ### Fixed
 
