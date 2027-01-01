@@ -103,9 +103,16 @@ scan, taking over a network from Zigbee2MQTT or ZHA.
 ```sh
 node test/smoke.mjs build/zhacd.elf                      # the hub without a radio
 node test/radio.mjs build/zhacd.elf                      # with a made-up stick and one device (test/fake_stick.py)
+node test/mqtt.mjs build/zhacd.elf                       # with a made-up broker: Home Assistant, commands, rules
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
 node test/backup.mjs build/zhacd.elf                     # the full backup of one hub on another
 node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol
 ```
+
+Two more look for input that brings the hub down: `test/frames.mjs` sends frames no sane device sends, from sixteen
+models whose formats are the most involved, and `test/nonsense.mjs` calls every command and route of the API with
+wrong values (run it without a network: some of them call out). They say most about a program built with
+`SANITIZE=address,undefined` in the environment, which stops at the first bad memory access and reports undefined
+behaviour; keep such a build in a folder of its own.

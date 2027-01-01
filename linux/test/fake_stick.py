@@ -8,15 +8,19 @@ First argument: where the port appears, a link as in /dev/serial/by-id. First li
 Lines on the input: "report 0|1", "move" (the plug comes back under a new short address), "vanish" (it stops
 answering), "leave", "restart" (the stick starts again by itself), "port" (closed and free for the next program: a pseudo-terminal
 stays reserved for its first one, a real port does not), "wipe" (its memory is empty after new firmware), "freeze" (it
-stops answering, still plugged in), "die" (pulled out).
+stops answering, still plugged in), "die" (pulled out), "zcl CLUSTER HEX" (the plug sends this frame), "mt HEX HEX HEX" (the stick
+itself says this: two command bytes, the rest).
 --network: a network of somebody else is on the stick.   --used: only the mark of another system.   --silent: it answers nothing.   --other: another
-stick, with an address of its own.   --product=N: its firmware, 1 (the default) Z-Stack 3.x.0, 2 3.0.x, 0 1.2."""
+stick, with an address of its own.   --product=N: its firmware, 1 (the default) Z-Stack 3.x.0, 2 3.0.x, 0 1.2.
+--is=MAKER,MODEL: the plug calls itself this."""
 import json, os, pty, select, struct, sys, threading, tty
 
 STICK = bytes.fromhex('1807060504030201' if '--other' in sys.argv else '0807060504030201')   # as on the wire, low byte first
 PLUG = bytes.fromhex('a8a7a6a5a4a3a201')
 ATTRS = {0x0000: {0x0000: (0x20, b'\x03'), 0x0001: (0x20, b'\x21'), 0x0004: (0x42, b'IKEA of Sweden'),
                   0x0005: (0x42, b'TRADFRI control outlet'), 0x0007: (0x30, b'\x01'), 0x4000: (0x42, b'2.0.024')}}
+for i, name in enumerate(next((a[5:].split(',') for a in sys.argv if a.startswith('--is=')), [])):
+    ATTRS[0][4 + i] = 0x42, name.encode()
 PRODUCT = next((int(a[10:]) for a in sys.argv if a.startswith('--product=')), 1)
 NIB, STARTUP, USE_EXT, KEY, PAN, CHANNELS = 0x21, 0x03, 0x47, 0x62, 0x83, 0x84
 
@@ -297,6 +301,10 @@ for line in sys.stdin:
         elif word == 'move':
             nwk = 0x5B32
             send(0x45, 0xC1, struct.pack('<HH', nwk, nwk) + PLUG + b'\x8e')
+        elif word == 'zcl':
+            incoming(int(rest[0]), bytes.fromhex(''.join(rest[1:])))
+        elif word == 'mt':
+            send(int(rest[0], 16), int(rest[1], 16), bytes.fromhex(''.join(rest[2:])))
         elif word == 'vanish':
             answering = False
         elif word == 'leave':

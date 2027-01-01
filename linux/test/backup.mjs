@@ -93,7 +93,13 @@ try {
     const head = Buffer.from([pw.length, 0]), body = Buffer.concat([head, Buffer.from(pw), file]);
     const s = connect(b.port, '127.0.0.1', () => {
       s.write(`POST /api/backup/restore HTTP/1.1\r\nHost: 127.0.0.1:${b.port}\r\nX-Api-Key: ${b.token}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n\r\n`);
-      s.write(body.subarray(0, body.length / 2), async () => { await sleep(500); const there = existsSync(join(b.dir, 'restore.bin')); s.destroy(); await sleep(500); done({ status: there, json: () => ({ error: 'begun' }) }); });
+      s.write(body.subarray(0, body.length / 2), async () => {
+        let there = false;
+        for (let i = 0; i < 100 && !(there = existsSync(join(b.dir, 'restore.bin'))); i++) await sleep(100);
+        s.destroy();
+        await sleep(500);
+        done({ status: there, json: () => ({ error: 'begun' }) });
+      });
     });
   }), 'begun', true);
 
