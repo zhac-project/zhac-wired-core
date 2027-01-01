@@ -13,7 +13,8 @@
 //     than the last one; the same number again (the answer got lost) is answered and not raised. One for an old session
 //     is refused: an event that was held up somewhere does not happen later.
 //   - A neighbour is stored, moved or renamed only from the answer to this hub's own hello. What a hello from outside
-//     says only makes this hub ask back, so a recorded one that is sent again moves nothing.
+//     says only makes this hub ask back, so a recorded one that is sent again moves nothing. This is also why its `port`
+//     (a hub whose page is not on port 80 sends it) may stand outside the HMAC, where an older firmware does not look.
 //
 // Not thread-safe: hub_link.cpp holds a mutex around every call. No call waits for anything.
 #pragma once
@@ -41,6 +42,12 @@ struct Id {
     bool operator==(const Id&) const = default;
 };
 
+struct Addr {
+    uint32_t ip;     // network byte order
+    uint16_t port;   // of the hub's page: 80 on a board
+    bool operator==(const Addr&) const = default;
+};
+
 // What flash keeps, one NVS blob. ver 0: this hub is in no group.
 struct Stored {
     uint8_t ver;
@@ -53,8 +60,13 @@ struct Stored {
         char     name[kNameMax + 1];
         uint8_t  ip[4];
     } hub[kPeersMax];
+    uint16_t port[kPeersMax];   // of hub[i]; 0 = 80
 };
 constexpr uint8_t kStoredVer = 1;
+// What goes to flash: without `port` while every neighbour is on port 80, as a firmware before it reads it.
+size_t stored_size(const Stored& s);
+constexpr size_t kStoredShort = offsetof(Stored, port);
+static_assert(kStoredShort == 430);
 
 enum class Err : uint8_t {
     NONE, NO_GROUP, IN_GROUP, BAD_NAME, BAD_CODE, BAD_IP, UNKNOWN_HUB, NAME_TAKEN, FULL, NO_ANSWER, OTHER_GROUP, NOT_A_HUB, SELF
@@ -71,7 +83,7 @@ struct Hooks {
 struct Job {
     enum Kind : uint8_t { WAIT, HELLO, EVENT, SEARCH } kind;
     int64_t  wait_ms;          // WAIT: look again after this long at the latest
-    uint32_t ip;               // HELLO, EVENT: POST `body` to /api/hub-link there (network byte order)
+    Addr     at;               // HELLO, EVENT: POST `body` to /api/hub-link there
     char     body[kMsgMax];
     // for done()
     bool     known;            // HELLO: `to` is a neighbour, not only an address
@@ -81,11 +93,12 @@ struct Job {
     uint32_t group;            // which of the groups this hub has been in: an answer for an old one is dropped
 };
 
-struct Found { Id id; uint32_t ip; };   // one hub that mDNS showed
+struct Found { Id id; Addr at; };   // one hub that mDNS showed
 
 class Core {
 public:
-    void begin(const Hooks& h, const Stored& s);   // s.ver other than kStoredVer: in no group
+    // s.ver other than kStoredVer: in no group. `port`: of this hub's page.
+    void begin(const Hooks& h, const Stored& s, uint16_t port);
 
     bool in_group() const { return s_ver_ != 0; }
     // True when what flash should hold changed since the last call.
@@ -97,7 +110,7 @@ public:
     void   leave();
     Err    rename(const char* name);
     Err    remove(const char* name);
-    Err    add(const char* ip);                    // says hello there; the outcome is in state_json
+    Err    add(const char* addr);                  // "ip" or "ip:port"; says hello there; the outcome is in state_json
     Err    search();                               // looks on the network, says hello to every neighbour; also at start
     Err    code(char out[kCodeMax]) const;
     size_t state_json(char* out, size_t cap, int64_t now) const;
@@ -122,7 +135,7 @@ private:
     struct Peer {
         Id       id;
         char     name[kNameMax + 1];
-        uint32_t ip;
+        Addr     at;
         Seen     seen;         // since this hub started
         Err      err;          // why it is DOWN, or refuses
         bool     greet;        // a hello is due
@@ -147,19 +160,20 @@ private:
     bool   name_free(const char* name, const Id& owner) const;
     bool   session_ok(int64_t now, int64_t max) const;
     void   start_group(const uint8_t key[16], const char* name);
-    void   ask(uint32_t ip);
+    void   ask(Addr at);
     void   drop(size_t i);
     void   logf(bool warning, const char* fmt, ...) const __attribute__((format(printf, 3, 4)));
     bool   mac(const char* text, char out[65]) const;
     bool   mac_ok(const char* text, const char* got) const;
-    void   hello(uint32_t ip, Job* job);
+    void   hello(Addr at, Job* job);
     bool   next_event(bool down, int64_t now, Job* job);
     bool   next_hello(int64_t now, Job* job);
     void   met(const Job& job, const Id& id, const char* name, uint64_t session, uint32_t seq, int64_t now);
     void   failed(Peer& p, Err e, int64_t now);
-    int    on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, int64_t now, char* out, size_t cap);
+    int    on_hello(const char* from, const char* name, const char* nonce, const char* m, Addr at, int64_t now, char* out, size_t cap);
 
     Hooks    hooks_{};
+    uint16_t port_ = 80;
     uint8_t  s_ver_ = 0;
     uint8_t  key_[16]{};
     Id       id_{};
@@ -172,12 +186,12 @@ private:
     Out      out_[kOutMax]{};
     uint32_t no_ = 0;
     uint32_t group_ = 0;
-    uint32_t ask_[kPeersMax + 1]{};   // addresses to say hello to: added by hand, from mDNS, from a hello
+    Addr     ask_[kPeersMax + 1]{};   // addresses to say hello to: added by hand, from mDNS, from a hello
     size_t   n_ask_ = 0;
     bool     search_ = false;         // wanted
     bool     busy_ = false;           // the task is searching
     int64_t  search_due_ = 0;
-    uint32_t note_ip_ = 0;            // the last address that did not become a neighbour, and why
+    Addr     note_at_{};              // the last address that did not become a neighbour, and why
     Err      note_ = Err::NONE;
     bool     changed_ = false;
 };
@@ -187,6 +201,6 @@ bool parse_id(const char* hex, Id* out);   // advert()'s form
 // The parts below are for the tests.
 bool hmac_sha256(const uint8_t* key, size_t key_len, const char* text, size_t n, uint8_t out[32]);
 bool name_ok(const char* s);
-bool parse_ip(const char* s, uint32_t* ip);
+bool parse_addr(const char* s, Addr* at);
 
 }  // namespace hublink

@@ -60,9 +60,11 @@ bool ip_ok(uint32_t ip) {
     return first != 0 && first != 127 && first < 224;
 }
 
-void ip_text(uint32_t ip, char out[16]) {
-    const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip);
-    snprintf(out, 16, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+constexpr size_t kAddrText = 22;   // "255.255.255.255:65535", NUL
+void addr_text(const Addr& at, char out[kAddrText]) {
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(&at.ip);
+    const int n = snprintf(out, kAddrText, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    if (at.port != 80) snprintf(out + n, kAddrText - n, ":%u", at.port);
 }
 
 void id_hex(const Id& id, char out[13]) { to_hex(id.b, sizeof id.b, out); }
@@ -111,17 +113,29 @@ bool name_ok(const char* s) {
 
 bool parse_id(const char* hex, Id* out) { return from_hex(hex, out->b, sizeof out->b); }
 
-bool parse_ip(const char* s, uint32_t* ip) {
-    unsigned v[4];
+bool parse_addr(const char* s, Addr* at) {
+    unsigned v[4], port = 80;
     int used = 0;
-    if (!s || sscanf(s, " %3u.%3u.%3u.%3u %n", &v[0], &v[1], &v[2], &v[3], &used) != 4 || s[used]) return false;
+    if (!s || sscanf(s, " %3u.%3u.%3u.%3u%n", &v[0], &v[1], &v[2], &v[3], &used) != 4) return false;
+    s += used;
+    if (*s == ':') {
+        if (!isdigit(static_cast<unsigned char>(s[1])) || sscanf(s, ":%5u%n", &port, &used) != 1 || !port || port > 65535) return false;
+        s += used;
+    }
+    while (isspace(static_cast<unsigned char>(*s))) s++;
+    if (*s) return false;
     uint8_t b[4];
     for (int i = 0; i < 4; i++) {
         if (v[i] > 255) return false;
         b[i] = static_cast<uint8_t>(v[i]);
     }
-    memcpy(ip, b, 4);
-    return ip_ok(*ip);
+    memcpy(&at->ip, b, 4);
+    at->port = static_cast<uint16_t>(port);
+    return ip_ok(at->ip);
+}
+
+size_t stored_size(const Stored& s) {
+    return std::all_of(std::begin(s.port), std::end(s.port), [](uint16_t p) { return p == 0; }) ? kStoredShort : sizeof s;
 }
 
 const char* err_word(Err e) {
@@ -174,10 +188,10 @@ bool Core::name_free(const char* name, const Id& owner) const {
 // Whether this hub's session is at most `max` old.
 bool Core::session_ok(int64_t now, int64_t max) const { return session_ && now - session_ms_ <= max; }
 
-void Core::ask(uint32_t ip) {
-    if (!ip_ok(ip) || n_ask_ == std::size(ask_)) return;
-    for (size_t i = 0; i < n_ask_; i++) if (ask_[i] == ip) return;
-    ask_[n_ask_++] = ip;
+void Core::ask(Addr at) {
+    if (!ip_ok(at.ip) || n_ask_ == std::size(ask_)) return;
+    for (size_t i = 0; i < n_ask_; i++) if (ask_[i] == at) return;
+    ask_[n_ask_++] = at;
 }
 
 void Core::drop(size_t i) {
@@ -202,8 +216,9 @@ bool Core::mac_ok(const char* text, const char* got) const {
 
 // ── the group ────────────────────────────────────────────────────────────
 
-void Core::begin(const Hooks& h, const Stored& s) {
+void Core::begin(const Hooks& h, const Stored& s, uint16_t port) {
     hooks_ = h;
+    port_ = port;
     if (s.ver != kStoredVer || s.n > kPeersMax || !name_ok(s.name)) return;
     s_ver_ = kStoredVer;
     memcpy(key_, s.key, sizeof key_);
@@ -216,7 +231,7 @@ void Core::begin(const Hooks& h, const Stored& s) {
         Peer& p = peer_[n_++];
         p.id = s.hub[i].id;
         memcpy(p.name, s.hub[i].name, sizeof p.name);
-        p.ip = ip;
+        p.at = {ip, s.port[i] ? s.port[i] : uint16_t{80}};
     }
 }
 
@@ -233,7 +248,8 @@ bool Core::take_changed(Stored* out) {
     for (size_t i = 0; i < n_; i++) {
         out->hub[i].id = peer_[i].id;
         memcpy(out->hub[i].name, peer_[i].name, sizeof peer_[i].name);
-        memcpy(out->hub[i].ip, &peer_[i].ip, 4);
+        memcpy(out->hub[i].ip, &peer_[i].at.ip, 4);
+        out->port[i] = peer_[i].at.port == 80 ? 0 : peer_[i].at.port;
     }
     return true;
 }
@@ -306,10 +322,10 @@ Err Core::remove(const char* name) {
     return Err::NONE;
 }
 
-Err Core::add(const char* ip) {
-    uint32_t v;
+Err Core::add(const char* addr) {
+    Addr v;
     if (!in_group()) return Err::NO_GROUP;
-    if (!parse_ip(ip, &v)) return Err::BAD_IP;
+    if (!parse_addr(addr, &v)) return Err::BAD_IP;
     note_ = Err::NONE;
     ask(v);
     return Err::NONE;
@@ -353,20 +369,20 @@ size_t Core::state_json(char* out, size_t cap, int64_t now) const {
     }
     bool looking = search_ || busy_ || n_ask_;
     for (size_t i = 0; i < n_; i++) looking |= peer_[i].greet;
-    char ip[16];
+    char at[kAddrText];
     put("{\"group\":true,\"name\":\"%s\",\"searching\":%s,\"hubs\":[", name_, looking ? "true" : "false");
     for (size_t i = 0; i < n_; i++) {
         const Peer& p = peer_[i];
-        ip_text(p.ip, ip);
-        put("%s{\"name\":\"%s\",\"ip\":\"%s\",\"up\":%s,\"error\":\"%s\",\"lost\":%" PRIu32, i ? "," : "", p.name, ip,
+        addr_text(p.at, at);
+        put("%s{\"name\":\"%s\",\"ip\":\"%s\",\"up\":%s,\"error\":\"%s\",\"lost\":%" PRIu32, i ? "," : "", p.name, at,
             p.seen == Seen::NEVER ? "null" : p.seen == Seen::UP ? "true" : "false", err_word(p.err), p.lost);
         if (p.ok_ms) put(",\"ago_s\":%lld", static_cast<long long>((now - p.ok_ms) / 1000));
         put("%s", "}");
     }
     put("%s", "]");
     if (note_ != Err::NONE) {
-        ip_text(note_ip_, ip);
-        put(",\"note\":{\"ip\":\"%s\",\"error\":\"%s\"}", ip, err_word(note_));
+        addr_text(note_at_, at);
+        put(",\"note\":{\"ip\":\"%s\",\"error\":\"%s\"}", at, err_word(note_));
     }
     put("%s", "}");
     return n;
@@ -410,7 +426,11 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     const char *op = d["op"], *from = d["from"], *m = d["mac"];
     Id id;
     if (!op || !m || !parse_id(from, &id)) return error(out, cap, 400, "bad");
-    if (!strcmp(op, "hello")) return on_hello(from, d["name"], d["nonce"], m, from_ip, now, out, cap);
+    if (!strcmp(op, "hello")) {
+        const int port = d["port"].isNull() ? 80 : d["port"] | 0;
+        if (port < 1 || port > 65535) return error(out, cap, 400, "bad");
+        return on_hello(from, d["name"], d["nonce"], m, {from_ip, static_cast<uint16_t>(port)}, now, out, cap);
+    }
     if (strcmp(op, "event")) return error(out, cap, 400, "bad");
 
     const char *to = d["to"], *event = d["event"];
@@ -440,7 +460,7 @@ int Core::handle(const char* body, size_t n, uint32_t from_ip, int64_t now, char
     return 200;
 }
 
-int Core::on_hello(const char* from, const char* name, const char* nonce, const char* m, uint32_t ip, int64_t now, char* out,
+int Core::on_hello(const char* from, const char* name, const char* nonce, const char* m, Addr at, int64_t now, char* out,
                    size_t cap) {
     uint8_t raw[16];
     Id id;
@@ -454,7 +474,7 @@ int Core::on_hello(const char* from, const char* name, const char* nonce, const 
     Peer* p = by_id(id);
     if (!p && n_ == kPeersMax) return error(out, cap, 409, "full");
     // Nothing is stored here: this may be an old message sent again from anywhere. Ask that address who it is.
-    if (!p || p->ip != ip || strcmp(p->name, name)) ask(ip);
+    if (!p || !(p->at == at) || strcmp(p->name, name)) ask(at);
     else if (p->seen != Seen::UP) p->greet = true;
     if (!session_ok(now, kSessionMs)) {
         hooks_.random(&session_, sizeof session_);
@@ -472,18 +492,19 @@ int Core::on_hello(const char* from, const char* name, const char* nonce, const 
 
 // ── what the task does ───────────────────────────────────────────────────
 
-void Core::hello(uint32_t ip, Job* job) {
+void Core::hello(Addr at, Job* job) {
     job->kind = Job::HELLO;
-    job->ip = ip;
+    job->at = at;
     uint8_t raw[16];
     hooks_.random(raw, sizeof raw);
     to_hex(raw, sizeof raw, job->nonce);
-    char text[kTextMax], sig[65] = "", me[13];
+    char text[kTextMax], sig[65] = "", me[13], port[16] = "";
     id_hex(id_, me);
     hello_text(text, me, name_, job->nonce);
     mac(text, sig);
-    snprintf(job->body, sizeof job->body, "{\"op\":\"hello\",\"from\":\"%s\",\"name\":\"%s\",\"nonce\":\"%s\",\"mac\":\"%s\"}", me, name_,
-             job->nonce, sig);
+    if (port_ != 80) snprintf(port, sizeof port, ",\"port\":%u", port_);
+    snprintf(job->body, sizeof job->body, "{\"op\":\"hello\",\"from\":\"%s\",\"name\":\"%s\",\"nonce\":\"%s\",\"mac\":\"%s\"%s}", me, name_,
+             job->nonce, sig, port);
 }
 
 static void until(int64_t t, int64_t now, Job* job) { job->wait_ms = std::clamp<int64_t>(t - now, 1, job->wait_ms); }
@@ -522,7 +543,7 @@ bool Core::next_event(bool down, int64_t now, Job* job) {
     Peer* p = by_id(o->to);
     job->known = true;
     job->to = p->id;
-    if (!p->session) { hello(p->ip, job); return true; }
+    if (!p->session) { hello(p->at, job); return true; }
     if (!o->seq) o->seq = ++p->sent;
     char text[kTextMax], sig[65] = "", me[13], to[13];
     id_hex(id_, me);
@@ -530,7 +551,7 @@ bool Core::next_event(bool down, int64_t now, Job* job) {
     event_text(text, me, to, p->session, o->seq, o->hop, o->event);
     mac(text, sig);
     job->kind = Job::EVENT;
-    job->ip = p->ip;
+    job->at = p->at;
     job->no = o->no;
     snprintf(job->body, sizeof job->body, "{\"op\":\"event\",\"from\":\"%s\",\"to\":\"%s\",\"session\":\"%016" PRIx64
              "\",\"seq\":%" PRIu32 ",\"hop\":%u,\"event\":\"%s\",\"mac\":\"%s\"}", me, to, p->session, o->seq, o->hop, o->event, sig);
@@ -539,10 +560,10 @@ bool Core::next_event(bool down, int64_t now, Job* job) {
 
 bool Core::next_hello(int64_t now, Job* job) {
     if (n_ask_) {
-        const uint32_t ip = ask_[0];
+        const Addr at = ask_[0];
         std::move(ask_ + 1, ask_ + n_ask_, ask_);
         n_ask_--;
-        hello(ip, job);
+        hello(at, job);
         return true;
     }
     for (size_t i = 0; i < n_; i++) {
@@ -550,7 +571,7 @@ bool Core::next_hello(int64_t now, Job* job) {
         peer_[i].greet = false;
         job->known = true;
         job->to = peer_[i].id;
-        hello(peer_[i].ip, job);
+        hello(peer_[i].at, job);
         return true;
     }
     if (!search_) return false;
@@ -569,8 +590,8 @@ void Core::found(const Found* f, size_t n) {
         if (f[i].id == id_) continue;
         const Peer* p = by_id(f[i].id);
         // One with two addresses (cable and Wi-Fi) stays at the one it is known by, while it answers there.
-        const bool there = p && p->seen != Seen::DOWN && std::any_of(f, f + n, [&](const Found& x) { return x.id == p->id && x.ip == p->ip; });
-        if (!there) ask(f[i].ip);
+        const bool there = p && p->seen != Seen::DOWN && std::any_of(f, f + n, [&](const Found& x) { return x.id == p->id && x.at == p->at; });
+        if (!there) ask(f[i].at);
     }
 }
 
@@ -584,29 +605,29 @@ void Core::failed(Peer& p, Err e, int64_t now) {
 
 // The signed answer to this hub's hello: only this stores, moves or renames a neighbour.
 void Core::met(const Job& job, const Id& id, const char* name, uint64_t session, uint32_t seq, int64_t now) {
-    if (note_ip_ == job.ip) note_ = Err::NONE;
+    if (note_at_ == job.at) note_ = Err::NONE;
     if (job.known && job.to != id)
         if (Peer* gone = by_id(job.to)) failed(*gone, Err::NOT_A_HUB, now);   // its address is this other hub's now
     Peer* p = by_id(id);
     const bool free = id != id_ && name_free(name, id);
     if (!p) {
         const Err e = id == id_ ? Err::SELF : !free ? Err::NAME_TAKEN : n_ == kPeersMax ? Err::FULL : Err::NONE;
-        if (e != Err::NONE) { note_ip_ = job.ip; note_ = e; return; }
+        if (e != Err::NONE) { note_at_ = job.at; note_ = e; return; }
         p = &peer_[n_++];
         *p = Peer{};
         p->id = id;
     }
-    char at[16];
-    ip_text(job.ip, at);
+    char at[kAddrText];
+    addr_text(job.at, at);
     if (free && strcmp(p->name, name)) {
         if (p->name[0]) logf(false, "neighbour hub %s is now called %s", p->name, name);
         else logf(false, "neighbour hub %s at %s", name, at);
         snprintf(p->name, sizeof p->name, "%s", name);
         changed_ = true;
     }
-    if (p->ip != job.ip) {
-        if (p->ip) logf(false, "neighbour hub %s is now at %s", p->name, at);
-        p->ip = job.ip;
+    if (!(p->at == job.at)) {
+        if (p->at.ip) logf(false, "neighbour hub %s is now at %s", p->name, at);
+        p->at = job.at;
         changed_ = true;
     }
     p->seen = Seen::UP;
@@ -673,7 +694,7 @@ void Core::done(const Job& job, int status, const char* answer, size_t n, int64_
         for (const Err x : {Err::SELF, Err::NAME_TAKEN, Err::FULL}) if (!strcmp(word, err_word(x))) e = x;
     }
     if (p) return failed(*p, e, now);
-    note_ip_ = job.ip;
+    note_at_ = job.at;
     note_ = e;
 }
 
