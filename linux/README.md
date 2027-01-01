@@ -77,7 +77,8 @@ list of processes. Not tried on a real access point yet.
 What was saved stays: every change is written to a journal first, and the next start finishes what was cut off. Only a script
 may be the one before the last change when the power goes within seconds after it, never half of one. A full disk does not
 stop the saving; when the disk refuses it (read-only, worn out), the page says that changes are not being saved. A hub that
-starts from a folder it cannot write works with what was saved last, and every change is gone after the next start.
+starts from a folder it cannot write works with what was saved last, and every change is gone after the next start; it refuses
+to make a new Zigbee network, to take one over from another hub, to reset the network and to erase the storage.
 To put back a copy of the data, stop the hub and replace the whole folder.
 
 For the day the card dies: Settings > Backup makes the full backup, everything the hub keeps in one encrypted file. A new

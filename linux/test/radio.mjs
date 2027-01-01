@@ -5,7 +5,7 @@
 // hears it, comes back after a restart -- and never touches a network that is not its own.
 //   node radio.mjs <zhacd>
 import { spawn } from 'node:child_process';
-import { createWriteStream, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, createWriteStream, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -193,6 +193,18 @@ try {
   await late.start();
   check('leaves a stick alone when only a mark of the other system is left', (await late.status()).radio_error === 'stick_foreign_network' && used.events.length === 0, text(used.events));
   await late.stop();
+
+  if (process.getuid()) {   // root can write everywhere
+    const files = () => readdirSync(late.dir).map((f) => join(late.dir, f)).filter((f) => statSync(f).isFile());
+    for (const f of files()) chmodSync(f, 0o400);
+    chmodSync(late.dir, 0o500);
+    late.stick = await stick();
+    await late.start();
+    await until(async () => (await late.status()).radio_error, 20000);
+    check('makes no network it could not remember', !late.stick.did('formed') && !late.stick.did('erased') && (await late.status()).radio_error === 'radio_init_failed', text(late.stick.events).slice(0, 300));
+    await late.stop();
+    chmodSync(late.dir, 0o700);
+  }
 
   const old = new Hub('old', await stick('--product=0'));
   await old.start();

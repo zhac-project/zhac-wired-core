@@ -3,6 +3,7 @@
 #include "backup_linux.h"
 #include "esp_log.h"
 #include "lua_engine_scripts.h"
+#include "sys_state.h"
 #include <algorithm>
 #include <cstring>
 #include <dirent.h>
@@ -118,6 +119,7 @@ Flash* backup_scripts() {
 Flash* backup_stage(bool fresh) {
     if (s_stage.fd >= 0) close(s_stage.fd);
     s_stage.fd = open(kFile, O_RDWR | O_CLOEXEC | (fresh ? O_CREAT | O_TRUNC : 0), 0600);
+    if (s_stage.fd < 0 && !fresh && errno != ENOENT) sys_note_start_failure("full restore: waiting, but the data folder cannot be written");
     return s_stage.fd >= 0 ? &s_stage : nullptr;
 }
 

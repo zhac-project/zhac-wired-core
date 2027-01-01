@@ -70,8 +70,8 @@ static bool apply(const std::vector<uint8_t>& journal) {
 }
 
 static bool failed() {
-    s_errno = errno;
-    fprintf(stderr, "zhacd: the data folder cannot be written: %s\n", strerror(s_errno));
+    const int e = errno;
+    if (s_errno.exchange(e) != e) fprintf(stderr, "zhacd: the data folder cannot be written: %s\n", strerror(e));
     return false;
 }
 const char* storage_save_error() { return s_errno ? strerrordesc_np(s_errno) : nullptr; }
@@ -139,31 +139,40 @@ void storage_open() {
     s_journal = open("journal", O_RDWR | O_CREAT | O_CLOEXEC | (made ? O_TRUNC : 0), 0600);
     const int dir = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (s_file < 0 || s_journal < 0 || dir < 0 || fsync(dir)) {
+        if (made) {   // nothing was saved yet: say it before somebody sets up the hub, and at the next start too
+            const int e = errno;
+            unlink("storage.bin");
+            errno = e;
+            fail("storage.bin");
+        }
         read_only();
         close(s_file), close(s_journal);
         s_file = open("storage.bin", O_RDONLY | O_CLOEXEC);
         s_journal = open("journal", O_RDONLY | O_CLOEXEC);
+        if (s_journal < 0 && errno != ENOENT) fail("journal");   // storage.bin may be half written, and nothing would tell
     }
     close(dir);
     const off_t size = lseek(s_file, 0, SEEK_END), jsize = s_journal < 0 ? 0 : lseek(s_journal, 0, SEEK_END);
     if (size < 0 || jsize < 0) fail("storage.bin");
     if (size % kPage) { errno = EINVAL; fail("storage.bin"); }
     s_saved.resize(size);
-    if (pread(s_file, s_saved.data(), size, 0) != size) fail("storage.bin");
 
     std::vector<uint8_t> j(jsize);
     if (jsize && pread(s_journal, j.data(), j.size(), 0) != jsize) fail("journal");
     const auto* h = reinterpret_cast<const Head*>(j.data());
-    if (j.size() > sizeof(Head) && !memcmp(h->magic, kMagic, sizeof h->magic) && h->size <= j.size() - sizeof(Head) && h->size % sizeof(Page) == 0
-        && h->crc == esp_rom_crc32_le(0, j.data() + sizeof(Head), h->size)) {
+    const bool whole = j.size() > sizeof(Head) && !memcmp(h->magic, kMagic, sizeof h->magic) && h->size <= j.size() - sizeof(Head) && h->size % sizeof(Page) == 0
+        && h->crc == esp_rom_crc32_le(0, j.data() + sizeof(Head), h->size);
+    const auto* p = reinterpret_cast<const Page*>(j.data() + sizeof(Head));
+    const size_t n = whole ? h->size / sizeof(Page) : 0;
+    for (size_t i = 0; i < n; i++)
+        if (p[i].at % kPage || p[i].at >= s_saved.size()) { errno = EINVAL; fail("journal"); }
+    if (n && !s_read_only) {   // before the file is read: a page torn by the power cut can be unreadable until it is written
         j.resize(sizeof(Head) + h->size);
-        const auto* p = reinterpret_cast<const Page*>(j.data() + sizeof(Head));
-        for (size_t i = 0; i < h->size / sizeof(Page); i++)
-            if (p[i].at % kPage || p[i].at >= s_saved.size()) { errno = EINVAL; fail("journal"); }
-        if (!s_read_only && !apply(j)) read_only();
-        if (s_read_only) for (size_t i = 0; i < h->size / sizeof(Page); i++) memcpy(&s_saved[p[i].at], p[i].data, kPage);
-        else printf("zhacd: finished the save a power cut had stopped\n");
+        if (apply(j)) printf("zhacd: finished the save a power cut had stopped\n");
+        else read_only();
     }
+    if (pread(s_file, s_saved.data(), size, 0) != size) fail("storage.bin");
+    if (s_read_only) for (size_t i = 0; i < n; i++) memcpy(&s_saved[p[i].at], p[i].data, kPage);
     // IDF opens a file for writing and maps it; only its size counts, the content comes from s_saved.
     const int shape = memfd_create("storage", MFD_CLOEXEC);
     if (shape < 0 || ftruncate(shape, size)) fail("memory for the storage");
@@ -209,7 +218,10 @@ esp_err_t __real_nvs_commit(nvs_handle_t h);
 esp_err_t __wrap_nvs_commit(nvs_handle_t h) {
     const esp_err_t e = __real_nvs_commit(h);
     if (!s_nvs_locks) { fprintf(stderr, "zhacd: NVS has no lock: did IDF rename nvs::Lock?\n"); abort(); }
-    return e != ESP_OK || t_later || storage_save() ? e : ESP_FAIL;
+    if (e != ESP_OK || t_later || storage_save()) return e;
+    // Read-only: the change lives in memory and the page says so. An error would only be tried again for ever. Who must know
+    // that it is on the disk asks storage_save().
+    return s_read_only || s_errno == EROFS ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t __real_esp_partition_write(const esp_partition_t* p, size_t at, const void* src, size_t n);

@@ -27,6 +27,9 @@
 #include "edit_lock.h"
 #include "ws_server.h"
 #include "sys_state.h"
+#ifdef CONFIG_IDF_TARGET_LINUX
+#include "storage.h"
+#endif
 #include "event_bus.h"
 #include "esp_log.h"
 #include "device_cmd.h"
@@ -2191,9 +2194,20 @@ static esp_err_t erase_storage_keeping_pin() {
     return ESP_OK;
 }
 
+#ifdef CONFIG_IDF_TARGET_LINUX
+static bool can_save(int fd, uint32_t id) {   // what is erased in memory alone comes back with the restart
+    if (storage_save()) return true;
+    send_err(fd, id, "the data folder cannot be written -- nothing was changed");
+    return false;
+}
+#else
+static bool can_save(int, uint32_t) { return true; }
+#endif
+
 // Erase the hub's storage on the owner's explicit request -- the boot path
 // never does it by itself any more (see main.cpp). Gated like every command.
 static void cmd_storage_reset(int fd, uint32_t id) {
+    if (!can_save(fd, id)) return;
     ESP_LOGW(TAG, "storage reset requested -- erasing NVS and restarting");
     const esp_err_t e = erase_storage_keeping_pin();
     reply_ok_or_err(fd, id, e == ESP_OK, esp_err_to_name(e));
@@ -2204,6 +2218,7 @@ static void cmd_storage_reset(int fd, uint32_t id) {
 }
 
 static void cmd_zigbee_reset(int fd, uint32_t id) {
+    if (!can_save(fd, id)) return;
     if (!zigbee_force_recommission()) {
         send_err(fd, id, "the Zigbee network reset could not be saved -- nothing was changed");
         return;

@@ -10,6 +10,9 @@ StartLimitIntervalSec=0
 User=zhac
 StateDirectory=zhac
 StateDirectoryMode=0700
+# For what a restart must know (why it happened), also when the card has become read-only.
+RuntimeDirectory=zhac
+RuntimeDirectoryPreserve=restart
 EnvironmentFile=-/etc/default/zhac
 ExecStart=/usr/bin/zhacd /var/lib/zhac
 # "Restart hub" on the page ends the program too.

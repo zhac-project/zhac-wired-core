@@ -293,6 +293,7 @@ static bool mine_load(Mine& m) {
     nvs_close(h);
     return ok;
 }
+bool storage_save();   // linux/main/storage.h: on a read-only card nvs_commit says yes, and the next start would not know the network
 static bool mine_save(const uint8_t ext[8], bool made) {
     Mine m{s_ieee, {}, made};
     std::memcpy(m.ext, ext, 8);
@@ -300,7 +301,7 @@ static bool mine_save(const uint8_t ext[8], bool made) {
     if (nvs_open_from_partition(s_partition, kNs, NVS_READWRITE, &h) != ESP_OK) return false;
     const bool ok = nvs_set_blob(h, kKey, &m, sizeof m) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
-    return ok;
+    return ok && storage_save();
 }
 // Firmware versions differ in the byte order they keep it in; 64 random bits match backwards only when they are ours.
 static bool same(const uint8_t a[8], const uint8_t b[8]) { return std::equal(a, a + 8, b) || std::equal(a, a + 8, std::reverse_iterator(b + 8)); }

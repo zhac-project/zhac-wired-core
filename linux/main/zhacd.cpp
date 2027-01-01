@@ -71,10 +71,9 @@ int main(int argc, char** argv) {
     if (lock < 0) {   // a card that became read-only: storage_open goes on without saving
         const int e = errno;
         lock = open("lock", O_RDONLY | O_CLOEXEC);
-        errno = e;
+        if (lock < 0 && access("storage.bin", R_OK)) { errno = e; fail("the data folder cannot be written"); }
     }
-    if (lock < 0) fail("the data folder cannot be written");
-    if (flock(lock, LOCK_EX | LOCK_NB)) fail(errno == EWOULDBLOCK ? "another zhacd uses this folder" : "lock");
+    if (lock >= 0 && flock(lock, LOCK_EX | LOCK_NB)) fail(errno == EWOULDBLOCK ? "another zhacd uses this folder" : "lock");
     kept_read();
     storage_open();
     clock_start();
