@@ -21,6 +21,9 @@ contents become the release-tag annotation at `just release`.
 
 ### Fixed
 
+- **A newly paired device could keep a generic description until its page was opened or the hub restarted.** It happened when
+  the device's model arrived while one of its messages was being read: the presses of a button, for example, reached no rule
+  and no MQTT topic. In the same case a plug's meter was not polled until a restart.
 - **Diagnostics said that a frame it could not decode was last seen about 57 years ago.** Its age was the calendar's time minus
   the time since the hub's start; it is right now.
 
