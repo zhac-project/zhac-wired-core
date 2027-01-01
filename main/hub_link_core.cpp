@@ -474,7 +474,9 @@ int Core::on_hello(const char* from, const char* name, const char* nonce, const 
     Peer* p = by_id(id);
     if (!p && n_ == kPeersMax) return error(out, cap, 409, "full");
     // Nothing is stored here: this may be an old message sent again from anywhere. Ask that address who it is.
-    if (!p || !(p->at == at) || strcmp(p->name, name)) ask(at);
+    // One address of a computer at a time: a list full of ports would leave no room for an address the user types in.
+    const bool asking = std::any_of(ask_, ask_ + n_ask_, [&](const Addr& w) { return w.ip == at.ip; });
+    if (!p || !(p->at == at) || strcmp(p->name, name)) { if (!asking) ask(at); }
     else if (p->seen != Seen::UP) p->greet = true;
     if (!session_ok(now, kSessionMs)) {
         hooks_.random(&session_, sizeof session_);

@@ -559,6 +559,14 @@ static void test_ports() {
         post(a.addr, b.addr, m, &ans);
         run(6000);
         CHECK(!memcmp(&was, &a.flash, sizeof was), "  another port written into an old hello: the neighbour does not move");
+        for (int port = 9300; port < 9320; port++) {
+            m = hello;
+            post(a.addr, b.addr, m.replace(m.find("9000"), 4, std::to_string(port)), &ans);
+        }
+        s_now = &a;
+        a.core->add("192.168.7.77");
+        run(6000);
+        CHECK(has(a.state(), "192.168.7.77"), "  many of them at once leave room for an address typed in");
         a.mdns = b.mdns = false;
         b.addr = ip(2, 9100);
         b.boot();
