@@ -3,7 +3,8 @@
 //
 // esp_zb_interview.cpp's do_interview, cut out at build time (see CMakeLists.txt) against a fake pool and radio: the
 // device's record has its model before an alarm zone enrols (a zone may send its status the moment it is enrolled, and
-// a frame of a device without a model is not decoded), and the zone's status is read once after that.
+// a frame of a device without a model is not decoded), what was looked up without that model is forgotten, and the zone's
+// status is read once after that.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -42,6 +43,7 @@ static uint32_t esp_zigbee_backend_wall_clock_s() { return 0; }
 static void zhac_adapter_register_endpoint(uint64_t, uint8_t, uint16_t, uint16_t, const uint16_t*, uint8_t, const uint16_t*, uint8_t) {}
 static int zhac_adapter_app_version(uint64_t) { return -1; }
 static bool zhac_adapter_has_def(uint64_t, const char* m, const char*) { return m != nullptr; }
+static void zhac_adapter_invalidate_def_cache(uint64_t) { g_log.push_back(std::string("forget, pool model '") + g_dev.model_id + "'"); }
 static uint8_t zhac_adapter_power_source_override(const char*, const char*) { return 0; }
 static bool zigbee_pool_with_device(uint64_t, void (*fn)(ZapDevice*, void*), void* ctx) { fn(&g_dev, ctx); return true; }
 static bool zigbee_pool_snapshot(uint64_t, ZapDevice* out) { *out = g_dev; return true; }
@@ -80,10 +82,10 @@ static bool run(bool awake, bool repair) {
 int main() {
     using Log = std::vector<std::string>;
     expect("a new smoke sensor: its model is in the pool before the zone enrols, then its status is read",
-           run(true, false) && g_log == Log{"enrol, pool model 'TS0205'", "status 1, pool model 'TS0205'", "save", "configure"} &&
+           run(true, false) && g_log == Log{"forget, pool model 'TS0205'", "enrol, pool model 'TS0205'", "status 1, pool model 'TS0205'", "save", "configure"} &&
                !(g_dev.flags & ZAP_DEV_FIX_CIE));
     expect("a zone that did not enrol: no status read now, the repair flag is set and saved",
-           run(true, true) && g_log == Log{"enrol, pool model 'TS0205'", "save", "configure"} &&
+           run(true, true) && g_log == Log{"forget, pool model 'TS0205'", "enrol, pool model 'TS0205'", "save", "configure"} &&
                (g_dev.flags & ZAP_DEV_FIX_CIE) && (g_saved_flags & ZAP_DEV_FIX_CIE));
     expect("asleep, no identity: nothing read or saved, the repair does it later",
            !run(false, false) && g_log == Log{"enrol, pool model ''"} && (g_dev.flags & ZAP_DEV_FIX_CIE));
