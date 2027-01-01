@@ -15,8 +15,9 @@ contents become the release-tag annotation at `just release`.
 
 - **Neighbour hubs: a hub whose page is on another port than 80.** The hubs find it by themselves (the mDNS record and the
   hub's own greeting say the port), and an address may be typed in as `192.168.1.20:8080`. `GET /api/hubs` shows the port
-  behind the address when it is not 80. A board stays on port 80; every hub of the group that is to reach such a hub needs
-  this version. Hubs with an older version keep working with all the others.
+  behind the address when it is not 80. A board stays on port 80. Such a hub and a hub with an older version cannot exchange
+  events, in neither direction; update both. Hubs with an older version keep working with all the others. A hub that has such a
+  neighbour and goes back to an older version has to join the group again.
 
 ### Fixed
 

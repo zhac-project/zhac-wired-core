@@ -15,6 +15,8 @@
 //   - A neighbour is stored, moved or renamed only from the answer to this hub's own hello. What a hello from outside
 //     says only makes this hub ask back, so a recorded one that is sent again moves nothing. This is also why its `port`
 //     (a hub whose page is not on port 80 sends it) may stand outside the HMAC, where an older firmware does not look.
+//     Somebody who passes messages on while they are sent can stand between two hubs: they can hold events back then, not
+//     make or change one.
 //
 // Not thread-safe: hub_link.cpp holds a mutex around every call. No call waits for anything.
 #pragma once
