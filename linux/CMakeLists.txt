@@ -29,6 +29,13 @@ idf_build_set_property(COMPILE_OPTIONS "-Uunix" APPEND)   # GNU C++ predefines i
 idf_build_set_property(COMPILE_OPTIONS "SHELL:-include ${CMAKE_CURRENT_LIST_DIR}/shim/old_glibc.h" APPEND)
 idf_build_set_property(LINK_OPTIONS "-static-libstdc++;-static-libgcc" APPEND)
 
+# SANITIZE=address,undefined or thread: a program that says what it does wrong (README.md, Tests). The generated
+# device definitions are left out: tables, thousands of files.
+if(DEFINED ENV{SANITIZE})
+    idf_build_set_property(COMPILE_OPTIONS "-fsanitize=$ENV{SANITIZE};-fno-omit-frame-pointer;-Wno-error" APPEND)   # gcc warns wrongly about checked code
+    idf_build_set_property(LINK_OPTIONS "-fsanitize=$ENV{SANITIZE};-static-libasan;-static-libubsan;-static-libtsan" APPEND)
+endif()
+
 project(zhacd)
 
 idf_component_get_property(lua georgik__lua COMPONENT_LIB)
@@ -49,3 +56,9 @@ foreach(p COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS LINK_LIBRARIES INTERFACE_LIN
 endforeach()
 idf_component_get_property(ws espressif__esp_websocket_client COMPONENT_LIB)
 target_compile_options(${ws} PRIVATE -Wno-overflow)   # keeps portMAX_DELAY in an int: -1, and back again unharmed
+if(DEFINED ENV{SANITIZE})
+    idf_component_get_property(adapter zhc_adapter COMPONENT_LIB)
+    get_target_property(files ${adapter} SOURCES)
+    list(FILTER files INCLUDE REGEX "/definitions/.*/generated/")
+    set_source_files_properties(${files} TARGET_DIRECTORY ${adapter} PROPERTIES COMPILE_OPTIONS -fno-sanitize=all)
+endif()

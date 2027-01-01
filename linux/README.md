@@ -115,4 +115,5 @@ Two more look for input that brings the hub down: `test/frames.mjs` sends frames
 models whose formats are the most involved, and `test/nonsense.mjs` calls every command and route of the API with
 wrong values (run it without a network: some of them call out). They say most about a program built with
 `SANITIZE=address,undefined` in the environment, which stops at the first bad memory access and reports undefined
-behaviour; keep such a build in a folder of its own.
+behaviour. `SANITIZE=thread` reports what two tasks use at once (start it with `setarch -R`); single flags and
+pointers set once at the start are in there too, as on the boards. Keep such builds in folders of their own.
