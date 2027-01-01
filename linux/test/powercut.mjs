@@ -62,7 +62,7 @@ const refused = [];        // the last safe moment before a page was refused
 let failed = 0;
 try {
   mkdirSync(snaps);
-  execFileSync('cc', ['-shared', '-fPIC', '-O2', '-o', lib, join(dirname(fileURLToPath(import.meta.url)), 'snap.c')]);
+  execFileSync(process.env.CC ?? 'cc', ['-shared', '-fPIC', '-O2', '-o', lib, join(dirname(fileURLToPath(import.meta.url)), 'snap.c')]);
   const live = join(top, 'live');
   const hub = new Hub(live, { LD_PRELOAD: lib, SNAP_DIR: snaps });
   await hub.up();

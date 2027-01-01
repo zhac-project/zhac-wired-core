@@ -17,7 +17,7 @@ const check = (what, ok, more = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const answers = (port) => fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
 
-execFileSync('cc', ['-shared', '-fPIC', '-O2', '-o', lib, join(dirname(fileURLToPath(import.meta.url)), 'hang.c')]);
+execFileSync(process.env.CC ?? 'cc', ['-shared', '-fPIC', '-O2', '-o', lib, join(dirname(fileURLToPath(import.meta.url)), 'hang.c')]);
 const parts = { httpd: 'the web server task has not answered', TaskEventBus: 'the event pump has not answered', TaskLua: 'TaskLua has not answered', TaskSupervisor: 'TaskSupervisor has not answered', nothing: '' };
 const hubs = Object.entries(parts).map(([part, says], i) => {
   const dir = join(root, part), port = base + i, log = openSync(`${dir}.log`, 'a', 0o600);   // holds the token: never printed

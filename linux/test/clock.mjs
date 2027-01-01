@@ -44,7 +44,7 @@ const right = async (hub) => (await hub.set()) === true && Math.abs(await off())
 const now = () => Math.floor(Date.now() / 1000);
 
 try {
-  execFileSync('cc', ['-shared', '-fPIC', '-O2', '-o', lib, join(here, 'clock.c')]);
+  execFileSync(process.env.CC ?? 'cc', ['-shared', '-fPIC', '-O2', '-o', lib, join(here, 'clock.c')]);
   const power_cut = { behind: '', rtc0: 1000 };   // the chip's own clock: no battery, so from 1970
   boot();
   computer(power_cut);
