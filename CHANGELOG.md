@@ -11,6 +11,11 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Diagnostics said that a frame it could not decode was last seen about 57 years ago.** Its age was the calendar's time minus
+  the time since the hub's start; it is right now.
+
 ## [v2026123101] - 2026-12-31
 
 Wall panels connect straight to the hub, rules get conditions and home modes, and several hubs can work together. Both boards.
