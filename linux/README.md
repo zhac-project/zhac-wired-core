@@ -76,8 +76,9 @@ list of processes. Not tried on a real access point yet.
 
 What was saved stays: every change is written to a journal first, and the next start finishes what was cut off. Only a script
 may be the one before the last change when the power goes within seconds after it, never half of one. A full disk does not
-stop the saving; when the disk refuses it (read-only, worn out), the page says that changes are not being saved. To
-put back a copy of the data, stop the hub and replace the whole folder.
+stop the saving; when the disk refuses it (read-only, worn out), the page says that changes are not being saved. A hub that
+starts from a folder it cannot write works with what was saved last, and every change is gone after the next start.
+To put back a copy of the data, stop the hub and replace the whole folder.
 
 For the day the card dies: Settings > Backup makes the full backup, everything the hub keeps in one encrypted file. A new
 hub takes it there too; with the same stick the devices go on without pairing. A backup of a board is refused, and a board
@@ -121,6 +122,7 @@ node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli 
 node test/hubs.mjs build/zhacd.elf                       # two hubs in one group, each on its own port
 node test/backup.mjs build/zhacd.elf                     # the full backup of one hub on another
 node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
+node test/readonly.mjs build/zhacd.elf                   # a data folder that cannot be written (not as root)
 node test/hang.mjs build/zhacd.elf                       # a part or a script that hangs, a paused hub: four minutes
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol

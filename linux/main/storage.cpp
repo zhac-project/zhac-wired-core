@@ -5,7 +5,8 @@
 // its writes: the new one first, then the old one is marked erased, often in another page. A file does not keep that
 // order: the kernel writes back what it likes first, and a power cut could leave neither. So a save (nvs_commit, or the
 // end of the program) is all or nothing: the changed pages go to the file "journal" first, then to storage.bin, and a
-// journal found whole at the start is written once more. test/powercut.mjs checks it.
+// journal found whole at the start is written once more. test/powercut.mjs checks it. A folder that cannot be written when
+// the hub starts (a worn-out card turns read-only) is used as it is: changes stay in memory (test/readonly.mjs).
 #include "esp_partition.h"
 #include "esp_private/partition_linux.h"
 #include "esp_rom_crc.h"
@@ -42,6 +43,7 @@ static std::vector<uint8_t> s_saved;   // as it is in storage.bin
 static std::vector<uint8_t> s_left;    // a journal that did not get into storage.bin whole
 static std::atomic<int> s_errno{0};    // why the last save failed
 static int s_file = -1, s_journal = -1;
+static bool s_read_only = false;      // since the start: nothing is saved
 
 static bool put(int fd, const void* data, size_t n, off_t at) {
     for (const char* p = static_cast<const char*>(data); n;) {
@@ -76,6 +78,7 @@ const char* storage_save_error() { return s_errno ? strerrordesc_np(s_errno) : n
 
 bool storage_save() {
     std::lock_guard saving(s_saving);
+    if (s_read_only) return false;
     if (!s_now) return true;
     // storage.bin may be half old and half new now, and only this journal can mend that: first it, then another.
     if (!s_left.empty()) {
@@ -113,6 +116,12 @@ bool storage_save() {
     exit(1);
 }
 
+static void read_only() {
+    failed();
+    s_read_only = true;
+    fprintf(stderr, "zhacd: going on with what was saved; changes last until the next start\n");
+}
+
 // A new storage file looks like erased flash with the partition table in it. Written beside and renamed: a power cut
 // leaves either no file or a whole one.
 static bool make_storage() {
@@ -128,16 +137,22 @@ void storage_open() {
     const bool made = make_storage();   // an old journal does not belong to a new file
     s_file = open("storage.bin", O_RDWR | O_CLOEXEC);
     s_journal = open("journal", O_RDWR | O_CREAT | O_CLOEXEC | (made ? O_TRUNC : 0), 0600);
-    const off_t size = lseek(s_file, 0, SEEK_END), jsize = lseek(s_journal, 0, SEEK_END);
-    if (s_file < 0 || s_journal < 0 || size < 0 || jsize < 0) fail("storage.bin");
-    if (size % kPage) { errno = EINVAL; fail("storage.bin"); }
     const int dir = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0 || fsync(dir)) fail("the data folder");
+    if (s_file < 0 || s_journal < 0 || dir < 0 || fsync(dir)) {
+        read_only();
+        close(s_file), close(s_journal);
+        s_file = open("storage.bin", O_RDONLY | O_CLOEXEC);
+        s_journal = open("journal", O_RDONLY | O_CLOEXEC);
+    }
     close(dir);
+    const off_t size = lseek(s_file, 0, SEEK_END), jsize = s_journal < 0 ? 0 : lseek(s_journal, 0, SEEK_END);
+    if (size < 0 || jsize < 0) fail("storage.bin");
+    if (size % kPage) { errno = EINVAL; fail("storage.bin"); }
     s_saved.resize(size);
+    if (pread(s_file, s_saved.data(), size, 0) != size) fail("storage.bin");
 
     std::vector<uint8_t> j(jsize);
-    if (pread(s_journal, j.data(), j.size(), 0) != jsize) fail("journal");
+    if (jsize && pread(s_journal, j.data(), j.size(), 0) != jsize) fail("journal");
     const auto* h = reinterpret_cast<const Head*>(j.data());
     if (j.size() > sizeof(Head) && !memcmp(h->magic, kMagic, sizeof h->magic) && h->size <= j.size() - sizeof(Head) && h->size % sizeof(Page) == 0
         && h->crc == esp_rom_crc32_le(0, j.data() + sizeof(Head), h->size)) {
@@ -145,14 +160,18 @@ void storage_open() {
         const auto* p = reinterpret_cast<const Page*>(j.data() + sizeof(Head));
         for (size_t i = 0; i < h->size / sizeof(Page); i++)
             if (p[i].at % kPage || p[i].at >= s_saved.size()) { errno = EINVAL; fail("journal"); }
-        if (!apply(j)) fail("storage.bin");
-        printf("zhacd: finished the save a power cut had stopped\n");
+        if (!s_read_only && !apply(j)) read_only();
+        if (s_read_only) for (size_t i = 0; i < h->size / sizeof(Page); i++) memcpy(&s_saved[p[i].at], p[i].data, kPage);
+        else printf("zhacd: finished the save a power cut had stopped\n");
     }
-    if (pread(s_file, s_saved.data(), size, 0) != size) fail("storage.bin");
+    // IDF opens a file for writing and maps it; only its size counts, the content comes from s_saved.
+    const int shape = memfd_create("storage", MFD_CLOEXEC);
+    if (shape < 0 || ftruncate(shape, size)) fail("memory for the storage");
+    snprintf(esp_partition_get_file_mmap_ctrl_input()->flash_file_name, PATH_MAX, "/proc/self/fd/%d", shape);
+    if (s_read_only) return;
     // Room for the largest journal now: then a save works on a full disk too.
     if (const int e = posix_fallocate(s_journal, 0, sizeof(Head) + size / kPage * sizeof(Page)))
         fprintf(stderr, "zhacd: no room for the journal: %s\n", strerror(e));
-    snprintf(esp_partition_get_file_mmap_ctrl_input()->flash_file_name, PATH_MAX, "storage.bin");
 }
 
 extern "C" {

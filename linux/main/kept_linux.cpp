@@ -41,12 +41,11 @@ void kept_read() {
         Head h{};
         std::string mem(kept_end - kept_start, 0);
         const iovec all[] = {{&h, sizeof h}, {mem.data(), mem.size()}};
-        if (readv(fd, all, 2) == ssize_t(sizeof h + mem.size()) && !memcmp(h.boot, s_head.boot, sizeof h.boot) && h.size == s_head.size && h.changed_ns == s_head.changed_ns) {
+        if (unlink("kept") == 0 /* else every start would find it */ && readv(fd, all, 2) == ssize_t(sizeof h + mem.size()) && !memcmp(h.boot, s_head.boot, sizeof h.boot) && h.size == s_head.size && h.changed_ns == s_head.changed_ns) {
             memcpy(kept_start, mem.data(), mem.size());
             s_why = h.why;
         }
         close(fd);
-        unlink("kept");
     }
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)   // those tell about a crash themselves
     struct sigaction crash{};

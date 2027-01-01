@@ -67,7 +67,12 @@ int main(int argc, char** argv) {
     if (!dir) dir = "data";
     umask(077);   // keys, tokens and the network key live there
     if ((mkdir(dir, 0700) && errno != EEXIST) || chdir(dir)) fail(dir);
-    const int lock = open("lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    int lock = open("lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock < 0) {   // a card that became read-only: storage_open goes on without saving
+        const int e = errno;
+        lock = open("lock", O_RDONLY | O_CLOEXEC);
+        errno = e;
+    }
     if (lock < 0) fail("the data folder cannot be written");
     if (flock(lock, LOCK_EX | LOCK_NB)) fail(errno == EWOULDBLOCK ? "another zhacd uses this folder" : "lock");
     kept_read();
