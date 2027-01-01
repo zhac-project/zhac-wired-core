@@ -90,9 +90,9 @@ int main(int argc, char** argv) {
     const timespec look{10, 0};
     while (sigtimedwait(&stop, nullptr, &look) < 0) {
         if (const char* task = silent_task()) {
+            kept_write(ESP_RST_TASK_WDT);
             end_in_a_minute();   // the message itself can hang, when nobody reads the log
             fprintf(stderr, "zhacd: %s has not answered for three minutes: ending, to be started again\n", task);
-            kept_write(ESP_RST_TASK_WDT);
             hub_shutdown(75);
         }
     }
