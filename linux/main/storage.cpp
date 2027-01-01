@@ -169,9 +169,16 @@ esp_err_t __wrap_esp_partition_file_mmap(const uint8_t** start) {
     return ESP_OK;
 }
 
+// nvs::Lock: IDF leaves it empty on Linux, and two tasks at once would spoil the lists and pages of NVS.
+static std::mutex s_nvs;
+static std::atomic<bool> s_nvs_locks{false};
+void __wrap__ZN3nvs4LockC1Ev(void*) { s_nvs.lock(); s_nvs_locks = true; }
+void __wrap__ZN3nvs4LockD1Ev(void*) { s_nvs.unlock(); }
+
 esp_err_t __real_nvs_commit(nvs_handle_t h);
 esp_err_t __wrap_nvs_commit(nvs_handle_t h) {
     const esp_err_t e = __real_nvs_commit(h);
+    if (!s_nvs_locks) { fprintf(stderr, "zhacd: NVS has no lock: did IDF rename nvs::Lock?\n"); abort(); }
     return e != ESP_OK || storage_save() ? e : ESP_FAIL;
 }
 

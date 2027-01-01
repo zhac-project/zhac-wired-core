@@ -19,6 +19,7 @@
 #include "freertos/task.h"
 #include "freertos/timers.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -372,6 +373,7 @@ QueueHandle_t xQueueGenericCreate(const UBaseType_t len, const UBaseType_t item,
         delete q;
         return nullptr;
     }
+    std::atomic_thread_fence(std::memory_order_release);   // who reads the handle from a plain variable sees a whole queue
     return q;
 }
 QueueHandle_t xQueueGenericCreateStatic(const UBaseType_t len, const UBaseType_t item, uint8_t*, StaticQueue_t*, const uint8_t type) {

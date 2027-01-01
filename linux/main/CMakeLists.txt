@@ -28,8 +28,13 @@ target_add_binary_data(${COMPONENT_LIB} "${pack}" BINARY)
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_BINARY_DIR}/partition_table/partition-table.bin" BINARY)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_ZHAC_WIFI_HOSTED=1)   # always in; ZHAC_WIFI turns it on (wifi_linux.cpp)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-format-security)   # api_io.cpp's writer passes its literal formats on
-foreach(f nvs_commit esp_partition_file_mmap esp_partition_write esp_partition_write_raw esp_partition_erase_range   # storage.cpp
+foreach(f nvs_commit _ZN3nvs4LockC1Ev _ZN3nvs4LockD1Ev esp_partition_file_mmap esp_partition_write esp_partition_write_raw
+          esp_partition_erase_range   # storage.cpp
           cs_create_ctrl_sock cs_free_ctrl_sock cs_send_to_ctrl_sock    # zhacd.cpp
           esp_log_timestamp heap_caps_get_free_size heap_caps_get_minimum_free_size heap_caps_get_largest_free_block)   # board_linux.cpp
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()
+if("$ENV{SANITIZE}" STREQUAL "thread")
+    target_sources(${COMPONENT_LIB} PRIVATE "tsan.c")
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=pthread_mutex_clocklock")
+endif()
