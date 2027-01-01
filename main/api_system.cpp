@@ -8,10 +8,10 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 
 #include "ArduinoJson.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "http_out.h"
 #include "mqtt_glue.h"
 #include "ota_feed.h"   // R10: ota_feed_set_extra_sources
@@ -208,7 +208,7 @@ void system_diagnostics_fill(JsonObject out) {
     uint16_t n = zb_diag_snapshot(fr, 24);
 
     JsonArray arr = out["entries"].to<JsonArray>();
-    const uint32_t now = (uint32_t)time(nullptr);
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000);   // the ring's clock, not the calendar's
     for (uint16_t i = 0; i < n; i++) {
         JsonObject o = arr.add<JsonObject>();
         o["cluster"] = fr[i].cluster_id;
