@@ -91,8 +91,9 @@ try {
   await plugged('off');
   publish(`home/devices/${id}/state/set`, 'ON');
   check('and still takes commands', await plugged('on'), JSON.stringify(events.slice(-3)));
+  const before = connects;
   client.destroy();
-  check('comes back when the broker was away', await until(() => connects > 1, 30000), String(connects));
+  check('comes back when the broker was away', await until(() => connects > before, 30000), String(connects));
 } catch (e) { check('no surprise', false, `${over ?? ''} ${e.stack}`); }
 finally { hub.kill('SIGKILL'); stick.kill(); if (process.env.KEEP) console.log(root); else rmSync(root, { recursive: true }); }
 process.exit(failed ? 1 : 0);

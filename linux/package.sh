@@ -33,6 +33,7 @@ Section: misc
 Priority: optional
 Installed-Size: $(du -sk --exclude=DEBIAN "$dir" | cut -f1)
 Depends: libc6 (>= $glibc), systemd
+Recommends: systemd-timesyncd | time-daemon
 Description: Zigbee hub with rules, a web page, MQTT and Home Assistant
  Runs Zigbee devices through a USB stick with TI's Z-Stack 3 firmware, without
  a cloud. The page is at port 80 of this computer.

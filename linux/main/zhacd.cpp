@@ -25,6 +25,7 @@
 extern "C" void app_main(void);
 [[noreturn]] void hub_shutdown(int code);   // board_linux.cpp: the pending writes, then the end
 const char* silent_task();                  // board_linux.cpp: one that hangs, or null
+void clock_start();                         // clock_linux.cpp
 [[noreturn]] static void fail(const char* what) {
     fprintf(stderr, "zhacd: %s: %s\n", what, strerror(errno));
     exit(1);
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
     if (lock < 0) fail("the data folder cannot be written");
     if (flock(lock, LOCK_EX | LOCK_NB)) fail(errno == EWOULDBLOCK ? "another zhacd uses this folder" : "lock");
     storage_open();
+    clock_start();
 
     if (const char* port = getenv("ZHAC_HTTP_PORT")) {
         const int n = atoi(port);

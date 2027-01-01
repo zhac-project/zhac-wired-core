@@ -82,7 +82,7 @@ refuses this one: a board has the network in its own storage.
 
 Most small boards have no battery for their clock: without internet they start with the time they saved last, hours behind.
 The hub does not go by that. Its schedules wait until the system has the time from the network, or until a browser opens
-the page and lends its own.
+the page and lends its own. A time that somebody set by hand (`date -s`) counts as unknown too: open the page once.
 
 `test/powercut.mjs` makes the storage as it would be after a power cut at any moment and starts the hub on it.
 
@@ -113,6 +113,7 @@ node test/mqtt.mjs build/zhacd.elf                       # with a made-up broker
 node test/wifi.mjs build/zhacd.elf                       # with a made-up nmcli (test/fake_nmcli.mjs)
 node test/backup.mjs build/zhacd.elf                     # the full backup of one hub on another
 node test/powercut.mjs build/zhacd.elf 40                # 40 power cuts, and a disk that refuses a page now and then
+node test/hang.mjs build/zhacd.elf                       # a part that hangs: four minutes
 components/freertos/test/run.sh                          # tasks, queues, locks on Linux threads
 components/espressif__esp-zigbee-lib/test/run.sh         # the stick's protocol
 ```

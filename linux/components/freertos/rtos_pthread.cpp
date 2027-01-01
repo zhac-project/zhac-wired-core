@@ -44,6 +44,13 @@ namespace {
 
 const Clock::time_point s_start = Clock::now();
 
+// For a new object whose handle goes into a plain variable: who reads the handle there sees the whole object (ARM).
+template <class T>
+T* whole(T* made) {
+    std::atomic_thread_fence(std::memory_order_release);
+    return made;
+}
+
 // Waits until ready() or the ticks (milliseconds) ran out. portMAX_DELAY as the chips' 32-bit value counts as forever too.
 template <class Ready>
 bool wait(std::condition_variable& cv, Lock& lk, TickType_t ticks, Ready ready) {
@@ -373,8 +380,7 @@ QueueHandle_t xQueueGenericCreate(const UBaseType_t len, const UBaseType_t item,
         delete q;
         return nullptr;
     }
-    std::atomic_thread_fence(std::memory_order_release);   // who reads the handle from a plain variable sees a whole queue
-    return q;
+    return whole(q);
 }
 QueueHandle_t xQueueGenericCreateStatic(const UBaseType_t len, const UBaseType_t item, uint8_t*, StaticQueue_t*, const uint8_t type) {
     return xQueueGenericCreate(len, item, type);
@@ -384,7 +390,7 @@ QueueHandle_t xQueueCreateMutexStatic(const uint8_t type, StaticQueue_t*) { retu
 QueueHandle_t xQueueCreateCountingSemaphore(const UBaseType_t max, const UBaseType_t initial) {
     QueueHandle_t q = xQueueGenericCreate(max, 0, queueQUEUE_TYPE_COUNTING_SEMAPHORE);
     if (q) q->count = initial;
-    return q;
+    return whole(q);
 }
 QueueHandle_t xQueueCreateCountingSemaphoreStatic(const UBaseType_t max, const UBaseType_t initial, StaticQueue_t*) {
     return xQueueCreateCountingSemaphore(max, initial);
@@ -485,7 +491,7 @@ struct EventGroupDef_t {
 
 extern "C" {
 
-EventGroupHandle_t xEventGroupCreate(void) { return new (std::nothrow) EventGroupDef_t; }
+EventGroupHandle_t xEventGroupCreate(void) { return whole(new (std::nothrow) EventGroupDef_t); }
 EventGroupHandle_t xEventGroupCreateStatic(StaticEventGroup_t*) { return xEventGroupCreate(); }
 EventGroupHandle_t xEventGroupCreateWithCaps(UBaseType_t) { return xEventGroupCreate(); }
 void vEventGroupDelete(EventGroupHandle_t e) { delete e; }
