@@ -11,6 +11,20 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+### Added
+
+- **The hub runs on Linux**, as a third "board" beside the ESP32-P4 and the ESP32-S31: the same code, page, rules and API, with a
+  USB Zigbee stick as its radio (TI chips with Z-Stack 3: CC2652P, CC2652R, CC1352P, CC2538). As a Docker image or a Debian
+  package, for PCs and 64-bit ARM boards; about 20 MB of memory. Not there yet on Linux: updates from the page, GPIO, sound and
+  LED, updates of device firmware, install codes, another channel or key for a running network, taking over a network from
+  Zigbee2MQTT or ZHA. Tried with a CC2538 on a PC; no device was paired with it yet, and no ARM board was tried. See
+  [linux/README.md](linux/README.md).
+
+### Fixed
+
+- **A full backup that waits for the restart and cannot be read no longer restarts the hub for ever.** The hub says so in the log,
+  drops the copy and goes on with what it had.
+
 ## [v2026123101] - 2026-12-31
 
 Wall panels connect straight to the hub, rules get conditions and home modes, and several hubs can work together. Both boards.
