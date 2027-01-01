@@ -87,9 +87,9 @@ void eth_get_status(NetStatus* out) {
             out->has_ip6 = true;
         }
     }
-    freeifaddrs(all);
     char path[64];
     snprintf(path, sizeof path, "/sys/class/net/%s/speed", name ? name : "");
+    freeifaddrs(all);   // `name` is in there
     if (FILE* f = fopen(path, "re")) {   // no speed for Wi-Fi: stays 0
         int mbps = 0;
         if (fscanf(f, "%d", &mbps) == 1 && mbps > 0) out->speed_mbps = mbps, out->duplex_full = true;
