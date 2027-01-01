@@ -8,9 +8,10 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 overlay=${ZHAC_OVERLAY:-/tmp/overlay}
 
-# dnsmasq-base gives out addresses on the set-up network, polkitd lets the hub (not root) use NetworkManager.
+# dnsmasq-base gives out addresses on the set-up network, polkitd lets the hub (not root) use NetworkManager. The hub's
+# schedules wait until somebody has set the clock.
 apt-get update
-apt-get install -y --no-install-recommends network-manager dnsmasq-base polkitd unattended-upgrades
+apt-get install -y --no-install-recommends network-manager dnsmasq-base polkitd systemd-timesyncd unattended-upgrades
 rm -f /etc/netplan/*.yaml
 cp -r "$overlay/etc/." /etc/
 chmod 600 /etc/netplan/*.yaml   # netplan complains otherwise
@@ -41,4 +42,5 @@ fail() { echo "customize-image: $1" >&2; exit 1; }
 [ -s "$overlay/ssh.pub" ] || ! systemctl is-enabled ssh.service ssh.socket 2>/dev/null | grep -qx enabled || fail "SSH is on"
 systemctl is-enabled -q zhac.service || fail "the hub does not start"
 systemctl is-enabled -q NetworkManager.service || fail "NetworkManager does not start"
+systemctl is-enabled -q systemd-timesyncd.service || fail "nobody sets the clock"
 ! systemctl is-enabled -q systemd-networkd.service || fail "two programs would manage the network"
