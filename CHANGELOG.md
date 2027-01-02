@@ -11,6 +11,110 @@ contents become the release-tag annotation at `just release`.
 
 ## [Unreleased]
 
+## [v2027010201] - 2027-01-02
+
+The device release: the hub knows over 80 more devices, and its device library follows Zigbee2MQTT 2.15.0 and the converters
+v26.150.0 that came after it. Both boards. Sibling changes: embedded-zhc, zhac-components and www-spa CHANGELOG.md.
+
+### Summary
+
+- **Some devices call their fields differently now**, above all switches with several channels: one `state` became
+  `state_left`, `state_right` and so on. A rule, a script or a dashboard that uses an old name stops working without a word.
+  Look your devices up under "Renamed fields" below, correct the names and press **Re-interview** on the device's page once.
+- **Over 80 new devices**, and 23 models that the hub recognised without their main function (leak, smoke, motion, air
+  quality, buttons, arrival sensors) have it now.
+- **Garage doors can be moved.** Openers with a Tuya TS0603 or a LoraTap GDC311ZBQ1 controller were read-only on purpose; now
+  whoever can switch a lamp on the hub, a rule, MQTT and Home Assistant included, can open them too.
+- **A hub installed before 2026-12-10 cannot take this version over the network:** the image does not fit its 6 MB firmware
+  slots. Reinstall it once from the [browser flasher](https://zhac.org/flash/) with **Erase the whole flash first** unticked: the
+  Zigbee network, devices, rules and settings stay.
+- Tried on hardware: the firmware ran for hours on an ESP32-P4 with chip v3.2 and a network of 32 devices. None of the new
+  devices was tried, and the S31 has not run this version yet.
+
+### Renamed fields
+
+Old name → new name. Model names are as the device's page shows them.
+
+- **One key per channel.** The plain `state` is gone; every channel has its own key:
+  - `_top` / `_bottom`: Dawon PM-S240-ZB, PM-S240R-ZB, PM-S250-ZB, Hej GLSK3ZB-1712, ShinaSystem SBM300Z2, SQM300Z2;
+  - `_top_left`, `_center_left`, `_bottom_left` and the same on the right: the larger Hej and ShinaSystem models, Nue HGZB-44;
+  - `_left` / `_right` (and `_middle` or `_center`): Simon S2100-1002 / -1003, 70E839TY, 70E840TY, 70E851TY, 70E852TY, Mercator
+    SPP02G, SPP02GIP, SPP04G, SPPUSB02, Schneider MEG5116 / MEG5126, Aurora AU-A1ZBDSS (`power_left` / `_right` too), Orvibo
+    T41W2Z (was `_l1` / `_l2`), Nue NUE-AUWZO2 (was `_top` / `_bottom`), Aqara ZNQBKG31LM, ZNQBKG26LM, WS-K08E;
+  - `_switch`: Simon S2100-1001, 70E838TY, 70E850TY; `_holes` / `_usb`: Feibit TSKT106W-M1;
+  - `_l1` / `_l2`: Heiman HS1RM-EF, Moes ZP-LZ-FR2U (its `power_on_behavior` is `power_outage_memory`);
+  - `_p1` to `_p4`: ShinaSystem WCM-300Z, also `energy`, `power` and `button_lock_mode`;
+  - `_button_light`, `_button_fan_high` / `_med` / `_low`: Nue NUE-ZBFLB; `_main_switch` / `_short_override`: Namron 1402790;
+  - `_relay`: Busch-Jaeger 6735, 6736, 6737 (`brightness` too; `action_row_2` is `action` `on_row_2` and so on);
+  - `_front` / `_back` on every light key: Philips Twilight 929003711201;
+  - no plain `state` any more, it never followed a channel: Moes SFL02-Z-1 / -3 / -4, Nova Digital TPZ-1 / -3 / -4. Their scene keys
+    publish `action` `scene_1` … `scene_4` instead of a number.
+- **Models told apart by their endpoints**, whose plain keys are gone: Shelly 2PM Gen4 in switch mode (`_l1` / `_l2`), EcoDim
+  Eco-Dim.05 (`_left` / `_right`), ShenzhenHoma HOMA1001, OSRAM 4062172044776, Profalux MAI-ZTM20C, AwoX lamps and remote with the
+  factory id.
+- **Thermostats:**
+  - `current_heating_setpoint` → `occupied_heating_setpoint`: Namron 4512758, 4512759 and Edge, Schneider EER50000, EER51000,
+    S520619, WDE011680, Centralite 3156105, Stelpro, Stello, Plugwise 158-01, Pushok POK020, Elko 4523430;
+  - `current_cooling_setpoint` → `occupied_cooling_setpoint`: Owon AC201, AC221, PCT504, Airzone;
+  - ENGO EONE (models EONE-230 and EONE-BAT): `brightness` → `backlight`, `holiday_temp_set` → `holiday_temperature`,
+    `holiday_days_set` → `holiday_days`, `warm_floor` → `comfort_warm_floor` (`LEVEL1..5` → `7_min..23_min`), `system_mode` off →
+    `state` off, `external_on_off` → `occupancy`, `sensor_choose` `internal` → `disabled`, `floor_temp` → `floor`,
+    `temp_resolution` `one` / `five` → `0.1` / `0.5`, `sensor_error` `Normal` → `normal`;
+  - words instead of numbers: `keypad_lockout` of Stelpro and Stello, `system_mode` of Plugwise 158-01, POK020 and Intuis. Intuis
+    lists its keys with `_1`;
+  - Multiterm ZC0101: `state`, `state_9`, `state_10` → `silent_mode`, `heating_cooling`, `electric_valve`;
+  - Moes ZWT100: `faultalarm`, `max_temperature_limit`, `factory_reset`, `sensor`, `deadzone_temperature` and `backlight_mode` have
+    Zigbee2MQTT's names. `system_mode` of thermostat_4 (`pcdmj88b`) is read-only.
+- **Sensors and alarms:**
+  - IMOU ZD1-EN: `alarm` → `contact`, and true means closed, the opposite of before;
+  - NoDieby ND-01: `occupancy` → `alarm`, `state` → `state_armed`, `volume` → `siren_volume`;
+  - eWeLink sirens NAS-AB03B3 and NAS-AB06B3: `state` → `alarm`; Bitron AV2010/33: `vibration` → `occupancy`;
+  - Lincukoo V04-Z10T and CZF02: `disarm` → `dismiss_alarm`, `silence_mode` → `silent_mode`, `click_sustain_time` →
+    `button_hold_duration`, `arm_down_percent` → `arm_end_position`, `arm_up_percent` → `arm_start_position`; CZF02
+    `auto_adjustment` takes the word `START`;
+  - Heiman S1-E, S1-TL-AI, SC6, HM-636THV-AC-M, Develco SMSZB-120, HESZB-120: `tamper` is gone, `test` is new;
+  - AirQMon: `temperature` → `temperature_l3`; Slacky water meter: `energy` → `volume_1` / `volume_2`.
+- **Buttons and switches:** Orvibo SE20_O `state` → `action`; Yokis E2BP-UP / E2BPA-UP name the input (`on` → `on_1` / `on_2`); Iris
+  3450-L `action_1` with `on` / `off` → `action` `on_1` … `off_4`; QA keypads report `scene_1`, not a number; Immax 07505L `action` is
+  words; Schneider MEG5116 / MEG5151 `state_switch` → `state`; Candeo C-ZB-RD1P-DPM `state_l1`, `brightness_l1` → `state`,
+  `brightness`; ZigUSB `link_to_outpu_l1` → `link_to_output_l1`, its `state_l1` was upside down; 11830304 `backlight_mode` is
+  low / medium / high; Wirenboard v.4 `state_indicator` → `activity_led_indicator`, `is_connected` → `uart_connection`.
+- **Covers and valves:** TS0601_cover_11 `work_state` → `motor_state`, `border` → `cover_limit`; `_TZE200_fzo2pocs` (ZM25TQ) no longer
+  inverts its position; Profalux MAI-ZTM20C says open / close / stop; the ShinaSystem GCM-300Z gas valve can only be closed.
+- **Fields that are gone, because the device never filled them:** a `state` or an on / off `action` of 75 thermostats, sensors, remotes
+  and repeaters; Schneider S520619 `alarm`, `tamper`, `battery_low`, `energy`, `power`; WDE011680 `energy`, `power`; Bosch door
+  contacts II `tamper`, `voltage`; Heiman HS2FD-EF1-3.0 and Philips COM001 `battery`, `voltage`; Namron 4512758 and 1402790
+  `voltage`; Aurora AU-A1ZBDSS `voltage`, `current`; Moes ZM6LT1 / ZM7LT1 `active_energy`, `online_state`, `alarm_set_2`, `countdown_1`,
+  `device_restart`; Lincukoo V06-Z10T `disarm`, `silence_mode`, `battery`; W10-Z10T `battery`, `alarm_ringtone`; W04-Z10T
+  `battery_state`; Heiman S1-M `humidity`, `humidity_offset`, `shielding_sensor_detection`; Aqara LB-L18D `effect`, `hue`,
+  `saturation`; `water_warning` of ZS-304Z, `auto` of Schneider CCTFR6700, `overload_protection` of Third Reality 3RSP02064Z, `tamper` of
+  `_TZ3000_8yhypbo7`; fault, stroke limits and working mode of `_TZE28C1000000_alh14edn` and `_TZE28C1000000_hpyu4boh`.
+- **Model names:** TS011F_2_gang_power (`_TZ3000_bep7ccew`) → WWS013-20UT, ZNQBKG16LM → ZNQBKG26LM, ZNWXKG01LM → ZNQBKG31LM, WS-K08D →
+  WS-K08E, AirWick_nRF52840 → AERVOLA_nRF52840, WZ5_dim_2 → WZS5, Paulmann 50394 → Paulmann_CCT_Light_2200-6500K, Somfy "Sonesse2
+  ULTRA 30 WF" → 1245934, TRV001 / TRV003 → Hive UK7004240.
+
+### Devices
+
+- **New, as in Zigbee2MQTT 2.15.0 and the converters v26.150.0:** among them the ETOP HT-22 wall thermostat with a schedule per
+  day, the BSEED and MELERY UK double sockets with power monitoring, SONOFF, Aqara, Philips Hue, Legrand, Schneider, Shelly, Third
+  Reality, Loocam, Excellux and Terncy models, and the ZBee154 e-paper panels. The
+  [device list](https://github.com/zhac-project/zhac-docs/tree/master/supported-devices) names them by brand.
+- **23 models have their main function now:** ZG-222Z, Aqara JTBZ01AQ, Bosch Twinguard 8750001213, IKEA E1525 / E1745 and E2112,
+  Heiman HS8OS, HS8MIS and HS8MLS radar sensors, HS2AQ-EM, HS2AQ-EF-3.0, HS1EB, HS2SS, HS2WDSC-E and HS2WDSR-E, Philips Hue
+  9290035639, ZG-102Z, `_TZE200_auin8mzr`, Slacky-DIY AirQ_Monitor_S01, Bosch BHI-US, Sber SBDV-00032, Iris 3450-L, SmartThings
+  STS-PRS-251 and STSS-PRES-001. Re-interview such a device once.
+- **Smoke detectors show their state without waiting for an alarm**, as soon as the detector reports or answers its status.
+- **Arrival sensors go back to "away"** 100 seconds after their last message.
+- **Settings that could not be used work:** 120 settings of 72 models list the words they take instead of a text field.
+- **A newer command wins.** Some settings go out in two messages with a pause between them, such as a thermostat that is switched on
+  and then gets its mode. A second command given within that pause was overtaken by the waiting message of the first one.
+- **Door locks:** the tag and integration codes of Yale YMZB-100 and Easyiot ZB-ZL01 are neither logged nor kept.
+
+### Rules
+
+- **`ON Mqtt#<topic>="x"` is refused when it is saved**, with the reason. The comparison became part of the topic and the rule never
+  ran. The trigger takes the topic only; the message is `%value%`. Rules already stored stay listed as they are.
+
 ### Added
 
 - **WireGuard client, a build option that is off in the released images** (`ZHAC_WIREGUARD`, see "WireGuard client" in
@@ -21,8 +125,8 @@ contents become the release-tag annotation at `just release`.
   USB Zigbee stick as its radio (TI chips with Z-Stack 3: CC2652P, CC2652R, CC1352P, CC2538). As a Docker image or a Debian
   package, for PCs and 64-bit ARM boards; about 20 MB of memory. Not there yet on Linux: updates from the page, GPIO, sound and
   LED, updates of device firmware, install codes, another channel or key for a running network, taking over a network from
-  Zigbee2MQTT or ZHA. Tried with a CC2538 on a PC; no device was paired with it yet, and no ARM board was tried. See
-  [linux/README.md](linux/README.md).
+  Zigbee2MQTT or ZHA. Tried with a CC2538 on a PC and one button; no ARM board was tried. This
+  release has no ready files for it: build it as [linux/README.md](linux/README.md) says.
 - **Neighbour hubs: a hub whose page is on another port than 80.** The hubs find it by themselves (the mDNS record and the
   hub's own greeting say the port), and an address may be typed in as `192.168.1.20:8080`. `GET /api/hubs` shows the port
   behind the address when it is not 80. A board stays on port 80. Such a hub and a hub with an older version cannot exchange
