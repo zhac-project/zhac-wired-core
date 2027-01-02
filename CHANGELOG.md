@@ -13,6 +13,10 @@ contents become the release-tag annotation at `just release`.
 
 ### Added
 
+- **WireGuard client, a build option that is off in the released images** (`ZHAC_WIREGUARD`, see "WireGuard client" in
+  README.md). The hub joins your own WireGuard server as a client and can then be opened from outside at its address in that
+  VPN; the router needs no open port. Settings > VPN takes the server's client file (`GET`, `PUT`, `DELETE /api/vpn`, API
+  1.5). The file's keys are stored on the hub, never shown again and never logged. Not tested on hardware yet.
 - **The hub runs on Linux**, as a third "board" beside the ESP32-P4 and the ESP32-S31: the same code, page, rules and API, with a
   USB Zigbee stick as its radio (TI chips with Z-Stack 3: CC2652P, CC2652R, CC1352P, CC2538). As a Docker image or a Debian
   package, for PCs and 64-bit ARM boards; about 20 MB of memory. Not there yet on Linux: updates from the page, GPIO, sound and

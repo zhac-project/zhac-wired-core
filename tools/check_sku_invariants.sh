@@ -70,8 +70,10 @@ check "WiFi usage" \
 GRAPH="${1:-build}/project_description.json"
 if [ -f "$GRAPH" ]; then
     # wifi_hosted / esp_hosted / esp_wifi_remote: the Wi-Fi test variant has
-    # its own build dir (build.wifi*) and is never checked here.
-    for comp in wifi_hosted espressif__esp_hosted espressif__esp_wifi_remote; do
+    # its own build dir (build.wifi*) and is never checked here. Nor is the
+    # WireGuard one (build.wg*).
+    for comp in wifi_hosted espressif__esp_hosted espressif__esp_wifi_remote \
+                wireguard_vpn fugo101__wireguard_lwip; do
         if python3 -c "import json,sys; sys.exit(0 if '$comp' in json.load(open('$GRAPH'))['build_components'] else 1)" 2>/dev/null; then
             echo "FAIL: '$comp' is in the build graph" >&2
             echo "  -> Something requires it transitively. Find the path with:" >&2
@@ -84,6 +86,6 @@ else
 fi
 
 if [ "$fail" -eq 0 ]; then
-    echo "OK: no RainMaker, no WiFi (sources + build graph)."
+    echo "OK: no RainMaker, no WiFi, no WireGuard (sources + build graph)."
 fi
 exit "$fail"

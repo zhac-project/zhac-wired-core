@@ -1,5 +1,5 @@
 {
-  "api_version": "1.4",
+  "api_version": "1.5",
   "rest": [
     {"method": "GET", "path": "/*", "auth": "public"},
     {"method": "POST", "path": "/api/auth/login", "auth": "public"},
@@ -66,6 +66,9 @@
     {"method": "GET", "path": "/api/system/coredump", "auth": "token"},
     {"method": "POST", "path": "/api/system/token/rotate", "auth": "token"},
     {"method": "POST", "path": "/api/token/rotate", "auth": "token"},
+    {"method": "DELETE", "path": "/api/vpn", "auth": "token", "if": "CONFIG_ZHAC_WIREGUARD"},
+    {"method": "GET", "path": "/api/vpn", "auth": "token", "if": "CONFIG_ZHAC_WIREGUARD"},
+    {"method": "PUT", "path": "/api/vpn", "auth": "token", "if": "CONFIG_ZHAC_WIREGUARD"},
     {"method": "GET", "path": "/api/wifi", "auth": "token"},
     {"method": "POST", "path": "/api/wifi", "auth": "token"},
     {"method": "POST", "path": "/api/wifi/connect", "auth": "token"},

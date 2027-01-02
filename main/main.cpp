@@ -47,6 +47,7 @@
 #include "api_io.h"
 #include "api_modes.h"
 #include "api_sound.h"
+#include "api_vpn.h"
 #include "alarm.h"
 #include "device_timer.h"
 #include "sound.h"
@@ -70,6 +71,9 @@
 #include "eth.h"
 #ifdef CONFIG_ZHAC_WIFI_HOSTED
 #include "wifi_hosted.h"
+#endif
+#ifdef CONFIG_ZHAC_WIREGUARD
+#include "wireguard_vpn.h"
 #endif
 #include "sys_diag.h"
 #include "dgm_store.h"
@@ -423,6 +427,7 @@ extern "C" void app_main() {
         api_io_register(hd);
         api_modes_register(hd);
         api_sound_register(hd);   // 4 more URI handlers (WS_SERVER_MAX_URI_HANDLERS in ws_server.h)
+        api_vpn_register(hd);     // only with CONFIG_ZHAC_WIREGUARD
         api_scripts_register(hd);
         api_system_register(hd);
         api_groups_register(hd);
@@ -465,6 +470,10 @@ extern "C" void app_main() {
         [](void*, esp_event_base_t, int32_t, void*) {
             if (s_remote_evt) xEventGroupSetBits(s_remote_evt, 1 << 3);
         }, nullptr);
+#endif
+#ifdef CONFIG_ZHAC_WIREGUARD
+    // Not on a dead noise source: the session keys come from it. Before whatever connects out, which may be meant for the tunnel.
+    if (!safe_mode && hub_random_ok() && !wireguard_vpn_start()) sys_note_start_failure("wireguard: not started");
 #endif
     // Safe mode leaves these unstarted; every call into them is a no-op then.
     if (!safe_mode) {

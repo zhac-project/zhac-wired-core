@@ -44,6 +44,7 @@ set(ZHAC_APP_SRCS
     "history.cpp"
     "api_modes.cpp"
     "api_sound.cpp"
+    "api_vpn.cpp"
     "lua_io.cpp"
     "local_dev.cpp"
     "hub_link_core.cpp"
